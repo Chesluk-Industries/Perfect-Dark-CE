@@ -48,7 +48,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
       - name: Build glslang (the Vulkan renderer's shader compiler)
-        run: bash tools/build_glslang.sh || echo "glslang could not be built: this build is OpenGL only"
+        run: |
+          bash tools/build_glslang.sh || echo "glslang could not be built, so this build is OpenGL only"
       - name: Build pd.i686.exe
         run: cmake -G"Unix Makefiles" -Bbuild . && cmake --build build -j
       - name: Build pd.pal.i686.exe
@@ -150,7 +151,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
       - name: Build glslang (the Vulkan renderer's shader compiler)
-        run: bash tools/build_glslang.sh || echo "glslang could not be built: this build is OpenGL only"
+        run: |
+          bash tools/build_glslang.sh || echo "glslang could not be built, so this build is OpenGL only"
       - name: Build pd.x86_64.exe
         run: cmake -G"Unix Makefiles" -Bbuild . && cmake --build build -j
       - name: Build pd.pal.x86_64.exe
@@ -197,7 +199,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
       - name: Build glslang (the Vulkan renderer's shader compiler)
-        run: bash tools/build_glslang.sh || echo "glslang could not be built: this build is OpenGL only"
+        run: |
+          bash tools/build_glslang.sh || echo "glslang could not be built, so this build is OpenGL only"
       - name: Build pd.x86_64
         run: cmake -G"Unix Makefiles" -Bbuild . && cmake --build build -j
       - name: Build pd.pal.x86_64
@@ -244,7 +247,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
       - name: Build glslang (the Vulkan renderer's shader compiler)
-        run: bash tools/build_glslang.sh || echo "glslang could not be built: this build is OpenGL only"
+        run: |
+          bash tools/build_glslang.sh || echo "glslang could not be built, so this build is OpenGL only"
       - name: Build pd.x86_64
         run: |
           cmake -G"Unix Makefiles" -Bbuild -DCMAKE_OSX_ARCHITECTURES=x86_64 .
@@ -290,7 +294,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
       - name: Build glslang (the Vulkan renderer's shader compiler)
-        run: bash tools/build_glslang.sh || echo "glslang could not be built: this build is OpenGL only"
+        run: |
+          bash tools/build_glslang.sh || echo "glslang could not be built, so this build is OpenGL only"
       - name: Build pd.arm64
         run: |
           cmake -G"Unix Makefiles" -Bbuild -DCMAKE_OSX_ARCHITECTURES=arm64 .
