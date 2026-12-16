@@ -37,14 +37,21 @@ jobs:
         with:
           msystem: MINGW32
           update: true
+          suppress-deprecation-warnings: msystem-mingw32
           install: >-
             git
             make
             mingw-w64-i686-toolchain
             mingw-w64-i686-python
-            mingw-w64-i686-SDL2
             mingw-w64-i686-zlib
             mingw-w64-i686-cmake
+      # MOD: ci runners - MSYS2 dropped its 32-bit SDL2 package: SDL's own MinGW
+      # build (pinned to a release) goes into /mingw32 instead
+      - name: Install SDL2 (i686)
+        run: |
+          curl -sSfL --retry 3 -o /tmp/sdl2.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.tar.gz
+          tar xzf /tmp/sdl2.tar.gz -C /tmp
+          cp -r /tmp/SDL2-2.32.10/i686-w64-mingw32/. /mingw32/
       - name: Checkout repository
         uses: actions/checkout@v4
       - name: Build glslang (the Vulkan renderer's shader compiler)
