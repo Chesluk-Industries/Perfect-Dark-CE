@@ -79,6 +79,7 @@ voice packs|N|a level-less ROM patch that only replaces voice lines (XBLA MP3s) 
 auto-respawn|N|Combat Options > Auto-Respawn: the Challenges' respawn countdown in any match
 dizzy no knockout|F|a stunning dizzying hit (tranquilizer, Psychosis Gun) that reaches a guard's maximum damage doesn't knock him out at once, as in the original (punches still do)
 missing text|F|an objective whose text isn't loaded is drawn empty (no crash)
+build includes|F|headers a file uses that it only got through SDL.h (SDL's own MinGW build doesn't include them)
 #
 # --- N: non-vanilla (outside the ragdoll module) ---
 queued voice lines|N|a voice clip dropped for a higher-priority one playing waits for it to end (up to 3 s) instead of being lost

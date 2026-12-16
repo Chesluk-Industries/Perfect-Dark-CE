@@ -1,5 +1,9 @@
 #include <string.h>
 #include <ctype.h>
+#ifndef PLATFORM_N64
+#include <math.h> // MOD: build includes - fabsf
+#include <strings.h> // MOD: build includes - strcasecmp
+#endif
 #include <SDL.h>
 #include <PR/ultratypes.h>
 #include <PR/os_thread.h>

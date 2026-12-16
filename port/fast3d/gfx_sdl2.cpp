@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <string.h> // MOD: build includes - strstr
 #include <SDL.h>
 #include <unistd.h>
 #include <time.h>
