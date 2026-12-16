@@ -99,9 +99,9 @@
 #ifdef MODLANG
 #include "modlang_palids.h"
 #include "modjpn.h"
+#endif
 #ifndef PLATFORM_N64
 #include "bodyview.h" // MOD: body awareness
-#endif
 #endif
 
 void rng2SetSeed(u32 seed);

@@ -189,7 +189,9 @@ jobs:
           retention-days: 0
 
   build-x86_64-linux:
-    runs-on: ubuntu-latest
+    # MOD: ci runners - pinned: ubuntu-latest is now 26.04 (GCC 15), which the
+    # game's code isn't ready for; macos-14 was retired (macos-15)
+    runs-on: ubuntu-24.04
     steps:
       - name: Install dependencies
         run: |
@@ -236,7 +238,7 @@ jobs:
           retention-days: 0
 
   build-x86_64-osx:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Install dependencies
         run: |
@@ -283,7 +285,7 @@ jobs:
           retention-days: 0
 
   build-arm64-osx:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - name: Install dependencies
         run: |
