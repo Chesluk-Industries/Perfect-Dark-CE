@@ -36,6 +36,16 @@
 #include "lib/collision.h"
 #include "data.h"
 #include "types.h"
+#ifndef PLATFORM_N64
+#include "mpextras.h" // MOD: combat simulator extras
+#include "modlang.h" // MOD: languages
+#ifdef MODLANG
+#include "modlang_palids.h"
+// The PAL version's scenario texts (its numbers), in the language; names on one line in Japanese
+#define SCNPALTEXT(id) modlangGetPalNative(PALTEXT_##id)
+#define SCNNAME(name, stringnum) (g_Jpn ? scenarioRemoveLineBreaks(name, stringnum) : (name))
+#endif
+#endif
 
 /**
  * There are six multiplayer scenarios:
@@ -74,7 +84,7 @@ struct mpscenario {
 	void (*writesavefunc)(struct savebuffer *buffer);
 };
 
-#if VERSION >= VERSION_JPN_FINAL
+#if VERSION >= VERSION_JPN_FINAL || defined(MODLANG) // (MODLANG: Japanese, MOD: languages)
 char *scenarioRemoveLineBreaks(char *src, s32 stringnum)
 {
 	static char strings[2][30];
@@ -495,7 +505,7 @@ void scenarioCreateMatchStartHudmsgs(void)
 #if VERSION >= VERSION_JPN_FINAL
 		sprintf(challengename, "%s\n", challengeGetNameBySlot(challengeGetCurrent()));
 #else
-		sprintf(challengename, "%s:\n", challengeGetNameBySlot(challengeGetCurrent()));
+		sprintf(challengename, JPNSEL("%s\n", "%s:\n"), challengeGetNameBySlot(challengeGetCurrent())); // (JPNSEL: MOD: languages)
 #endif
 	}
 
@@ -509,14 +519,14 @@ void scenarioCreateMatchStartHudmsgs(void)
 #if VERSION >= VERSION_JPN_FINAL
 				hudmsgCreateWithFlags(challengename, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_NOWRAP);
 #else
-				hudmsgCreateWithFlags(challengename, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE);
+				hudmsgCreateWithFlags(challengename, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | JPNSEL(HUDMSGFLAG_NOWRAP, 0)); // (JPNSEL: MOD: languages)
 #endif
 			}
 
 #if VERSION >= VERSION_JPN_FINAL
 			hudmsgCreateWithFlags(scenarioname, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_NOWRAP);
 #else
-			hudmsgCreateWithFlags(scenarioname, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE);
+			hudmsgCreateWithFlags(scenarioname, HUDMSGTYPE_DEFAULT, HUDMSGFLAG_ONLYIFALIVE | JPNSEL(HUDMSGFLAG_NOWRAP, 0)); // (JPNSEL: MOD: languages)
 #endif
 		}
 	}
@@ -537,6 +547,10 @@ void scenarioTick(void)
 		if (g_MpScenarios[g_MpSetup.scenario].tickfunc) {
 			g_MpScenarios[g_MpSetup.scenario].tickfunc();
 		}
+
+#ifndef PLATFORM_N64
+		mpextrasTick(); // MOD: combat simulator extras - lives
+#endif
 	}
 }
 
@@ -1046,7 +1060,7 @@ void scenarioCreateHudmsg(s32 playernum, char *message)
 #if VERSION >= VERSION_JPN_FINAL
 		hudmsgCreateWithFlags(message, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_NOWRAP);
 #else
-		hudmsgCreateWithFlags(message, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE);
+		hudmsgCreateWithFlags(message, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE | JPNSEL(HUDMSGFLAG_NOWRAP, 0)); // (JPNSEL: MOD: languages)
 #endif
 		setCurrentPlayerNum(prevplayernum);
 	}
@@ -1119,6 +1133,11 @@ s32 scenarioPickUpBriefcase(struct chrdata *chr, struct prop *prop)
 		// "%shas the Briefcase"
 		sprintf(text1, langGet(L_MPWEAPONS_000_2), mpchr->name, bgunGetShortName(WEAPON_BRIEFCASE2));
 #else
+#ifdef MODLANG
+		if (modlangGetLanguage() != MODLANG_EN) { // MOD: languages - in the other languages the PAL version's texts (Japanese: the JPN version's, names on one line)
+			sprintf(text1, SCNPALTEXT(L_MPWEAPONS_000_2), SCNNAME(mpchr->name, 0), bgunGetShortName(WEAPON_BRIEFCASE2));
+		} else
+#endif
 		// "%shas the\n%s"
 		sprintf(text1, langGet(L_MPWEAPONS_000), mpchr->name, bgunGetShortName(WEAPON_BRIEFCASE2));
 #endif
@@ -1131,7 +1150,7 @@ s32 scenarioPickUpBriefcase(struct chrdata *chr, struct prop *prop)
 #if VERSION >= VERSION_JPN_FINAL
 				hudmsgCreateWithFlags(text1, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_NOWRAP);
 #else
-				hudmsgCreateWithFlags(text1, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE);
+				hudmsgCreateWithFlags(text1, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE | JPNSEL(HUDMSGFLAG_NOWRAP, 0)); // (JPNSEL: MOD: languages)
 #endif
 			}
 		}
@@ -1196,6 +1215,13 @@ s32 scenarioPickUpBriefcase(struct chrdata *chr, struct prop *prop)
 				// "%scaptured the %s Briefcase"
 				sprintf(text3, langGet(L_MPWEAPONS_006), mpchr->name, g_BossFile.teamnames[i]);
 #else
+#ifdef MODLANG
+				if (modlangGetLanguage() != MODLANG_EN) { // MOD: languages - in the other languages the PAL version's texts (Japanese: the JPN version's, names on one line)
+					sprintf(text1, SCNPALTEXT(L_MPWEAPONS_004), SCNNAME(g_BossFile.teamnames[i], 0));
+					sprintf(text2, SCNPALTEXT(L_MPWEAPONS_005), SCNNAME(mpchr->name, 0));
+					sprintf(text3, SCNPALTEXT(L_MPWEAPONS_006), SCNNAME(mpchr->name, 0), SCNNAME(g_BossFile.teamnames[i], 1));
+				} else {
+#endif
 				// "You captured the %s%s"
 				sprintf(text1, langGet(L_MPWEAPONS_004), g_BossFile.teamnames[i], bgunGetShortName(WEAPON_BRIEFCASE2));
 
@@ -1204,6 +1230,9 @@ s32 scenarioPickUpBriefcase(struct chrdata *chr, struct prop *prop)
 
 				// "%scaptured the %s%s"
 				sprintf(text3, langGet(L_MPWEAPONS_006), mpchr->name, g_BossFile.teamnames[i], bgunGetShortName(WEAPON_BRIEFCASE2));
+#ifdef MODLANG
+				}
+#endif
 #endif
 
 				prevplayernum = g_Vars.currentplayernum;
@@ -1225,11 +1254,11 @@ s32 scenarioPickUpBriefcase(struct chrdata *chr, struct prop *prop)
 					}
 #else
 					if (!chr->aibot && i == prevplayernum) {
-						hudmsgCreateWithFlags(text1, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE);
+						hudmsgCreateWithFlags(text1, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE | JPNSEL(HUDMSGFLAG_NOWRAP, 0)); // (JPNSEL: MOD: languages)
 					} else if (caseteam == g_MpAllChrConfigPtrs[i]->team) {
-						hudmsgCreateWithFlags(text2, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE);
+						hudmsgCreateWithFlags(text2, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE | JPNSEL(HUDMSGFLAG_NOWRAP, 0)); // (JPNSEL: MOD: languages)
 					} else {
-						hudmsgCreateWithFlags(text3, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE);
+						hudmsgCreateWithFlags(text3, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE | JPNSEL(HUDMSGFLAG_NOWRAP, 0)); // (JPNSEL: MOD: languages)
 					}
 #endif
 				}
@@ -1272,6 +1301,13 @@ s32 scenarioPickUpBriefcase(struct chrdata *chr, struct prop *prop)
 				// "Got the %s Briefcase"
 				sprintf(text3, langGet(L_MPWEAPONS_003), g_BossFile.teamnames[weapon->team]);
 #else
+#ifdef MODLANG
+				if (modlangGetLanguage() != MODLANG_EN) { // MOD: languages - in the other languages the PAL version's texts (Japanese: the JPN version's, names on one line)
+					sprintf(text1, SCNPALTEXT(L_MPWEAPONS_000_3), SCNNAME(mpchr->name, 0), SCNNAME(g_BossFile.teamnames[weapon->team], 1));
+					sprintf(text2, SCNPALTEXT(L_MPWEAPONS_002), SCNNAME(mpchr->name, 0));
+					sprintf(text3, SCNPALTEXT(L_MPWEAPONS_003), SCNNAME(g_BossFile.teamnames[weapon->team], 0));
+				} else {
+#endif
 				// "%shas the %s%s"
 				sprintf(text1, langGet(L_MPWEAPONS_001), mpchr->name, g_BossFile.teamnames[weapon->team], bgunGetShortName(WEAPON_BRIEFCASE2));
 
@@ -1280,6 +1316,9 @@ s32 scenarioPickUpBriefcase(struct chrdata *chr, struct prop *prop)
 
 				// "Got the %s%s"
 				sprintf(text3, langGet(L_MPWEAPONS_003), g_BossFile.teamnames[weapon->team], bgunGetShortName(WEAPON_BRIEFCASE2));
+#ifdef MODLANG
+				}
+#endif
 #endif
 
 				prevplayernum = g_Vars.currentplayernum;
@@ -1297,11 +1336,11 @@ s32 scenarioPickUpBriefcase(struct chrdata *chr, struct prop *prop)
 					}
 #else
 					if (!chr->aibot && i == prevplayernum) {
-						hudmsgCreateWithFlags(text3, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE);
+						hudmsgCreateWithFlags(text3, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE | JPNSEL(HUDMSGFLAG_NOWRAP, 0)); // (JPNSEL: MOD: languages)
 					} else if (weapon->team == g_MpAllChrConfigPtrs[i]->team) {
-						hudmsgCreateWithFlags(text2, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE);
+						hudmsgCreateWithFlags(text2, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE | JPNSEL(HUDMSGFLAG_NOWRAP, 0)); // (JPNSEL: MOD: languages)
 					} else {
-						hudmsgCreateWithFlags(text1, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE);
+						hudmsgCreateWithFlags(text1, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE | JPNSEL(HUDMSGFLAG_NOWRAP, 0)); // (JPNSEL: MOD: languages)
 					}
 #endif
 				}
@@ -1414,6 +1453,11 @@ s32 scenarioPickUpUplink(struct chrdata *chr, struct prop *prop)
 		// "%shas the\nData Uplink%s"
 		sprintf(message, langGet(L_MPWEAPONS_000), mpchr->name);
 #else
+#ifdef MODLANG
+		if (modlangGetLanguage() != MODLANG_EN) { // MOD: languages - in the other languages the PAL version's texts (Japanese: the JPN version's, names on one line)
+			sprintf(message, SCNPALTEXT(L_MPWEAPONS_000), SCNNAME(mpchr->name, 0));
+		} else
+#endif
 		// "%shas the\n%s"
 		sprintf(message, langGet(L_MPWEAPONS_000), mpchr->name, bgunGetShortName(WEAPON_DATAUPLINK));
 #endif
@@ -1426,7 +1470,7 @@ s32 scenarioPickUpUplink(struct chrdata *chr, struct prop *prop)
 #if VERSION >= VERSION_JPN_FINAL
 				hudmsgCreateWithFlags(message, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE | HUDMSGFLAG_NOWRAP);
 #else
-				hudmsgCreateWithFlags(message, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE);
+				hudmsgCreateWithFlags(message, HUDMSGTYPE_MPSCENARIO, HUDMSGFLAG_ONLYIFALIVE | JPNSEL(HUDMSGFLAG_NOWRAP, 0)); // (JPNSEL: MOD: languages)
 #endif
 			}
 		}
@@ -1479,6 +1523,7 @@ void scenarioHandleActivatedProp(struct chrdata *chr, struct prop *prop)
 			if ((obj->hidden & OBJHFLAG_ACTIVATED_BY_BOND) == 0) {
 				obj->hidden &= 0x0fffffff;
 				obj->hidden |= (mpindex << 28) & 0xf0000000;
+				OBJSETOWNERHI(obj, mpindex); // MOD: 32 simulants - the owner's high bits
 				obj->hidden |= OBJHFLAG_ACTIVATED_BY_BOND;
 			}
 		}

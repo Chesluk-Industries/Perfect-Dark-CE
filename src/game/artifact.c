@@ -436,7 +436,13 @@ void artifactsCalculateGlaresForRoom(s32 roomnum)
 								artifact = artifacts;
 								artifact += index;
 
+#ifdef PLATFORM_N64
 								while (artifact->type != ARTIFACTTYPE_FREE) {
+#else
+								// MOD: glare limit - the search for a free one stopped only at a free
+								// one: with all 120 in use (many lit rooms on screen) it read past them
+								while (index < MAX_ARTIFACTS && artifact->type != ARTIFACTTYPE_FREE) {
+#endif
 									index++;
 									artifact++;
 								}

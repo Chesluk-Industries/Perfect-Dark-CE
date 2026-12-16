@@ -27,6 +27,8 @@ s32 mpGetNumWeaponOptions(void);
 char *mpGetWeaponLabel(s32 weaponnum);
 void mpSetWeaponSlot(s32 slot, s32 mpweaponnum);
 s32 mpGetWeaponSlot(s32 slot);
+s32 mpWeaponOptionToIndex(s32 option); // MOD: mods - the weapon list's order ("Disabled" last)
+s32 mpWeaponIndexToOption(s32 index);
 struct mpweapon *mpGetMpWeaponByLocation(s32 locationindex);
 s32 mpCountWeaponSetThing(s32 weaponsetindex);
 s32 func0f188f9c(s32 arg0);
@@ -83,6 +85,23 @@ void mpEnableAllMultiTracks(void);
 void mpDisableAllMultiTracks(void);
 void mpRandomiseMultiTracks(void);
 void mpSetTrackToRandom(void);
+#ifdef PD_MODS
+s32 mpGetNumUnlockedTracksOfKind(s32 kind); // MOD: mods - MUSICKIND_*
+void mpJukeboxPlay(s32 slotindex); // MOD: jukebox - -1: back to the match's tunes
+s32 mpJukeboxSlot(void);
+void mpJukeboxPlayRandom(s32 mode); // JUKEBOX_RANDOM*
+s32 mpJukeboxRandomMode(void);
+void mpJukeboxKinds(bool *pd, bool *ge);
+#define JUKEBOX_RANDOM    1 // every track (the custom ones too)
+#define JUKEBOX_RANDOMPD  2
+#define JUKEBOX_RANDOMGE  3
+void mpSelectMultiTracksOfKind(s32 kind);
+void mpSetTrackToRandomKind(s32 tracknum);  // MPTRACK_RANDOM*
+void mpSetUsingRecommendedTunes(bool enable); // MOD: menu cleanup - Soundtrack's "Recommended Tunes"
+bool mpGetUsingRecommendedTunes(void);
+s32 mpCountRecommendedTracks(void); // (the arena being played's Map Tunes)
+bool mpMenuIsShared(void); // MOD: menu cleanup - more than one player's menu on screen (setup.c)
+#endif
 s32 mpGetCurrentTrackSlotNum(void);
 s32 mpChooseTrack(void);
 struct mpchrconfig *mpGetChrConfigBySlotNum(s32 slot);
@@ -101,6 +120,13 @@ bool mpHasUnusedBotSlots(void);
 bool mpIsSimSlotEnabled(s32 slot);
 s32 mpFindBotProfile(s32 type, s32 difficulty);
 void mpGenerateBotNames(void);
+#ifndef PLATFORM_N64
+bool mpWeaponSetIsRandom(void); // MOD: random preset
+void mpRandomiseSimBody(s32 botnum); // MOD: configure simulants
+bool mpHasGeBodies(void);
+s32 mpGetNumModWeaponSets(void); // MOD: mods - another game's presets (PD_MODS; else 0)
+s32 mpFillSimulants(s32 count);
+#endif
 s32 mpPlayerGetIndex(struct chrdata *chr);
 struct chrdata *mpGetChrFromPlayerIndex(s32 index);
 s32 func0f18d074(s32 index);

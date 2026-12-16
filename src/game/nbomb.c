@@ -5,6 +5,7 @@
 #include "game/dlights.h"
 #include "game/game_006900.h"
 #include "game/nbomb.h"
+#include "game/lv.h"
 #include "game/chr.h"
 #include "game/chraction.h"
 #include "game/prop.h"
@@ -598,6 +599,15 @@ void nbombsTick(void)
 			g_NbombsActive = true;
 		}
 	}
+
+#ifndef PLATFORM_N64
+	// MOD: N-Bomb sound - a frame with no game time that isn't a pause (a fast frame after a
+	// slow one, or slow motion; lvIsSlowMotionSkip): the sounds are left as they are. They were
+	// stopped as when paused and started again the next frame, over and over: a buzz
+	if (lvIsSlowMotionSkip()) {
+		return;
+	}
+#endif
 
 	volume = 0;
 

@@ -282,6 +282,16 @@ void texSelect(Gfx **gdlptr, struct textureconfig *tconfig, u32 arg2, s32 arg3, 
 
 		tex = NULL;
 
+#ifndef PLATFORM_N64
+		// MOD: texture detail - these textures are drawn with detail texturing off,
+		// but it was whatever the last display list left: a hack's level that turns it
+		// on made the renderer take the first mip level's tile for the picture (the
+		// bullet tracers, laser sight and radar broke in Offices, Suburb, Valley)
+		if (arg5) {
+			gDPSetTextureDetail(gdl++, G_TD_CLAMP);
+		}
+#endif
+
 		if ((u32)tconfig->texturenum < NUM_TEXTURES) {
 			texLoadFromConfigs(tconfig, 1, pool, 0);
 		}

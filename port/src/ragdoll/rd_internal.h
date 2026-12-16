@@ -35,8 +35,9 @@
 #include "config.h"
 #include "system.h"
 #include "ragdoll.h"
+#include "geomtri.h" // shared triangle helpers (clipcheck.c too)
 #include "game/cheats.h"
-#ifdef PD_CLIPCHECK
+#ifdef PD_PHYSICS
 #include "clipcheck.h" // MOD: ragdoll physics - water surfaces
 #endif
 #include "lib/rng.h"
@@ -142,15 +143,7 @@ static inline void rdIVecSet(s32 *out, s32 x, s32 y, s32 z)
 	out[2] = z;
 }
 
-// Squared distances (no sqrt)
-static inline f32 rdDistSq(const f32 *a, const f32 *b)
-{
-	f32 d[3];
-
-	rdVecSub(a, b, d);
-	return rdVecLenSq(d);
-}
-
+// Squared distance (no sqrt)
 static inline f32 rdDistSqCoord(const f32 *v, const struct coord *c)
 {
 	f32 dx = v[0] - c->x;
@@ -227,8 +220,6 @@ extern s32 g_RagdollLedgeCatch;
 extern s32 g_RagdollBodyAlerts;
 extern s32 g_RagdollBodyCover;
 extern f32 g_RagdollGlassBreakSpeed;
-extern f32 g_RagdollDeadlyPunchPushScale;
-extern bool g_RdCreatingKnockout;
 extern bool g_RdDismemberAtDeath;
 extern f32 g_RagdollReflexStrength;
 
@@ -386,6 +377,8 @@ struct rddlpatch {
 	Vtx *vtx;
 };
 
+#define RD_MAXWOUNDS 4
+
 struct ragdoll {
 	s32 state;
 	const struct rdskel *skel;         // which skeleton (the human's or the Skedar's)
@@ -413,6 +406,7 @@ struct ragdoll {
 	f32 deathground;                   // chr->ground at the moment of death
 	s32 lastpush60;                    // g_Vars.lvframe60 of the last shot push
 	bool settled;                      // has come to rest once (chr is ACT_DEAD)
+	bool crouched;                     // MOD: crouching death legs - killed crouching: its legs bent, no muscle pulls them straight
 	f32 prevy[2];                      // pelvis/chest height last tick (thud detection)
 	f32 prevvy[2];                     // their vertical speed last tick
 	s32 lastthud60;                    // g_Vars.lvframe60 of the last thud
@@ -449,6 +443,8 @@ struct ragdoll {
 	u32 severed;                       // dismemberment: bit per part cut from its parent
 	struct rdcap caps[RD_MAXCAPS];     // red caps over the cut ends
 	s32 numcaps;
+	u8 cappooled[RD_MAXCAPS];          // MOD: ragdoll blood - puddle splats each cut end has left where it lies
+	s32 capnext60[RD_MAXCAPS];         // ... age of its next one
 	struct rddlpatch *patches;         // display lists separated at the cuts
 	s32 numpatches;
 	struct coord renderpos[RD_NUMPARTS]; // render-time joint offsets (cut parts move freely)
@@ -467,6 +463,8 @@ struct ragdoll {
 	f32 blendfloor;                    // blend: the floor the animation stands on (moved with a lift)
 	f32 blendfloor0;                   // blend: the floor under it when it died (measured: chr->ground can be stale on lifts)
 	bool blendfloorset;                // ... measured yet
+	bool droplogged;                   // MOD: ragdoll diagnostics - dropped well below where it died: logged once
+	bool pitrestchecked;               // MOD: pit falls - at rest far below where it died: looked at once (in a pit: removed)
 	f32 liftoff[2];                    // blend: how far a lift has carried the animation sideways (x, z)
 	s32 bliftframe;                    // blend: lvframe60 a moving lift last carried it, 0 = never
 	s32 legcut60;                      // blend: age a leg was cut off, -1 = not
@@ -481,7 +479,12 @@ struct ragdoll {
 	RoomNum piecerooms[RD_NUMPARTS][8];  // rooms of each cut piece
 	s32 piecerooms60;                    // lvframe60 the pieces' rooms were last updated
 	f32 pieceprev[RD_NUMPARTS][3];       // each cut piece's position when its rooms were last tracked
+	u8 pieceshade[RD_NUMPARTS][4];       // MOD: cut piece lighting - each cut piece's shade colour (as chr->shadecol)
+	u8 piecenextshade[RD_NUMPARTS][4];   // and the one it's heading for (as chr->nextcol)
+	u32 piecefog[RD_NUMPARTS];           // the drawn colour this frame (0: the body's)
+	s32 pieceshade60;                    // lvframe60 the shades were last tweened
 	RoomNum playerbaserooms[8];        // player body: the player's own rooms when the body was made
+	RoomNum bodyrooms[8];              // player body: the rooms ragdollUpdateBodyRooms gave the prop (bondmove.c keeps them)
 	RoomNum bodyroom;                  // the room the pelvis is in (<= 0 = unknown yet)
 	f32 prevpelvis[3];                 // pelvis position when its rooms were last tracked
 	s32 propwake60;                    // g_Vars.lvframe60 when a moving lift/object/door last woke it (0 = never)
@@ -489,6 +492,11 @@ struct ragdoll {
 	struct prop *riding;               // lift it's frozen on and carried by (ragdollCarryOnLift), or NULL
 	s32 liftnear60;                    // g_Vars.lvframe60 when a moving lift was last under it (no thuds)
 	f32 liftvel[3];                    // that lift's velocity (units/s)
+	f32 liftfloor;                     // that lift's floor under the body (its shadow while it rides)
+	struct prop *liftprop;             // ... that lift, and its floor's height above the lift's position
+	f32 liftflooroff;
+	bool shadowok;                     // MOD: ragdoll shadows - there's something under it to cast its shadow on
+	f32 shadowy;                       // ... at this height
 	bool grabbed;                      // held by the player (Use)
 	s32 impactsplats;                  // blood splats left by hard landings
 	bool sleeping;                     // settled and asleep in the physics world: nothing to update
@@ -518,6 +526,36 @@ struct ragdoll {
 	bool restset;
 	f32 restspeed;                     // the fastest part's speed last tick (units/s)
 	s32 still60;                       // 60ths every part has been slow and the body done reacting
+	// MOD: combat simulator ragdolls - unseen bodies are cheap
+	bool cheap;                        // simulated cheaply (pdphysRagdollSetCheap), its pose read less often
+	bool wascheap;                     // cheap at some point (for the log)
+	s32 unseen60;                      // 60ths no player has had it on screen
+	bool posestale;                    // its drawn pose was last skipped (cheap): bring it up to date before it stops moving
+	// MOD: ragdoll blood (blood.c)
+	f32 reactprev[RD_NUMPARTS][3];     // each part last tick (its velocity, for the marks it leaves)
+	bool reactprevset;
+	struct rdwound {
+		s8 part;                       // skeleton part
+		u8 drops;                      // drops it has left along the way
+		u8 pooled;                     // puddle splats it has left where the body rests
+		u8 repools;                    // times it has pooled again after the body was moved
+		s32 born60;                    // age it was made
+		s32 next60;                    // age of its next drop or puddle splat
+		f32 lastdrop[3];               // where it last dripped
+		f32 poolpos[3];                // where it last pooled
+		f32 off[3];                    // the hit point, in the part's own axes
+		bool hasoff;
+	} wounds[RD_MAXWOUNDS];
+	s32 numwounds;
+	s32 smears;                        // blood marks left by hitting things
+	// MOD: ragdoll props - killed sitting or getting up: lifted out of the chair once the physics has it
+	bool liftfromseat;
+	bool propchecked;                  // ... parts inside furniture let out through it: done at the start
+	bool propcheckblend;               // ... and again when the death animation lets go (it was blending)
+	// MOD: ragdoll support - diagnostics for bodies held up in the air
+	f32 riselasty;                     // pelvis y last tick
+	s32 rise60;                        // 60ths the pelvis has kept going up, slowly
+	bool riselogged;
 };
 
 #define RD_CRASHCTX(what, chrnum, part) \
@@ -578,6 +616,7 @@ extern s32 g_RagdollNumUsed;
 extern u32 g_RagdollChangeSerial;
 extern bool g_RagdollSamplingAnim;
 struct ragdoll *ragdollFindByChr(struct chrdata *chr);
+void ragdollUpdatePieceShade(struct ragdoll *rd, s32 part, struct coord *pos); // MOD: cut piece lighting
 struct ragdoll *ragdollFindByHandle(s32 handle);
 void ragdollOnChrDeath(struct chrdata *chr, struct coord *dir, s32 hitpart, struct gset *gset, bool knockout);
 void ragdollOnExplosion(struct chrdata *chr, struct coord *centre, f32 radius, f32 damage);
@@ -596,6 +635,7 @@ bool rdDkArmPart(const struct ragdoll *rd, s32 part);
 void rdDkSpread(const struct ragdoll *rd, Mtxf *world);
 f32 rdTorsoLength(struct ragdoll *rd);
 s32 ragdollCreatePhysics(struct ragdoll *rd, const f32 *vel);
+void ragdollCrouchLegs(struct ragdoll *rd, f32 ground); // MOD: crouching death legs
 
 // ragdoll/level.c
 void mbReset(struct meshbuilder *mb);
@@ -614,7 +654,6 @@ void ragdollUpdateCeilings(void);
 
 // ragdoll/props.c
 extern struct rdpropsnap *g_RdPropSnaps;
-extern struct ragdollprop g_RagdollProps[RD_MAXPROPS];
 struct ragdollprop *ragdollPropByHandle(s32 ph);
 extern s32 g_RagdollNumProps;
 void ragdollPropsReleaseAll(void);
@@ -645,6 +684,7 @@ struct modelnode *ragdollWalkNext(struct model *model, struct modelnode *node);
 void ragdollApplyRelations(struct model *model);
 s32 ragdollPieceOf(struct ragdoll *rd, s32 part);
 void ragdollRestoreSeams(struct ragdoll *rd);
+void ragdollFreeLaterFlush(void); // the display lists of patches undone last frame, freed
 void ragdollFreeCaps(struct ragdoll *rd);
 s32 ragdollHasCutPieces(struct chrdata *chr);
 s32 ragdollShotNearCutPiece(struct chrdata *chr, struct coord *gunpos, struct coord *gundir, f32 radius);
@@ -671,6 +711,7 @@ void ragdollBodyHitsActor(struct ragdollprop *rp, pdphysPropImpact *pi);
 void ragdollCheckSeen(struct ragdoll *rd);
 void ragdollLedgeCatch(struct ragdoll *rd);
 void ragdollCheckThud(struct ragdoll *rd);
+void rdSplatStartNearSide(struct ragdoll *rd, struct coord *pos);
 void ragdollCheckScream(struct ragdoll *rd, f32 dt);
 void ragdollScreamTick(void);
 
@@ -678,6 +719,7 @@ void ragdollScreamTick(void);
 #define RDWAV_SCREAM 0
 bool rdWavAvailable(s32 which);
 void rdWavPlay(s32 which, struct prop *prop, s16 likesound);
+void rdWavMoveVoices(struct prop *from, struct prop *to); // a prop's WAV sounds go on another (a body handed to a corpse)
 void rdWavTick(void);
 void rdWavStopAll(void);
 void ragdollUpdateFriction(struct ragdoll *rd);
@@ -709,6 +751,13 @@ static inline s32 rdHitpartPart(const struct ragdoll *rd, s32 hitpart)
 
 	return sp;
 }
+
+// MOD: ragdoll blood (blood.c)
+extern s32 g_RagdollBloodFx;
+void ragdollBloodAtDeath(struct ragdoll *rd, struct coord *dir, s32 hitpart, f32 damage, struct gset *gset);
+void ragdollBloodOnShot(struct ragdoll *rd, struct coord *dir, s32 hitpart, f32 damage, struct gset *gset);
+void ragdollBloodOnImpact(struct ragdoll *rd, s32 part, f32 impact, f32 normaly);
+void ragdollBloodTick(struct ragdoll *rd);
 
 #endif // PD_PHYSICS
 

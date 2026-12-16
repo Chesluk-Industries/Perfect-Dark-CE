@@ -60,6 +60,9 @@ struct sparktype g_SparkTypes[] = {
 	/*0x00*/ { 100, 28,  100,  1,   0,  0, 2.4,              50,  50,  15, 1, 0xffff7f7f, 0xffffffff, 0.024 },
 	/*0x00*/ { 40,  -1,  30,   10,  0,  0, 2.4,              41,  29,  10, 1, 0x301010ff, 0x401010ff, 0.024 },
 	/*0x00*/ { 70,  0,   150,  15,  0,  0, 7.2000002861023,  33,  8,   3,  0, 0x1111a880, 0xaaaaff40, 0.024 },
+#ifdef PD_MODS
+	/*0x1b*/ { 100, 28,  100,  1,   0,  0, 2.4,              50,  50,  15, 1, 0x4f6fffff, 0xffffffff, 0.024 }, // MOD: mods - blue (another game's watch laser)
+#endif
 #else
 	/*0x00*/ { 100, 28,  100,  1,   0,  0, 2,                60,  60,  15, 1, 0xffff80ff, 0xffffffff, 0.02 },
 	/*0x01*/ { 100, 28,  100,  1,   0,  0, 2,                60,  60,  15, 1, 0x80ffffff, 0xffffffff, 0.02 },
@@ -88,6 +91,9 @@ struct sparktype g_SparkTypes[] = {
 	/*0x18*/ { 100, 28,  100,  1,   0,  0, 2,                60,  60,  15, 1, 0xffff7f7f, 0xffffffff, 0.02 },
 	/*0x19*/ { 40,  -1,  30,   10,  0,  0, 2,                50,  35,  10, 1, 0x301010ff, 0x401010ff, 0.02 },
 	/*0x1a*/ { 70,  0,   150,  15,  0,  0, 6,                40,  10,  3,  0, 0x1111a880, 0xaaaaff40, 0.02 },
+#ifdef PD_MODS
+	/*0x1b*/ { 100, 28,  100,  1,   0,  0, 2,                60,  60,  15, 1, 0x4f6fffff, 0xffffffff, 0.02 }, // MOD: mods - blue (another game's watch laser)
+#endif
 #endif
 };
 

@@ -8,6 +8,10 @@
 #include "lib/vi.h"
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modaio.h" // MOD: All in One
+#include "modloader.h" // MOD: data folder mods
+#endif
 
 bool g_FogEnabled;
 bool g_EnvHasTransparency;
@@ -304,6 +308,14 @@ void envChooseAndApply(s32 stagenum, bool allowoverride)
 	struct nofogenvironment *finalenv = NULL;
 	struct nofogenvironment *env2;
 	struct fogenvironment *env1;
+	struct fogenvironment *fogenvs = g_FogEnvironments;
+	struct nofogenvironment *nofogenvs = g_NoFogEnvironments;
+
+#ifdef PD_MODS
+	// MOD: All in One - the All in One Mod's tables while one of its arenas is played
+	modaioGetEnvironments(&fogenvs, &nofogenvs);
+	modloaderGetEnvironments(stagenum, &fogenvs); // MOD: data folder mods - its own (mod.ini [arena])
+#endif
 
 	if (PLAYERCOUNT());
 
@@ -313,7 +325,7 @@ void envChooseAndApply(s32 stagenum, bool allowoverride)
 	// If allowoverride is set, try to find an env1 with stage + 900.
 	// But allowoverride is never set, so this never happens.
 	if (allowoverride) {
-		for (env1 = &g_FogEnvironments[0]; env1->stage != 0; env1++) {
+		for (env1 = &fogenvs[0]; env1->stage != 0; env1++) {
 			if (env1->stage == stagenum + 900) {
 				g_EnvOrigFogEnvironment = env1;
 				g_EnvTransitionFrom = env1;
@@ -325,7 +337,7 @@ void envChooseAndApply(s32 stagenum, bool allowoverride)
 	}
 
 	// Try to find an env1
-	for (env1 = &g_FogEnvironments[0]; env1->stage != 0; env1++) {
+	for (env1 = &fogenvs[0]; env1->stage != 0; env1++) {
 		if (env1->stage == stagenum) {
 			g_EnvOrigFogEnvironment = env1;
 			g_EnvTransitionFrom = env1;
@@ -336,7 +348,7 @@ void envChooseAndApply(s32 stagenum, bool allowoverride)
 	}
 
 	// Try to find an env2
-	for (env2 = &g_NoFogEnvironments[0]; env2->stage != 0; env2++) {
+	for (env2 = &nofogenvs[0]; env2->stage != 0; env2++) {
 		if (env2->stage == stagenum) {
 			finalenv = env2;
 		}
@@ -345,7 +357,7 @@ void envChooseAndApply(s32 stagenum, bool allowoverride)
 	if (env2);
 
 	if (finalenv == NULL) {
-		finalenv = &g_NoFogEnvironments[0];
+		finalenv = &nofogenvs[0];
 	}
 
 	envApplyNoFogEnvironment(finalenv);

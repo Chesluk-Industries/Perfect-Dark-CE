@@ -5,6 +5,9 @@
 #include "types.h"
 
 s32 optionsGetControlMode(s32 mpchrnum);
+#ifndef PLATFORM_N64
+bool optionsKeyboardInUse(s32 mpchrnum); // MOD: auto ext controls
+#endif
 void optionsSetControlMode(s32 mpchrnum, s32 mode);
 s32 optionsGetContpadNum1(s32 mpchrnum);
 s32 optionsGetContpadNum2(s32 mpchrnum);

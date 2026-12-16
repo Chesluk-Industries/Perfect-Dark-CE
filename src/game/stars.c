@@ -12,6 +12,9 @@
 #include "lib/mtx.h"
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modaio.h" // MOD: All in One
+#endif
 
 s32 g_StarCount;
 s8 *g_StarPositions = NULL;
@@ -225,7 +228,11 @@ Gfx *starsRender(Gfx *gdl)
 		return gdl;
 	}
 
+#ifdef PD_MODS
+	if (g_Vars.stagenum == STAGE_DEFECTION || g_Vars.stagenum == STAGE_EXTRACTION || modaioIsSuburb(g_Vars.stagenum)) { // MOD: All in One - Suburb
+#else
 	if (g_Vars.stagenum == STAGE_DEFECTION || g_Vars.stagenum == STAGE_EXTRACTION) {
+#endif
 		isddtower = true;
 	}
 

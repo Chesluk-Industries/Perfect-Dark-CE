@@ -297,3 +297,39 @@ s32 fsCreateDir(const char *path)
 	return mkdir(fsFullPath(path), 0777);
 #endif
 }
+
+const char *fsSavePath(const char *folder, const char *name, const char *oldname)
+{
+	static char paths[8][FS_MAXPATH + 1];
+	static s32 next = 0;
+	char *path = paths[next];
+	char dir[FS_MAXPATH + 1];
+
+	next = (next + 1) % 8;
+
+	fsCreateDir("$S/saves");
+
+	if (folder && folder[0]) {
+		snprintf(dir, sizeof(dir), "$S/saves/%s", folder);
+		fsCreateDir(dir);
+		snprintf(path, FS_MAXPATH, "$S/saves/%s/%s", folder, name);
+	} else {
+		snprintf(path, FS_MAXPATH, "$S/saves/%s", name); // (MOD: save folders - the saves folder itself)
+	}
+
+	if (oldname && fsFileSize(path) < 0) {
+		char oldrel[FS_MAXPATH + 1];
+		char old[FS_MAXPATH + 1];
+		char newfull[FS_MAXPATH + 1];
+
+		snprintf(oldrel, sizeof(oldrel), "$S/%s", oldname);
+		snprintf(old, sizeof(old), "%s", fsFullPath(oldrel));
+		snprintf(newfull, sizeof(newfull), "%s", fsFullPath(path));
+
+		if (fsFileSize(old) >= 0 && rename(old, newfull) == 0) {
+			sysLogPrintf(LOG_NOTE, "FS: moved %s to %s", old, newfull);
+		}
+	}
+
+	return path;
+}

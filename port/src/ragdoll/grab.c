@@ -99,6 +99,12 @@ bool rdObjGrabbable(struct prop *prop)
 		return false;
 	}
 
+	// The hoverbike is the game's to grab and ride (Use, then Use again): held
+	// here, Use pushed it away instead of getting on it
+	if (obj->type == OBJTYPE_HOVERBIKE) {
+		return false;
+	}
+
 	if ((obj->flags3 & OBJFLAG3_PUSHABLE) == 0
 			|| (obj->hidden & (OBJHFLAG_MOUNTED | OBJHFLAG_GRABBED | OBJHFLAG_HASOWNER | OBJHFLAG_EMBEDDED))
 			|| (obj->hidden2 & OBJH2FLAG_DESTROYED)) {

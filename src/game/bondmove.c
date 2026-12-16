@@ -83,7 +83,7 @@ static s32 bmoveHoldTimerInc(s32 value, s32 which)
 static void bgunProcessQuickDetonate(struct movedata *data, u32 c1buttons, u32 c1buttonsthisframe, u32 buttons1, u32 buttons2) {
 	if ((((c1buttons & (buttons1)) && (c1buttonsthisframe & (buttons2)))
 			|| ((c1buttons & (buttons2)) && (c1buttonsthisframe & (buttons1))))
-			&& bgunGetWeaponNum(HAND_RIGHT) == WEAPON_REMOTEMINE) {
+			&& WEAPONKIND(bgunGetWeaponNum(HAND_RIGHT)) == WEAPON_REMOTEMINE) { // MOD: mods - and another game's
 		data->detonating = true;
 		data->weaponbackoffset = 0;
 		data->weaponforwardoffset = 0;
@@ -92,6 +92,12 @@ static void bgunProcessQuickDetonate(struct movedata *data, u32 c1buttons, u32 c
 		// from causing Jo to switch weapons
 		g_AmMenus[g_AmIndex].slotnum = 4;
 		amClose();
+#ifdef PD_MODS
+		// MOD: quick detonate - amClose inhibits every button until it's released, and the
+		// movement keys are buttons here: the player stopped until they were pressed again. Only
+		// the detonation's buttons wait for their release now
+		g_Vars.currentplayer->joybutinhibit = (buttons1) | (buttons2);
+#endif
 		g_Vars.currentplayer->invdowntime = -2;
 		g_Vars.currentplayer->usedowntime = -2;
 	}
@@ -852,6 +858,31 @@ void bmoveProcessInput(bool allowc1x, bool allowc1y, bool allowc1buttons, bool i
 #ifndef PLATFORM_N64
 	if (allowmlook) {
 		inputMouseGetScaledDelta(&movedata.freelookdx, &movedata.freelookdy);
+
+		{
+			// MOD: mouse carry - a frame with no game time in it that isn't a pause (frames
+			// faster than a 240th, or bunched up after a hitch with VSync or the render
+			// thread) turned the view by nothing: its mouse movement was lost, and the look
+			// stuttered. It's kept for the next frame that has game time.
+			static f32 carry[MAX_PLAYERS][2];
+			f32 *c = carry[g_Vars.currentplayernum];
+
+			if (g_Vars.lvupdate240 == 0 && lvIsSlowMotionSkip()) {
+				c[0] += movedata.freelookdx;
+				c[1] += movedata.freelookdy;
+				movedata.freelookdx = 0.0f;
+				movedata.freelookdy = 0.0f;
+			} else {
+				if (g_Vars.lvupdate240 > 0) {
+					movedata.freelookdx += c[0];
+					movedata.freelookdy += c[1];
+				}
+
+				c[0] = 0.0f;
+				c[1] = 0.0f;
+			}
+		}
+
 		allowmcross = (PLAYER_EXTCFG().mouseaimmode == MOUSEAIM_CLASSIC) &&
 			(movedata.freelookdx || movedata.freelookdy || g_Vars.currentplayer->swivelpos[0] || g_Vars.currentplayer->swivelpos[1]);
 		if (movedata.invertpitch) {
@@ -1254,7 +1285,7 @@ void bmoveProcessInput(bool allowc1x, bool allowc1y, bool allowc1buttons, bool i
 								|| ((c1buttons & B_BUTTON) && (c1buttonsthisframe & A_BUTTON))
 								|| ((c2buttons & A_BUTTON) && (c2buttonsthisframe & B_BUTTON))
 								|| ((c2buttons & B_BUTTON) && (c2buttonsthisframe & A_BUTTON)))
-							&& weaponnum == WEAPON_REMOTEMINE) {
+							&& WEAPONKIND(weaponnum) == WEAPON_REMOTEMINE) { // MOD: mods - and another game's
 						movedata.detonating = true;
 						movedata.weaponbackoffset = 0;
 						movedata.weaponforwardoffset = 0;
@@ -1714,6 +1745,83 @@ void bmoveProcessInput(bool allowc1x, bool allowc1y, bool allowc1buttons, bool i
 							g_Vars.currentplayer->crouchpos--;
 						}
 					}
+
+					// MOD: extra binds in classic styles - the actions past the N64's buttons (Reload,
+					// Next Weapon, the crouches; Walk is bondwalk.c's) work with the styles 1.1 to 2.4
+					// too, bound to a button the style leaves free (the D-Pad...). A crouch held only
+					// stands up when it's let go, so the style's own crouching isn't undone
+					if (controlmode != CONTROLMODE_PC && allowc1buttons) {
+						static u8 extraheld[MAX_PLAYERS];
+						const s32 pn = g_Vars.currentplayernum;
+						const s32 oldcrouch = g_Vars.currentplayer->crouchpos;
+
+						for (i = 0; i < numsamples; i++) {
+							s32 crouchsample;
+
+							if (joyGetButtonsOnSample(i, contpad1, c1allowedbuttons & BUTTON_RELOAD)) {
+								movedata.alt1tapcount++;
+							}
+
+							if (joyGetButtonsPressedOnSample(i, contpad1, c1allowedbuttons & BUTTON_WPNFORWARD)) {
+								movedata.weaponforwardoffset++;
+							}
+
+							if (PLAYER_EXTCFG().crouchmode & CROUCHMODE_TOGGLE) {
+								crouchsample = joyGetButtonsPressedOnSample(i, contpad1, c1allowedbuttons) & BUTTON_CROUCH_CYCLE;
+								if (crouchsample) {
+									if (g_Vars.currentplayer->crouchpos <= 0) {
+										g_Vars.currentplayer->crouchpos = CROUCHPOS_STAND;
+									} else {
+										g_Vars.currentplayer->crouchpos--;
+									}
+								}
+								crouchsample = joyGetButtonsPressedOnSample(i, contpad1, c1allowedbuttons) & BUTTON_HALF_CROUCH;
+								if (crouchsample) {
+									g_Vars.currentplayer->crouchpos = g_Vars.currentplayer->crouchpos == CROUCHPOS_DUCK ? CROUCHPOS_STAND : CROUCHPOS_DUCK;
+								}
+								crouchsample = joyGetButtonsPressedOnSample(i, contpad1, c1allowedbuttons) & BUTTON_FULL_CROUCH;
+								if (crouchsample) {
+									g_Vars.currentplayer->crouchpos = g_Vars.currentplayer->crouchpos == CROUCHPOS_SQUAT ? CROUCHPOS_STAND : CROUCHPOS_SQUAT;
+								}
+							} else if (PLAYER_EXTCFG().crouchmode == CROUCHMODE_HOLD) {
+								crouchsample = joyGetButtonsOnSample(i, contpad1, c1allowedbuttons) & (BUTTON_FULL_CROUCH | BUTTON_HALF_CROUCH);
+								if (crouchsample & BUTTON_FULL_CROUCH) {
+									g_Vars.currentplayer->crouchpos = CROUCHPOS_SQUAT;
+								} else if (crouchsample & BUTTON_HALF_CROUCH) {
+									g_Vars.currentplayer->crouchpos = CROUCHPOS_DUCK;
+								} else if (pn >= 0 && pn < MAX_PLAYERS && extraheld[pn]) {
+									g_Vars.currentplayer->crouchpos = CROUCHPOS_STAND;
+								}
+								if (pn >= 0 && pn < MAX_PLAYERS) {
+									extraheld[pn] = crouchsample != 0;
+								}
+							}
+						}
+
+						while (g_Vars.currentplayer->crouchpos > oldcrouch && !bwalkCanUncrouch()) {
+							g_Vars.currentplayer->crouchpos--;
+						}
+					}
+
+					// MOD: extra binds in classic styles - Radial Menu, Prev Weapon and Fire Mode as
+					// buttons of their own (any style): a press opens the menu, goes back a weapon,
+					// switches the gun's function
+					if (allowc1buttons) {
+						for (i = 0; i < numsamples; i++) {
+							if (joyGetButtonsPressedOnSample(i, contpad1, c1allowedbuttons & BUTTON_EXTRA_RADIAL)) {
+								amOpen();
+								g_Vars.currentplayer->amdowntime = -1;
+							}
+
+							if (joyGetButtonsPressedOnSample(i, contpad1, c1allowedbuttons & BUTTON_EXTRA_WPNBACK)) {
+								movedata.weaponbackoffset++;
+							}
+
+							if (joyGetButtonsPressedOnSample(i, contpad1, c1allowedbuttons & BUTTON_EXTRA_ALTMODE)) {
+								bgunConsiderToggleGunFunction(0, false, false, true);
+							}
+						}
+					}
 #endif
 
 					// Handle manual zoom in and out (sniper, farsight and horizon scanner)
@@ -1850,7 +1958,7 @@ void bmoveProcessInput(bool allowc1x, bool allowc1y, bool allowc1buttons, bool i
 					if (controlmode != CONTROLMODE_PC) {
 						if ((((c1buttons & invbuttons) && (c1buttonsthisframe & B_BUTTON))
 								|| ((c1buttons & B_BUTTON) && (c1buttonsthisframe & invbuttons)))
-								&& weaponnum == WEAPON_REMOTEMINE) {
+								&& WEAPONKIND(weaponnum) == WEAPON_REMOTEMINE) { // MOD: mods - and another game's
 							movedata.detonating = true;
 							movedata.weaponbackoffset = 0;
 							movedata.weaponforwardoffset = 0;
@@ -1897,7 +2005,7 @@ void bmoveProcessInput(bool allowc1x, bool allowc1y, bool allowc1buttons, bool i
 	s32 usereloads = (controlmode != CONTROLMODE_PC);
 #ifndef PLATFORM_N64
 	usereloads = usereloads || PLAYER_EXTCFG().usereloads;
-	if (controlmode == CONTROLMODE_PC && movedata.alt1tapcount) {
+	if (movedata.alt1tapcount) { // (MOD: extra binds in classic styles - the Reload bind in any style)
 		g_Vars.currentplayer->bondactivateorreload = g_Vars.currentplayer->bondactivateorreload | JO_ACTION_RELOAD;
 	}
 #endif
@@ -1993,6 +2101,14 @@ void bmoveProcessInput(bool allowc1x, bool allowc1y, bool allowc1buttons, bool i
 				&& g_Vars.currentplayer->hands[HAND_RIGHT].gset.weaponfunc == FUNC_SECONDARY) {
 			zoomfov = currentPlayerGetGunZoomFov();
 		}
+#ifdef PD_MODS
+		// MOD: mods - another game's rifle's scope (GoldenEye X's AR33 "Use Scope"): zoomed while
+		// its second function is used, as the AR34's
+		else if (g_Vars.currentplayer->hands[HAND_RIGHT].gset.weaponfunc == FUNC_SECONDARY
+				&& modweaponsScopeZoom(bgunGetWeaponNum(HAND_RIGHT)) > 0) {
+			zoomfov = modweaponsScopeZoom(bgunGetWeaponNum(HAND_RIGHT));
+		}
+#endif
 
 		if (zoomfov <= 0) {
 			zoomfov = PLAYER_DEFAULT_FOV;
@@ -2328,6 +2444,9 @@ void bmoveUpdateRooms(struct player *player)
 {
 	propDeregisterRooms(player->prop);
 	bmoveFindEnteredRooms(player, player->prop->rooms);
+#ifdef PD_PHYSICS
+	ragdollKeepPlayerBodyRooms(player->prop); // MOD: ragdoll physics - and their body's, when it's a ragdoll
+#endif
 	propRegisterRooms(player->prop);
 }
 

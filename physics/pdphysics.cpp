@@ -336,6 +336,22 @@ static uint64 livingPairKey(BodyID a, BodyID b)
 
 // Thud sounds: notes when a ragdoll body starts touching the level, a prop or
 // another body (Jolt calls this once per new contact, not while resting)
+
+// MOD: ragdoll props - body parts that started inside a piece of furniture (a guard's leg
+// through the sofa he sat on): no collision with it until they're out (pdphysRagdollUnstickFromProps)
+struct PropIgnore {
+	BodyID part;
+	BodyID prop;
+	int handle;
+	float time;  // s since it was let through
+	float check; // s to the next check
+	int outs;    // checks in a row that found it out
+};
+
+constexpr int kMaxPropIgnores = 64;
+static PropIgnore g_PropIgnores[kMaxPropIgnores];
+static int g_NumPropIgnores = 0;
+
 class RagdollContactListener : public ContactListener {
 public:
 	// A ragdoll part only touches level geometry of the rooms it's in
@@ -343,6 +359,15 @@ public:
 	{
 		const Body *rd = (b1.GetUserData() & kRagdollUserFlag) ? &b1 : ((b2.GetUserData() & kRagdollUserFlag) ? &b2 : nullptr);
 		const Body *other = rd == &b1 ? &b2 : &b1;
+
+		// MOD: ragdoll props - a part inside a piece of furniture comes out through it
+		if (rd && g_NumPropIgnores > 0 && (other->GetUserData() & kPropUserFlag)) {
+			for (int i = 0; i < g_NumPropIgnores; i++) {
+				if (g_PropIgnores[i].part == rd->GetID() && g_PropIgnores[i].prop == other->GetID()) {
+					return ValidateResult::RejectAllContactsForThisBodyPair;
+				}
+			}
+		}
 
 		if (rd && !(other->GetUserData() & kRagdollUserFlag)
 				&& (other->GetObjectLayer() == Layers::STATIC || other->GetObjectLayer() == Layers::QUERY)) {
@@ -659,6 +684,7 @@ struct Ragdoll {
 	struct OverlapPair { int a, b; float time; bool cut; }; // cut: a cut piece and the rest (see pdphysRagdollDetach)
 	std::vector<OverlapPair> overlapPairs;       // parts that overlapped at death, collision off until they come apart
 	bool solid = false;     // MOD: combat simulator ragdolls - static (pdphysRagdollSetSolid): collides, never moves or wakes
+	bool cheap = false;     // MOD: combat simulator ragdolls - unseen: fewer solver steps, no CCD (pdphysRagdollSetCheap)
 };
 
 constexpr int kMaxRagdolls = 256;
@@ -745,12 +771,15 @@ extern "C" int pdphysInit(pdphysLogFn logfn)
 
 	g_TempAllocator = new TempAllocatorImpl(kTempAllocatorSize);
 	// Worker threads for the physics step (the game's thread waits for the
-	// step to finish, so it stays in lockstep with the game): up to 4, one
-	// core left for the game. Single-threaded on a machine with 1-2 cores.
+	// step to finish, so it stays in lockstep with the game): one per core
+	// but one (left for the game), up to 8 - each ragdoll is an island of its
+	// own, so many bodies spread over many threads. The results are the
+	// same whatever the count (Jolt is deterministic for the same calls).
+	// Single-threaded on a machine with 1-2 cores.
 	{
 		unsigned int cores = std::thread::hardware_concurrency();
 
-		g_JobThreads = cores > 2 ? (int) (cores - 1 < 4 ? cores - 1 : 4) : 0;
+		g_JobThreads = cores > 2 ? (int) (cores - 1 < 8 ? cores - 1 : 8) : 0;
 	}
 
 	if (g_JobThreads > 0) {
@@ -875,17 +904,17 @@ extern "C" void pdphysLevelClear(void)
 	g_GeneratedRooms.Set(nullptr, 0);
 }
 
-extern "C" void pdphysLevelRemoveRoomGroup(int roomnum, int group)
+// Removes the level bodies with this tag (byKey false: room << 4 | group) or mover key
+static void levelRemoveBodies(int match, bool byKey)
 {
 	if (!g_World) {
 		return;
 	}
 
-	int tag = (roomnum << 4) | (group & 15);
 	std::vector<BodyID> remove;
 
 	for (size_t i = 0; i < g_LevelBodies.size();) {
-		if (g_LevelBodyTags[i] == tag) {
+		if ((byKey ? g_LevelBodyKeys[i] : g_LevelBodyTags[i]) == match) {
 			remove.push_back(g_LevelBodies[i]);
 			g_LevelBodies.erase(g_LevelBodies.begin() + i);
 			g_LevelBodyTags.erase(g_LevelBodyTags.begin() + i);
@@ -902,9 +931,9 @@ extern "C" void pdphysLevelRemoveRoomGroup(int roomnum, int group)
 	}
 }
 
-extern "C" int pdphysLevelAddRoom(int roomnum, const float *verts, int numverts, const int *indices, int numtris)
+extern "C" void pdphysLevelRemoveRoomGroup(int roomnum, int group)
 {
-	return pdphysLevelAddRoomGroup(roomnum, 0, verts, numverts, indices, numtris);
+	levelRemoveBodies((roomnum << 4) | (group & 15), false);
 }
 
 static int levelAddRoomGroupAt(int roomnum, int group, int key, const float *pos, const float *verts, int numverts, const int *indices, int numtris);
@@ -937,28 +966,7 @@ extern "C" void pdphysLevelMoveMover(int key, const float *pos)
 
 extern "C" void pdphysLevelRemoveMover(int key)
 {
-	if (!g_World) {
-		return;
-	}
-
-	std::vector<BodyID> remove;
-
-	for (size_t i = 0; i < g_LevelBodies.size();) {
-		if (g_LevelBodyKeys[i] == key) {
-			remove.push_back(g_LevelBodies[i]);
-			g_LevelBodies.erase(g_LevelBodies.begin() + i);
-			g_LevelBodyTags.erase(g_LevelBodyTags.begin() + i);
-			g_LevelBodyKeys.erase(g_LevelBodyKeys.begin() + i);
-		} else {
-			i++;
-		}
-	}
-
-	if (!remove.empty()) {
-		BodyInterface &bi = g_World->system.GetBodyInterface();
-		bi.RemoveBodies(remove.data(), (int) remove.size());
-		bi.DestroyBodies(remove.data(), (int) remove.size());
-	}
+	levelRemoveBodies(key, true);
 }
 
 static int levelAddRoomGroupAt(int roomnum, int group, int key, const float *pos, const float *verts, int numverts, const int *indices, int numtris)
@@ -1506,13 +1514,37 @@ void destroyRagdoll(Ragdoll &rd)
 		rd.motorsOn = false;
 		rd.overlapPairs.clear();
 
+		// MOD: ragdoll props - its parts let through furniture
+		for (int k = 0; k < g_NumPropIgnores;) {
+			if (g_PropIgnores[k].handle == (int) (&rd - g_Ragdolls)) {
+				g_PropIgnores[k] = g_PropIgnores[--g_NumPropIgnores];
+			} else {
+				k++;
+			}
+		}
+
 		BodyInterface &bi = g_World->system.GetBodyInterface();
+		AABox gone; // MOD: ragdoll support - where it was
+
+		for (int i = 0; i < rd.numparts; i++) {
+			if (!rd.bodies[i].IsInvalid()) {
+				gone.Encapsulate(bi.GetPosition(rd.bodies[i]));
+			}
+		}
 
 		for (int i = 0; i < rd.numparts; i++) {
 			if (!rd.bodies[i].IsInvalid()) {
 				bi.RemoveBody(rd.bodies[i]);
 				bi.DestroyBody(rd.bodies[i]);
 			}
+		}
+
+		// MOD: ragdoll support - the bodies asleep on it don't wake by themselves: woken,
+		// they fall instead of hanging in the air
+		if (gone.IsValid()) {
+			gone.mMin -= Vec3(0.3f, 0.1f, 0.3f);
+			gone.mMax += Vec3(0.3f, 1.2f, 0.3f);
+			bi.ActivateBodiesInAABox(gone, {}, {});
 		}
 	}
 
@@ -1636,6 +1668,7 @@ extern "C" int pdphysRagdollCreate(const pdphysRagdollPart *parts, int numparts)
 
 	rd.used = true;
 	rd.solid = false;
+	rd.cheap = false;
 	rd.numparts = numparts;
 	g_RagdollRooms[handle].enabled = false; // no room filter until told (pdphysRagdollSetRooms)
 	g_RagdollRoomsUnionDirty = true;
@@ -1862,9 +1895,6 @@ extern "C" void pdphysRagdollAddVelocity(int handle, int part, const float vel[3
 	}
 }
 
-// Limits each part's speed relative to 'ref' (units/s, NULL = still) to
-// maxspeed units/s (bodies squeezed by a lift, or let go by the animation
-// blend while it was pulling them)
 extern "C" void pdphysRagdollClampSpeed(int handle, const float ref[3], float maxspeed)
 {
 	if (!g_World || !ragdollMovable(handle) || maxspeed <= 0.0f) {
@@ -1941,6 +1971,327 @@ extern "C" void pdphysRagdollPull(int handle, int part, const float target[3], f
 	if (v.Length() > 12.0f) {
 		bi.SetLinearVelocity(id, v * (12.0f / v.Length()));
 	}
+}
+
+// MOD: ragdoll shape view - each part's collision capsules as they are in the physics now
+// (a sphere: a == b), PD units. outpart: the part (array index) each belongs to
+extern "C" int pdphysRagdollGetShapes(int handle, float (*out)[7], int *outpart, int max)
+{
+	if (!g_World || !ragdollLive(handle)) {
+		return 0;
+	}
+
+	Ragdoll &rd = g_Ragdolls[handle];
+	const BodyLockInterface &li = g_World->system.GetBodyLockInterface();
+	int n = 0;
+
+	for (int i = 0; i < rd.numparts && n < max; i++) {
+		BodyLockRead lock(li, rd.bodies[i]);
+
+		if (!lock.Succeeded()) {
+			continue;
+		}
+
+		const Body &body = lock.GetBody();
+		const RMat44 com = body.GetCenterOfMassTransform();
+		const Shape *shape = body.GetShape();
+		const Shape *subs[4];
+		Mat44 xf[4];
+		int ns = 0;
+
+		// A part with a foot: both capsules, placed from the compound's centre of mass
+		if (shape->GetSubType() == EShapeSubType::StaticCompound) {
+			const StaticCompoundShape *cs = static_cast<const StaticCompoundShape *>(shape);
+
+			for (const CompoundShape::SubShape &ss : cs->GetSubShapes()) {
+				if (ns < 4) {
+					subs[ns] = ss.mShape.GetPtr();
+					xf[ns] = Mat44::sRotationTranslation(ss.GetRotation(), ss.GetPositionCOM());
+					ns++;
+				}
+			}
+		} else {
+			subs[0] = shape;
+			xf[0] = Mat44::sIdentity();
+			ns = 1;
+		}
+
+		for (int k = 0; k < ns && n < max; k++) {
+			const RMat44 m = com * xf[k];
+			const Vec3 c = Vec3(m.GetTranslation());
+			const Vec3 axis = m.GetAxisY();
+			float half = 0.0f;
+			float r;
+
+			if (subs[k]->GetSubType() == EShapeSubType::Capsule) {
+				const CapsuleShape *cap = static_cast<const CapsuleShape *>(subs[k]);
+
+				half = cap->GetHalfHeightOfCylinder();
+				r = cap->GetRadius();
+			} else if (subs[k]->GetSubType() == EShapeSubType::Sphere) {
+				r = static_cast<const SphereShape *>(subs[k])->GetRadius();
+			} else {
+				continue;
+			}
+
+			storeUnits(c - axis * half, out[n]);
+			storeUnits(c + axis * half, out[n] + 3);
+			out[n][6] = toUnits(r);
+			outpart[n] = i;
+			n++;
+		}
+	}
+
+	return n;
+}
+
+// MOD: ragdoll props - furniture (not doors, lifts or characters) for pdphysRagdollLiftOutOfProps
+class FurnitureObjectFilter final : public ObjectLayerFilter {
+public:
+	bool ShouldCollide(ObjectLayer layer) const override { return layer == Layers::PROPS; }
+};
+
+class FurnitureBPFilter final : public BroadPhaseLayerFilter {
+public:
+	bool ShouldCollide(BroadPhaseLayer layer) const override { return layer == BPLayers::PROPS; }
+};
+
+class FurnitureBodyFilter final : public BodyFilter {
+public:
+	FurnitureBodyFilter() = default;
+	explicit FurnitureBodyFilter(BodyID only) : mOnly(only) {}
+
+	bool ShouldCollideLocked(const Body &body) const override
+	{
+		const uint64 u = body.GetUserData();
+
+		if (!mOnly.IsInvalid() && body.GetID() != mOnly) {
+			return false;
+		}
+
+		return (u & kPropUserFlag) != 0 && !propLiving((int) (u & 0xffff));
+	}
+
+private:
+	BodyID mOnly;
+};
+
+// MOD: ragdoll props - the piece of furniture (only that one, if given) a point is inside
+// of: furniture is a shell of triangles, so from inside, the first of its surfaces in most
+// directions is the back of one (three of the six at least: an open bottom, a seat with no
+// underside). Invalid if none
+static BodyID insideFurniture(RVec3Arg p, BodyID only, Vec3 *outexit = nullptr)
+{
+	static const Vec3 dirs[6] = { Vec3(1, 0, 0), Vec3(-1, 0, 0), Vec3(0, 1, 0), Vec3(0, -1, 0), Vec3(0, 0, 1), Vec3(0, 0, -1) };
+	FurnitureBPFilter bpfilter;
+	FurnitureObjectFilter objfilter;
+	FurnitureBodyFilter bodyfilter(only);
+	RayCastSettings settings;
+	BodyID ids[6];
+	float fracs[6];
+	int dirof[6];
+	int numbacks = 0;
+
+	settings.mBackFaceModeTriangles = EBackFaceMode::CollideWithBackFaces;
+
+	for (int d = 0; d < 6; d++) {
+		RRayCast ray(p, dirs[d] * toMetres(150.0f));
+		ClosestHitCollisionCollector<CastRayCollector> collector;
+
+		g_World->system.GetNarrowPhaseQuery().CastRay(ray, settings, collector, bpfilter, objfilter, bodyfilter);
+
+		if (!collector.HadHit()) {
+			continue;
+		}
+
+		const RVec3 point = ray.GetPointOnRay(collector.mHit.mFraction);
+		BodyLockRead lock(g_World->system.GetBodyLockInterface(), collector.mHit.mBodyID);
+
+		if (lock.Succeeded() && lock.GetBody().GetWorldSpaceSurfaceNormal(collector.mHit.mSubShapeID2, point).Dot(dirs[d]) > 0.0f) {
+			ids[numbacks] = collector.mHit.mBodyID;
+			fracs[numbacks] = collector.mHit.mFraction;
+			dirof[numbacks] = d;
+			numbacks++;
+		}
+	}
+
+	for (int i = 0; i < numbacks; i++) {
+		int same = 0;
+
+		for (int j = 0; j < numbacks; j++) {
+			same += ids[j] == ids[i];
+		}
+
+		if (same >= 3) {
+			// The way out: through its nearest surface (not down: the floor)
+			if (outexit) {
+				float best = 2.0f;
+
+				*outexit = Vec3::sAxisY();
+
+				for (int j = 0; j < numbacks; j++) {
+					if (ids[j] == ids[i] && dirof[j] != 3 && fracs[j] < best) {
+						best = fracs[j];
+						*outexit = dirs[dirof[j]];
+					}
+				}
+			}
+
+			return ids[i];
+		}
+	}
+
+	return BodyID();
+}
+
+// MOD: ragdoll props - parts of a new body inside a piece of furniture (a guard sitting with a
+// leg through the sofa): no collision between the part and that furniture until it's out, so
+// it comes out through it instead of being held inside. Returns the parts let through
+extern "C" int pdphysRagdollUnstickFromProps(int handle)
+{
+	if (!g_World || !ragdollMovable(handle)) {
+		return 0;
+	}
+
+	Ragdoll &rd = g_Ragdolls[handle];
+	BodyInterface &bi = g_World->system.GetBodyInterface();
+	int n = 0;
+
+	for (int i = 0; i < rd.numparts && g_NumPropIgnores < kMaxPropIgnores; i++) {
+		BodyID prop = insideFurniture(bi.GetCenterOfMassPosition(rd.bodies[i]), BodyID());
+		bool known = false;
+
+		if (prop.IsInvalid()) {
+			continue;
+		}
+
+		for (int k = 0; k < g_NumPropIgnores; k++) {
+			known |= g_PropIgnores[k].part == rd.bodies[i] && g_PropIgnores[k].prop == prop;
+		}
+
+		if (!known) {
+			g_PropIgnores[g_NumPropIgnores++] = { rd.bodies[i], prop, handle, 0.0f, 0.1f, 0 };
+			bi.InvalidateContactCache(rd.bodies[i]);
+			n++;
+		}
+	}
+
+	return n;
+}
+
+// Each step: a part that's out of its furniture (twice in a row) collides with it again
+#define PROPIGNORE_GIVEUP 4.0f  // s: still in it by then -> back to colliding anyway
+#define PROPIGNORE_PUSH   90.0f // PD units/s: a part still inside is moved out at least this fast
+static void unstickTick(float dt)
+{
+	BodyInterface &bi = g_World->system.GetBodyInterface();
+
+	for (int k = 0; k < g_NumPropIgnores;) {
+		PropIgnore &pi = g_PropIgnores[k];
+		bool done = !ragdollLive(pi.handle);
+
+		pi.time += dt;
+		pi.check -= dt;
+
+		if (!done && pi.check <= 0.0f) {
+			pi.check = 0.1f;
+
+			BodyLockRead lock(g_World->system.GetBodyLockInterface(), pi.prop);
+			const bool propthere = lock.Succeeded();
+			Vec3 exit;
+
+			lock.ReleaseLock();
+
+			if (!propthere || insideFurniture(bi.GetCenterOfMassPosition(pi.part), pi.prop, &exit).IsInvalid()) {
+				pi.outs++;
+			} else {
+				// Still in it: eased out through its nearest side (a leg hanging
+				// inside a chair's base stayed there, as nothing moved it)
+				Vec3 v = bi.GetLinearVelocity(pi.part);
+				const float along = v.Dot(exit);
+				const float want = toMetres(PROPIGNORE_PUSH);
+
+				if (along < want) {
+					bi.AddLinearVelocity(pi.part, exit * (want - along));
+				}
+
+				pi.outs = 0;
+			}
+
+			done = pi.outs >= 2 || !propthere;
+		}
+
+		if (done || pi.time >= PROPIGNORE_GIVEUP) {
+			if (ragdollLive(pi.handle)) {
+				bi.InvalidateContactCache(pi.part);
+			}
+
+			g_PropIgnores[k] = g_PropIgnores[--g_NumPropIgnores];
+		} else {
+			k++;
+		}
+	}
+}
+
+// MOD: ragdoll props - a body that starts inside a piece of furniture (killed getting up
+// from a chair: its hips in the seat). Furniture is a hollow shell of triangles, so a part
+// inside it stays inside. For each part: straight down from a little above it, the first
+// upward-facing furniture surface; if that's above the part's bottom, the part is in it.
+// The whole body is lifted by the most any part needs (at most maxlift PD units). Returns
+// the lift (0 = none).
+extern "C" float pdphysRagdollLiftOutOfProps(int handle, float maxlift)
+{
+	if (!g_World || !ragdollMovable(handle)) {
+		return 0.0f;
+	}
+
+	Ragdoll &rd = g_Ragdolls[handle];
+	BodyInterface &bi = g_World->system.GetBodyInterface();
+	FurnitureBPFilter bpfilter;
+	FurnitureObjectFilter objfilter;
+	FurnitureBodyFilter bodyfilter;
+	const float above = toMetres(30.0f);
+	float lift = 0.0f;
+
+	for (int i = 0; i < rd.numparts; i++) {
+		const RVec3 c = bi.GetCenterOfMassPosition(rd.bodies[i]);
+		const float r = rd.partRadius[i];
+		const float bottom = (float) c.GetY() - r;
+		const RVec3 origin(c.GetX(), c.GetY() + r + above, c.GetZ());
+		RRayCast ray(origin, Vec3(0.0f, -(2.0f * r + above), 0.0f));
+		RayCastSettings settings;
+		AllHitCollisionCollector<CastRayCollector> collector;
+
+		settings.mBackFaceModeTriangles = EBackFaceMode::IgnoreBackFaces;
+		g_World->system.GetNarrowPhaseQuery().CastRay(ray, settings, collector, bpfilter, objfilter, bodyfilter);
+
+		for (const RayCastResult &hit : collector.mHits) {
+			const RVec3 point = ray.GetPointOnRay(hit.mFraction);
+			BodyLockRead lock(g_World->system.GetBodyLockInterface(), hit.mBodyID);
+			Vec3 n = Vec3::sAxisY();
+
+			if (lock.Succeeded()) {
+				n = lock.GetBody().GetWorldSpaceSurfaceNormal(hit.mSubShapeID2, point);
+			}
+
+			// (a seat or a top: facing up, above the part's bottom)
+			if (n.GetY() > 0.7f && (float) point.GetY() > bottom) {
+				lift = std::max(lift, (float) point.GetY() - bottom + toMetres(1.0f));
+			}
+		}
+	}
+
+	lift = std::min(lift, toMetres(maxlift));
+
+	if (lift <= 0.0f) {
+		return 0.0f;
+	}
+
+	for (int i = 0; i < rd.numparts; i++) {
+		bi.SetPosition(rd.bodies[i], bi.GetPosition(rd.bodies[i]) + RVec3(0.0f, lift, 0.0f), EActivation::Activate);
+	}
+
+	return toUnits(lift);
 }
 
 extern "C" void pdphysRagdollGetPartPos(int handle, int part, float outpos[3])
@@ -2280,11 +2631,6 @@ extern "C" void pdphysRagdollTakeNewContactsEx(int handle, float *outspeeds, flo
 	}
 }
 
-extern "C" void pdphysRagdollTakeNewContacts(int handle, float *outspeeds)
-{
-	pdphysRagdollTakeNewContactsEx(handle, outspeeds, nullptr);
-}
-
 extern "C" int pdphysTakePropImpacts(pdphysPropImpact *out, int max)
 {
 	std::lock_guard<std::mutex> lock(g_ContactMutex);
@@ -2405,6 +2751,130 @@ extern "C" void pdphysRagdollSetSolid(int handle, int solid)
 		rd.keepAwake = 0.0f;
 		rd.inWater = false;
 		rd.motorsOn = false;
+	}
+}
+
+// MOD: ragdoll support - what each part touches, for the log: level surfaces
+// (room, group: 0 floors, 1 walls, 2 render walls/ceilings, 8+ generated; b =
+// back copy), props (handle, L = living character, K = kinematic), other
+// ragdolls (handle.part), and the part's height and speed
+extern "C" void pdphysRagdollDescribeTouching(int handle, char *buf, int buflen)
+{
+	int len = 0;
+
+	if (buflen <= 0) {
+		return;
+	}
+
+	buf[0] = '\0';
+
+	if (!g_World || !ragdollLive(handle)) {
+		return;
+	}
+
+	Ragdoll &rd = g_Ragdolls[handle];
+	BodyInterface &bi = g_World->system.GetBodyInterface();
+
+	for (int i = 0; i < rd.numparts && len < buflen - 64; i++) {
+		RefConst<Shape> shape;
+		RMat44 com;
+
+		{
+			BodyLockRead lock(g_World->system.GetBodyLockInterface(), rd.bodies[i]);
+
+			if (!lock.Succeeded()) {
+				continue;
+			}
+
+			shape = lock.GetBody().GetShape();
+			com = lock.GetBody().GetCenterOfMassTransform();
+		}
+
+		CollideShapeSettings settings;
+		settings.mMaxSeparationDistance = 0.02f;
+		settings.mBackFaceMode = EBackFaceMode::CollideWithBackFaces;
+		AllHitCollisionCollector<CollideShapeCollector> collector;
+
+		g_World->system.GetNarrowPhaseQuery().CollideShape(shape, Vec3::sReplicate(1.0f), com, settings, RVec3::sZero(), collector);
+
+		Vec3 v = bi.GetLinearVelocity(rd.bodies[i]);
+		len += snprintf(buf + len, buflen - len, " [%d y%.0f v%.0f%s:", i, toUnits((float) com.GetTranslation().GetY()),
+				toUnits(v.Length()), bi.IsActive(rd.bodies[i]) ? "" : " asleep");
+
+		int shown = 0;
+		std::unordered_set<uint64> seen;
+
+		for (const CollideShapeResult &hit : collector.mHits) {
+			if (len >= buflen - 48 || shown >= 6) {
+				break;
+			}
+
+			if (hit.mBodyID2 == rd.bodies[i] || !seen.insert(hit.mBodyID2.GetIndexAndSequenceNumber()).second) {
+				continue;
+			}
+
+			uint64 ud = bi.GetUserData(hit.mBodyID2);
+
+			if (ud & kRagdollUserFlag) {
+				int oh = (int) (ud & 0xffff);
+				int op = (int) ((ud >> 16) & 0xff);
+
+				if (oh == handle) {
+					len += snprintf(buf + len, buflen - len, " self.%d", op);
+				} else {
+					len += snprintf(buf + len, buflen - len, " rd%d.%d", oh, op);
+				}
+			} else if (ud & kPropUserFlag) {
+				int ph = (int) (ud & 0xffff);
+				len += snprintf(buf + len, buflen - len, " prop%d%s%s", ph, propLiving(ph) ? "L" : "",
+						bi.GetMotionType(hit.mBodyID2) == EMotionType::Kinematic ? "K" : "");
+			} else {
+				len += snprintf(buf + len, buflen - len, " room%d/g%d%s", (int) (ud & 0xffff),
+						(int) ((ud >> kLevelGroupShift) & 0xff), (ud & kLevelBackFlag) ? "b" : "");
+			}
+
+			shown++;
+		}
+
+		len += snprintf(buf + len, buflen - len, "]");
+	}
+}
+
+// MOD: combat simulator ragdolls - a body nobody sees is simulated cheaply: a
+// few solver iterations, its wall checks every few steps. Off again: as created.
+// It keeps continuous collision: without it, bodies and cut-off limbs went
+// through floors (out of the level) and walls (a body stuck in a wall, held up
+// in the air by its parts on the other side) while nobody was looking.
+extern "C" void pdphysRagdollSetCheap(int handle, int cheap)
+{
+	if (!g_World || !ragdollLive(handle) || g_Ragdolls[handle].cheap == (cheap != 0)) {
+		return;
+	}
+
+	Ragdoll &rd = g_Ragdolls[handle];
+	// MOD: ragdoll support - 6 and 2 (were 3 and 1): with so few, bodies lying on each
+	// other or against a wall kept jittering and crept upwards while nobody watched
+	const uint velsteps = cheap ? 6 : 0; // 0: the world's (10 velocity, 4 position)
+	const uint possteps = cheap ? 2 : 0;
+	BodyInterface &bi = g_World->system.GetBodyInterface();
+
+	rd.cheap = cheap != 0;
+
+	for (int i = 0; i < rd.numparts; i++) {
+		bi.SetMotionQuality(rd.bodies[i], EMotionQuality::LinearCast); // MOD: ragdoll support - cheap or not
+
+		BodyLockWrite lock(g_World->system.GetBodyLockInterface(), rd.bodies[i]);
+		MotionProperties *mp = lock.Succeeded() ? lock.GetBody().GetMotionPropertiesUnchecked() : nullptr;
+
+		if (mp != nullptr) {
+			mp->SetNumVelocityStepsOverride(velsteps);
+			mp->SetNumPositionStepsOverride(possteps);
+		}
+	}
+
+	for (auto &c : rd.constraints) {
+		c->SetNumVelocityStepsOverride(velsteps);
+		c->SetNumPositionStepsOverride(possteps);
 	}
 }
 
@@ -2584,11 +3054,18 @@ void unstraddleWalls()
 {
 	const float kTopEdge = toMetres(15.0f);
 	BodyInterface &bi = g_World->system.GetBodyInterface();
+	static unsigned int pass = 0; // MOD: combat simulator ragdolls - unseen bodies every 4th step (staggered)
+
+	pass++;
 
 	for (int h = 0; h < kMaxRagdolls; h++) {
 		Ragdoll &rd = g_Ragdolls[h];
 
 		if (!rd.used || rd.numparts <= 1 || !bi.IsActive(rd.bodies[0])) {
+			continue;
+		}
+
+		if (rd.cheap && ((pass + (unsigned int) h) & 3) != 0) {
 			continue;
 		}
 
@@ -2775,6 +3252,7 @@ extern "C" void pdphysStep(float dt)
 	g_World->system.Update(dt, steps, g_TempAllocator, g_JobSystem);
 
 	unblockOverlaps(dt);
+	unstickTick(dt); // MOD: ragdoll props
 	unstraddleWalls();
 }
 
@@ -2795,20 +3273,46 @@ void destroyPropBody(PropBody &pb)
 
 } // namespace
 
+// A free prop body slot, or -1
+static int propFreeHandle(void)
+{
+	for (int i = 0; i < kMaxPropBodies; i++) {
+		if (!g_PropBodies[i].used) {
+			return i;
+		}
+	}
+
+	return -1;
+}
+
+// The prop's kinematic body (bcs filled but for its user data) into the world, in slot handle
+static int propAddBody(int handle, BodyCreationSettings &bcs, Vec3 org)
+{
+	bcs.mFriction = 0.8f;
+	bcs.mUserData = kPropUserFlag | (uint64) handle;
+	BodyID id = g_World->system.GetBodyInterface().CreateAndAddBody(bcs, EActivation::DontActivate);
+
+	if (id.IsInvalid()) {
+		return -1;
+	}
+
+	g_PropBodies[handle].used = true;
+	g_PropBodies[handle].noBlock = false;
+	g_PropBodies[handle].living = false;
+	g_PropBodies[handle].lastMove = 0.0f;
+	g_PropBodies[handle].id = id;
+	g_PropBodies[handle].origin = org;
+
+	return handle;
+}
+
 extern "C" int pdphysPropCreate(const pdphysPiece *pieces, int numpieces, const float origin[3])
 {
 	if (!g_World || numpieces <= 0) {
 		return -1;
 	}
 
-	int handle = -1;
-
-	for (int i = 0; i < kMaxPropBodies; i++) {
-		if (!g_PropBodies[i].used) {
-			handle = i;
-			break;
-		}
-	}
+	int handle = propFreeHandle();
 
 	if (handle < 0) {
 		return -1;
@@ -2871,22 +3375,8 @@ extern "C" int pdphysPropCreate(const pdphysPiece *pieces, int numpieces, const 
 	}
 
 	BodyCreationSettings bcs(result.Get(), org, Quat::sIdentity(), EMotionType::Kinematic, Layers::PROPS);
-	bcs.mFriction = 0.8f;
-	bcs.mUserData = kPropUserFlag | (uint64) handle;
-	BodyID id = g_World->system.GetBodyInterface().CreateAndAddBody(bcs, EActivation::DontActivate);
 
-	if (id.IsInvalid()) {
-		return -1;
-	}
-
-	g_PropBodies[handle].used = true;
-	g_PropBodies[handle].noBlock = false;
-	g_PropBodies[handle].living = false;
-	g_PropBodies[handle].lastMove = 0.0f;
-	g_PropBodies[handle].id = id;
-	g_PropBodies[handle].origin = org;
-
-	return handle;
+	return propAddBody(handle, bcs, org);
 }
 
 extern "C" int pdphysPropCreateMesh(const float *verts, int numverts, const int *indices, int numtris, const float origin[3])
@@ -2895,14 +3385,7 @@ extern "C" int pdphysPropCreateMesh(const float *verts, int numverts, const int 
 		return -1;
 	}
 
-	int handle = -1;
-
-	for (int i = 0; i < kMaxPropBodies; i++) {
-		if (!g_PropBodies[i].used) {
-			handle = i;
-			break;
-		}
-	}
+	int handle = propFreeHandle();
 
 	if (handle < 0) {
 		return -1;
@@ -2949,26 +3432,12 @@ extern "C" int pdphysPropCreateMesh(const float *verts, int numverts, const int 
 	}
 
 	BodyCreationSettings bcs(result.Get(), org, Quat::sIdentity(), EMotionType::Kinematic, Layers::PROPS);
-	bcs.mFriction = 0.8f;
-	bcs.mUserData = kPropUserFlag | (uint64) handle;
 	// Meshes have no volume: give the kinematic body made-up mass properties
 	bcs.mOverrideMassProperties = EOverrideMassProperties::MassAndInertiaProvided;
 	bcs.mMassPropertiesOverride.mMass = 1.0f;
 	bcs.mMassPropertiesOverride.mInertia = Mat44::sIdentity();
-	BodyID id = g_World->system.GetBodyInterface().CreateAndAddBody(bcs, EActivation::DontActivate);
 
-	if (id.IsInvalid()) {
-		return -1;
-	}
-
-	g_PropBodies[handle].used = true;
-	g_PropBodies[handle].noBlock = false;
-	g_PropBodies[handle].living = false;
-	g_PropBodies[handle].lastMove = 0.0f;
-	g_PropBodies[handle].id = id;
-	g_PropBodies[handle].origin = org;
-
-	return handle;
+	return propAddBody(handle, bcs, org);
 }
 
 extern "C" void pdphysPropMove(int handle, const float origin[3], float dt)

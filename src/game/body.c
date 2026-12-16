@@ -23,6 +23,10 @@
 #include "lib/collision.h"
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modaio.h" // MOD: All in One
+#include "system.h"
+#endif
 
 s32 g_NumActiveHeadsPerGender;
 u32 var8009cd24;
@@ -256,6 +260,13 @@ struct model *body0f02ce8c(s32 bodynum, s32 headnum, struct modeldef *bodymodeld
 		modelSetScale(model, scale);
 		modelSetAnimScale(model, animscale);
 
+#ifdef PD_MODS
+		// MOD: All in One - its bodies: one with no head node, or with more data than the model has room for, gets no head
+		if (headmodeldef && !g_HeadsAndBodies[bodynum].unk00_01 && modaioCharsExtended()
+				&& (node == NULL || (model->rwdatalen >= 0 && bodymodeldef->rwdatalen > model->rwdatalen))) {
+			sysLogPrintf(LOG_WARNING, "AIO: body %d can't take head %d (node %p, rwdata %d > %d)", bodynum, headnum, node, bodymodeldef->rwdatalen, model->rwdatalen);
+		} else
+#endif
 		if (headmodeldef && !g_HeadsAndBodies[bodynum].unk00_01) {
 			bodymodeldef->rwdatalen -= headmodeldef->rwdatalen;
 
@@ -672,6 +683,12 @@ void bodyCalculateHeadOffset(struct modeldef *headmodeldef, s32 headnum, s32 bod
 #endif
 
 	if ((s16)(*(s32 *)&headmodeldef->skel) == SKEL_HEAD) {
+#ifdef PD_MODS
+		// MOD: All in One - a GoldenEye X head on a Perfect Dark body, or the other way round
+		if (modaioHeadOffset(headnum, bodynum, g_HeadsAndBodies[headnum].type, g_HeadsAndBodies[bodynum].type, &offset)) {
+			goto applyoffset;
+		}
+#endif
 #if VERSION >= VERSION_JPN_FINAL
 		if (g_HeadsAndBodies[headnum].type == g_HeadsAndBodies[bodynum].type && offset == 0) {
 			return;
@@ -762,6 +779,9 @@ void bodyCalculateHeadOffset(struct modeldef *headmodeldef, s32 headnum, s32 bod
 			offset -= 5;
 		}
 
+#ifdef PD_MODS
+applyoffset:
+#endif
 		// Apply the offset
 		if (offset != 0) {
 			node = NULL;

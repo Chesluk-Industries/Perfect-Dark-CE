@@ -108,6 +108,11 @@ void bheadSetDamp(f32 headdamp)
 	}
 }
 
+#ifndef PLATFORM_N64
+// MOD: high framerates - the head bob switched animations this frame (bheadAdjustAnimation)
+static bool g_HeadAnimSwitched[MAX_PLAYERS];
+#endif
+
 void bheadUpdate(f32 arg0, f32 arg1)
 {
 	struct coord headpos = {0, 0, 0};
@@ -176,6 +181,29 @@ void bheadUpdate(f32 arg0, f32 arg1)
 		if (g_Vars.lvupdate240 > 0) {
 			g_Vars.currentplayer->bondheadmatrices[0].m[3][0] /= g_Vars.lvupdate60freal;
 			g_Vars.currentplayer->bondheadmatrices[0].m[3][2] /= g_Vars.lvupdate60freal;
+
+#ifndef PLATFORM_N64
+			{
+				// MOD: high framerates - the head bob's root motion is the player's walk. A
+				// switch of animation (walking, strafing and turning cross its speeds, many
+				// times a second at high framerates) jumps the root from one animation's pose
+				// to the other's, and that jump was a step forwards: a switch's frame keeps
+				// the motion of the frame before
+				static f32 lastmotion[MAX_PLAYERS][2];
+				const s32 pn = g_Vars.currentplayernum;
+				Mtxf *m = &g_Vars.currentplayer->bondheadmatrices[0];
+
+				if (g_HeadAnimSwitched[pn]) {
+					m->m[3][0] = lastmotion[pn][0];
+					m->m[3][2] = lastmotion[pn][1];
+				} else {
+					lastmotion[pn][0] = m->m[3][0];
+					lastmotion[pn][1] = m->m[3][2];
+				}
+
+				g_HeadAnimSwitched[pn] = false;
+			}
+#endif
 		}
 
 		headpos.x = g_Vars.currentplayer->bondheadmatrices[0].m[3][0] * g_Vars.currentplayer->headamplitude;
@@ -281,6 +309,10 @@ void bheadAdjustAnimation(f32 speed)
 
 				modelSetAnimFlipFunction(&g_Vars.currentplayer->model, bheadFlipAnimation);
 				g_Vars.currentplayer->headanim = i;
+
+#ifndef PLATFORM_N64
+				g_HeadAnimSwitched[g_Vars.currentplayernum] = true; // MOD: high framerates (bheadUpdate)
+#endif
 			}
 
 			speed = speed / g_HeadAnims[i].translateperframe;

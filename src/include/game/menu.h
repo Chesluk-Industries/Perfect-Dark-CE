@@ -4,7 +4,12 @@
 #include "data.h"
 #include "types.h"
 
+#ifdef PLATFORM_N64
 extern const struct menucolourpalette g_MenuColours[];
+#else
+extern struct menucolourpalette g_MenuColours[]; // MOD: languages - (menuUseJpnColours)
+void menuUseJpnColours(void);
+#endif
 extern const struct menucolourpalette g_MenuWave1Colours[];
 extern const struct menucolourpalette g_MenuWave2Colours[];
 
@@ -69,7 +74,7 @@ Gfx *dialogRender(Gfx *gdl, struct menudialog *dialog, struct menu *menu, bool l
 void menuGetContPads(s8 *contpadnum1, s8 *contpadnum2);
 void func0f0f7594(s32 arg0, s32 *vdir, s32 *hdir);
 
-#if VERSION >= VERSION_JPN_FINAL
+#if VERSION >= VERSION_JPN_FINAL || !defined(PLATFORM_N64) // MOD: languages - (the dialog: Japanese)
 void menuFindAvailableSize(s32 *xmin, s32 *ymin, s32 *xmax, s32 *ymax, struct menudialog *dialog);
 #else
 void menuFindAvailableSize(s32 *xmin, s32 *ymin, s32 *xmax, s32 *ymax);
@@ -112,6 +117,16 @@ MenuItemHandlerResult amPickTargetMenuList(s32 operation, struct menuitem *item,
 MenuItemHandlerResult menuhandlerRepairPak(s32 operation, struct menuitem *item, union handlerdata *data);
 MenuItemHandlerResult menuhandlerRetrySavePak(s32 operation, struct menuitem *item, union handlerdata *data);
 MenuItemHandlerResult menuhandlerWarnRepairPak(s32 operation, struct menuitem *item, union handlerdata *data);
+
+#ifndef PLATFORM_N64
+// MOD: menu cleanup - one player's menu on the whole screen for a while (menu.c)
+extern s32 g_MenuSoloPlayer;
+void menuSetSoloPlayer(s32 playernum);
+void menuUpdateSoloPlayer(void);
+void menuSetSoloPlayerPaused(s32 mpplayernum); // MOD: pause options
+bool menuSoloPlayerFullScreen(void);
+Gfx *menuRenderSoloFullScreen(Gfx *gdl);
+#endif
 
 s32 menuAlt1Pressed(s32 playerNum);
 s32 menuAlt2Pressed(s32 playerNum);

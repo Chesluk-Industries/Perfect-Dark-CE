@@ -300,6 +300,201 @@ bool ragdollCapturePose(struct ragdoll *rd, struct chrdata *chr)
 	return true;
 }
 
+// MOD: crouching death legs - a player or simulant killed crouching: its crouch animation is
+// replaced by a standing death animation (chrBeginDeath; the player's body: ragdoll/player.c)
+// while the body stays at its crouch's height, so the captured pose has straight legs reaching
+// into the floor. Each leg's ankle is raised to the floor and the knee bent (in its hinge's plane,
+// as far as the knee goes) to keep the hip where it is: the body falls from a crouch instead.
+// The feet keep their turn (flat); the rest of the pose and the body's movement are kept.
+static void rdRotBetween(const f32 *u, const f32 *v, Mtxf *out)
+{
+	f32 axis[3];
+	f32 c = rdVecDot(u, v);
+	f32 s, t;
+	s32 i, j;
+
+	rdVecCross(u, v, axis);
+	s = rdVecLen(axis);
+
+	for (i = 0; i < 4; i++) {
+		for (j = 0; j < 4; j++) {
+			out->m[i][j] = i == j ? 1.0f : 0.0f;
+		}
+	}
+
+	if (s < 0.0001f) {
+		return; // (the same direction)
+	}
+
+	rdVecScale(axis, 1.0f / s, axis);
+	t = 1.0f - c;
+
+	// (column c, row r: Rodrigues' rotation by atan2(s, c) about axis)
+	out->m[0][0] = c + axis[0] * axis[0] * t;
+	out->m[0][1] = axis[1] * axis[0] * t + axis[2] * s;
+	out->m[0][2] = axis[2] * axis[0] * t - axis[1] * s;
+	out->m[1][0] = axis[0] * axis[1] * t - axis[2] * s;
+	out->m[1][1] = c + axis[1] * axis[1] * t;
+	out->m[1][2] = axis[2] * axis[1] * t + axis[0] * s;
+	out->m[2][0] = axis[0] * axis[2] * t + axis[1] * s;
+	out->m[2][1] = axis[1] * axis[2] * t - axis[0] * s;
+	out->m[2][2] = c + axis[2] * axis[2] * t;
+}
+
+// part i's frame turned by rot (about its own joint)
+static void rdTurnPart(struct ragdoll *rd, s32 i, Mtxf *rot)
+{
+	f32 col[3];
+	s32 c;
+
+	for (c = 0; c < 3; c++) {
+		rdRotApply(rot, rd->world[i].m[c], col);
+		rdVecCopy(col, rd->world[i].m[c]);
+	}
+}
+
+// part i's fixed offset and turn from its parent again (after its frame was changed)
+static void rdRelocalPart(struct ragdoll *rd, s32 i)
+{
+	s32 p = rd->skel->parent[i];
+	f32 diff[3];
+	f32 local[3];
+
+	rdVecSub(rd->world[i].m[3], rd->world[p].m[3], diff);
+	rdRotApplyT(&rd->world[p], diff, local);
+	rd->localpos[i].x = local[0] / rd->scale;
+	rd->localpos[i].y = local[1] / rd->scale;
+	rd->localpos[i].z = local[2] / rd->scale;
+	rdRotTransposeMul(&rd->world[p], &rd->world[i], &rd->localrot[i]);
+}
+
+void ragdollCrouchLegs(struct ragdoll *rd, f32 ground)
+{
+	s32 leg;
+
+	if (!rd->skel->human) {
+		return;
+	}
+
+	for (leg = 0; leg < 2; leg++) {
+		const s32 hip = 9 + leg;
+		const s32 knee = rd->skel->child[hip];
+		const s32 ankle = rd->skel->child[knee];
+		f32 *h = rd->world[hip].m[3];
+		f32 k[3], a[3], target[3], ha[3], thigh[3], shin[3], side[3], hinge[3], knee2[3];
+		f32 l1, l2, d, dmin, lowest, raise, along, across, bend;
+		Mtxf rot;
+
+		rdVecCopy(rd->world[knee].m[3], k);
+		rdVecCopy(rd->world[ankle].m[3], a);
+
+		// the foot's lowest point (its toes, else its ankle) below the floor
+		lowest = a[1];
+
+		if (rd->hastip[ankle] && rd->tip[ankle][1] < lowest) {
+			lowest = rd->tip[ankle][1];
+		}
+
+		raise = ground + 1.0f - lowest;
+
+		if (raise <= 0.0f) {
+			continue;
+		}
+
+		rdVecSub(k, h, thigh);
+		rdVecSub(a, k, shin);
+		l1 = rdVecLen(thigh);
+		l2 = rdVecLen(shin);
+
+		if (l1 < 1.0f || l2 < 1.0f) {
+			continue;
+		}
+
+		rdVecCopy(a, target);
+		target[1] += raise;
+		rdVecSub(target, h, ha);
+		d = rdVecLen(ha);
+
+		// the knee bends ~140 degrees at most (its hinge's limit): the ankle no nearer the hip
+		// than that leaves it (the rest of the way, the physics lifts it)
+		dmin = sqrtf(l1 * l1 + l2 * l2 - 2.0f * l1 * l2 * cosf(0.7f));
+
+		if (d < dmin) {
+			rdVecMad(h, ha, d > 0.01f ? dmin / d : 0.0f, target);
+			d = dmin;
+		}
+
+		if (d >= l1 + l2 || d < 0.01f) {
+			continue;
+		}
+
+		// the knee: in the plane across the hinge axis (the knee's Y), on the side it bends to
+		rdVecCopy(rd->world[knee].m[1], hinge);
+		rdVecScale(ha, 1.0f / d, ha);
+		rdVecCross(hinge, ha, side);
+
+		if (rdVecLen(side) < 0.01f) {
+			continue;
+		}
+
+		rdVecNorm(side);
+		along = (l1 * l1 - l2 * l2 + d * d) / (2.0f * d);
+		across = l1 * l1 - along * along;
+		across = across > 0.0f ? sqrtf(across) : 0.0f;
+
+		// (both ways round: the one whose bend has the hinge's sign, as the joint measures it)
+		for (bend = 1.0f; bend >= -1.0f; bend -= 2.0f) {
+			f32 t1[3], t2[3], cr[3];
+
+			rdVecMad(h, ha, along, knee2);
+			rdVecMad(knee2, side, across * bend, knee2);
+			rdVecSub(knee2, h, t1);
+			rdVecSub(target, knee2, t2);
+			rdVecCross(t1, t2, cr);
+
+			if (rdVecDot(cr, hinge) * rd->skel->hingesign[knee] >= 0.0f) {
+				break;
+			}
+		}
+
+		// the thigh turned to the new knee, the shin to the new ankle; the foot keeps its turn
+		{
+			f32 from[3], to[3];
+
+			rdVecCopy(thigh, from);
+			rdVecNorm(from);
+			rdVecSub(knee2, h, to);
+			rdVecNorm(to);
+			rdRotBetween(from, to, &rot);
+			rdTurnPart(rd, hip, &rot);
+
+			rdVecCopy(shin, from);
+			rdVecNorm(from);
+			rdVecSub(target, knee2, to);
+			rdVecNorm(to);
+			rdRotBetween(from, to, &rot);
+			rdTurnPart(rd, knee, &rot);
+		}
+
+		rdVecCopy(knee2, rd->world[knee].m[3]);
+
+		if (rd->hastip[ankle]) {
+			f32 off[3];
+
+			rdVecSub(rd->tip[ankle], a, off);
+			rdVecAdd(target, off, rd->tip[ankle]);
+		}
+
+		rdVecCopy(target, rd->world[ankle].m[3]);
+
+		rdRelocalPart(rd, hip);
+		rdRelocalPart(rd, knee);
+		rdRelocalPart(rd, ankle);
+
+		sysLogPrintf(LOG_NOTE, "RAGDOLL: killed crouching: leg %d's foot raised %.0f to the floor, its knee bent", leg, target[1] - a[1]);
+	}
+}
+
 #define RD_MASS_REFTORSO 41.0f // torso length (units) the human masses are for
 
 static void ragdollSetCapsule(pdphysRagdollPart *pp, const f32 *a, const f32 *b, f32 radius)
@@ -612,8 +807,38 @@ s32 ragdollCreatePhysics(struct ragdoll *rd, const f32 *vel)
 			pp->shape = PDPHYS_SHAPE_SPHERE;
 			{
 				f32 dk = rd->dk ? RD_DK_HEADSCALE : 1.0f;
+				f32 o[3];
+				f32 len;
 
-				rdVecMad(p[2], bone[1], torso * 0.30f * dk, pp->a);
+				// MOD: ragdoll shapes - where the head is drawn: the middle of
+				// its hit box, in the head's own frame. It was put along the
+				// spine, wherever the head was turned (looking down, aiming up
+				// or down at death): the sphere was off to one side of the drawn
+				// head for the whole fall, and the drawn head went into the
+				// chest and the floor
+				if (rd->hashitbox[2]) {
+					const f32 *hb = rd->hitbox[2];
+					f32 mid[3] = { (hb[0] + hb[3]) * 0.5f, (hb[1] + hb[4]) * 0.5f, (hb[2] + hb[5]) * 0.5f };
+					f32 c[3];
+
+					rdPartLocalToWorld(rd, 2, mid, c);
+					rdVecSub(c, p[2], o);
+				} else {
+					rdVecSet(o, rd->world[2].m[1][0], rd->world[2].m[1][1], rd->world[2].m[1][2]);
+					rdVecNorm(o);
+					rdVecScale(o, torso * 0.30f, o);
+				}
+
+				// (a hit box far off what a head is: along the head's own up)
+				len = rdVecLen(o);
+
+				if (len < torso * 0.15f || len > torso * 0.5f) {
+					rdVecSet(o, rd->world[2].m[1][0], rd->world[2].m[1][1], rd->world[2].m[1][2]);
+					rdVecNorm(o);
+					rdVecScale(o, torso * 0.30f, o);
+				}
+
+				rdVecMad(p[2], o, dk, pp->a);
 				pp->radius = torso * 0.26f * dk;
 			}
 			// Lying on its side, the shoulder holds the chest up: the neck needs

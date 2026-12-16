@@ -36,7 +36,7 @@ endif()
 # definitions below, so it builds with clean flags. The C++ wrapper is a
 # separate static library (pd_physics) for the same reason.
 
-option(PD_PHYSICS "Build with Jolt physics (ragdolls)" ON)
+option(PD_PHYSICS "Build with Jolt physics: ragdolls, accurate collision, gravity" ON)
 
 if(PD_PHYSICS)
   # Looked for in ../../_sources/JoltPhysics-master, then ../../JoltPhysics-master
@@ -242,22 +242,25 @@ if(TARGET_IS_64BIT)
   add_definitions(-DPLATFORM_64BIT=1)
 endif()
 
-# MOD: ragdoll physics
+# MOD: ragdoll physics - and what's built for and with the ragdolls: the accurate collision
+# (port/src/clipcheck.c) and the gravity settings (port/src/gravity.c)
 if(PD_PHYSICS)
   add_definitions(-DPD_PHYSICS=1)
   include_directories("${CMAKE_SOURCE_DIR}/physics")
 endif()
 
-# MOD: clipping checks - drawn floors/ceilings for player clipping (port/src/clipcheck.c, needs PD_PHYSICS)
-option(PD_CLIPCHECK "Clipping checks against the level's render geometry" ON)
-if(PD_CLIPCHECK AND PD_PHYSICS)
-  add_definitions(-DPD_CLIPCHECK=1)
+# MOD: mods - drag and drop mods, custom levels and ROM patches from the mods folder, another
+# game's content (GoldenEye X) and the All in One Mod (port/src/modloader.c, modaio.c)
+option(PD_MODS "Mods folder support (custom levels, GoldenEye X content, the All in One Mod)" ON)
+if(PD_MODS)
+  add_definitions(-DPD_MODS=1)
 endif()
 
-# MOD: gravity - the gravity setting (port/src/gravity.c)
-option(PD_GRAVITY "Gravity setting (falling, ragdolls, debris)" ON)
-if(PD_GRAVITY)
-  add_definitions(-DPD_GRAVITY=1)
+# MOD: hd text - the game's text drawn from a font file at the screen's resolution
+# (port/src/hdtext.c, data/fonts; setting Video.HDText). Off: the game's own letters only
+option(PD_HDTEXT "Text drawn from a font file at the screen's resolution (data/fonts)" ON)
+if(PD_HDTEXT)
+  add_definitions(-DPD_HDTEXT=1)
 endif()
 
 # Compiler flags
@@ -355,7 +358,7 @@ list(APPEND LIBS "${GL_LIBRARY}")
 # Platform-specific extra libs
 if(NOT EXTRA_LIBRARIES)
   if(WIN32)
-    set(EXTRA_LIBRARIES dbghelp -static-libstdc++)
+    set(EXTRA_LIBRARIES dbghelp setupapi hid -static-libstdc++) # MOD: raphnet adapter - setupapi, hid (raphnet.c)
   elseif(NINTENDO_SWITCH)
     set(EXTRA_LIBRARIES stdc++ pthread)
   else()
@@ -368,6 +371,14 @@ list(APPEND LIBS "${EXTRA_LIBRARIES}")
 
 file(GLOB_RECURSE SRC_PORT "${CMAKE_SOURCE_DIR}/port/*.c")
 file(GLOB_RECURSE SRC_PORT_CXX "${CMAKE_SOURCE_DIR}/port/*.cpp")
+
+# MOD: renderer optimization - the renderer (fast3d, port/fast3d/*.cpp) is built with -O2 and
+# inlining: the -Og and -fno-inline-functions above are for the game's decompiled code, and the
+# renderer's per-vertex and per-triangle work is most of a frame with many characters on screen
+file(GLOB SRC_FAST3D_CXX "${CMAKE_SOURCE_DIR}/port/fast3d/*.cpp")
+if(NOT (CMAKE_BUILD_TYPE STREQUAL "Debug"))
+  set_source_files_properties(${SRC_FAST3D_CXX} PROPERTIES COMPILE_OPTIONS "-O2;-finline-functions")
+endif()
 
 file(GLOB_RECURSE SRC_GAME "${CMAKE_SOURCE_DIR}/src/game/*.c")
 
@@ -459,6 +470,35 @@ if(PD_PHYSICS)
     target_link_libraries(pd pthread) # MOD: ragdoll physics - the physics step's worker threads
   endif()
 endif()
+# MOD: vulkan renderer (port/fast3d/gfx_vulkan.cpp, Extended > Video > Renderer). Its shaders are
+# compiled to SPIR-V at run time with glslang, linked statically: a prefix with include/glslang and
+# lib/libglslang.a, made by tools/build_glslang.sh (deps/glslang) or given with -DGLSLANG_DIR=<prefix>.
+# Without it the build is OpenGL only. Nothing links against a Vulkan library (SDL opens it at run
+# time); the headers are in port/fast3d/vulkan-headers.
+option(PD_VULKAN "Build the Vulkan renderer (needs glslang, see tools/build_glslang.sh)" ON)
+set(GLSLANG_DIR "" CACHE PATH "glslang install prefix (static libraries) for the Vulkan renderer")
+if(NOT GLSLANG_DIR AND EXISTS "${CMAKE_SOURCE_DIR}/deps/glslang-${TARGET_ARCH}/lib/libglslang.a")
+  set(GLSLANG_DIR "${CMAKE_SOURCE_DIR}/deps/glslang-${TARGET_ARCH}")
+elseif(NOT GLSLANG_DIR AND EXISTS "${CMAKE_SOURCE_DIR}/deps/glslang/lib/libglslang.a")
+  set(GLSLANG_DIR "${CMAKE_SOURCE_DIR}/deps/glslang")
+endif()
+if(PD_VULKAN AND GLSLANG_DIR AND EXISTS "${GLSLANG_DIR}/lib/libglslang.a" AND NOT NINTENDO_SWITCH)
+  target_compile_definitions(pd PRIVATE PD_HAVE_VULKAN=1)
+  target_include_directories(pd PRIVATE "${CMAKE_SOURCE_DIR}/port/fast3d/vulkan-headers" "${GLSLANG_DIR}/include")
+  foreach(lib glslang-default-resource-limits SPIRV glslang MachineIndependent GenericCodeGen OSDependent)
+    if(EXISTS "${GLSLANG_DIR}/lib/lib${lib}.a")
+      target_link_libraries(pd "${GLSLANG_DIR}/lib/lib${lib}.a")
+    endif()
+  endforeach()
+  if(NOT WIN32)
+    find_package(Threads REQUIRED)
+    target_link_libraries(pd Threads::Threads) # (glslang's OSDependent)
+  endif()
+  message(STATUS "Vulkan renderer: on (glslang from ${GLSLANG_DIR})")
+else()
+  message(STATUS "Vulkan renderer: off (no glslang: run tools/build_glslang.sh, or -DGLSLANG_DIR=<prefix>): OpenGL only")
+endif()
+
 set_target_properties(pd PROPERTIES OUTPUT_NAME "${BIN_NAME}")
 if(WIN32)
   set_target_properties(pd PROPERTIES WIN32_EXECUTABLE TRUE)

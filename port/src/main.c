@@ -13,6 +13,7 @@
 #include "input.h"
 #include "fs.h"
 #include "romdata.h"
+#include "modlang.h"
 #include "config.h"
 #include "mod.h"
 #include "patch.h" // MOD: light patches - by joshuarwood (perfect_dark PR #722)
@@ -20,6 +21,9 @@
 #include "utils.h"
 #ifdef PD_PHYSICS
 #include "ragdoll.h" // MOD: ragdoll physics
+#endif
+#ifdef PD_MODS
+#include "modloader.h" // MOD: mods
 #endif
 
 u32 g_OsMemSize = 0;
@@ -39,7 +43,7 @@ u32 g_VmNumPageMisses = 0;
 u32 g_VmNumPageReplaces = 0;
 u8 g_VmShowStats = 0;
 
-s32 g_TickRateDiv = 1;
+s32 g_TickRateDiv = 0; // MOD: video menu - Uncap Tickrate on by default
 s32 g_TickExtraSleep = true;
 
 s32 g_SkipIntro = false;
@@ -94,10 +98,12 @@ static void cleanup(void)
 	sysLogPrintf(LOG_NOTE, "shutdown");
 	inputSaveBinds();
 	configSave(CONFIG_PATH);
+	// MOD: render thread - stopped (done with the frame it was drawing) before anything that
+	// frame uses is freed: the ragdolls' memory (their caps' display lists) went from under it
+	videoShutdown();
 #ifdef PD_PHYSICS
 	ragdollSysShutdown(); // MOD: ragdoll physics
 #endif
-	videoShutdown();
 	crashShutdown();
 	// TODO: actually shut down all subsystems
 }
@@ -118,6 +124,9 @@ int main(int argc, const char **argv)
 	inputInit();
 	audioInit();
 	romdataInit();
+#ifdef MODLANG
+	modlangInit(); // MOD: languages - the PAL ROM's, if it's there
+#endif
 	patchInit(); // MOD: light patches - by joshuarwood (perfect_dark PR #722)
 
 	g_ValidGbcRomFound = romdataCheckGbcRom();
@@ -132,6 +141,10 @@ int main(int argc, const char **argv)
 	if (fsGetModDir()) {
 		modConfigLoad(MOD_CONFIG_FNAME);
 	}
+
+#ifdef PD_MODS
+	modloaderInit(); // MOD: mods
+#endif
 
 	atexit(cleanup);
 
@@ -155,7 +168,7 @@ int main(int argc, const char **argv)
 	if (g_StageNum == STAGE_TITLE && (sysArgCheck("--skip-intro") || g_SkipIntro)) {
 		// shorthand for --boot-stage 0x26
 		g_StageNum = STAGE_CITRAINING;
-	} else if (g_StageNum < 0x01 || g_StageNum > 0x5d) {
+	} else if (g_StageNum < 0x01 || g_StageNum > STAGE_4MBMENU) {
 		// stage num out of range
 		g_StageNum = STAGE_TITLE;
 	}
@@ -190,9 +203,15 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 	}
 #endif
 	configRegisterInt("Game.DisableMpDeathMusic", &g_MusicDisableMpDeath, 0, 1);
-	configRegisterInt("Game.GEMuzzleFlashes", &g_BgunGeMuzzleFlashes, 0, 1);
+	configRegisterInt("Game.MuzzleFlashFlicker", &g_BgunGeMuzzleFlashes, 0, 2); // MOD: muzzle flash flicker - 0 off, 1 GoldenEye's guns, 2 all
+	{
+		extern s32 g_CutsceneSubtitleBar; // (player.c)
+		configRegisterInt("Game.CutsceneSubtitleBar", &g_CutsceneSubtitleBar, 0, 1);
+	} // MOD: cutscene subtitles - the game's bar below the picture
 	configRegisterInt("Game.SplitscreenGlares", &g_SplitscreenGlares, 0, 1); // MOD: split-screen glares - by joshuarwood (perfect_dark PR #760)
-	configRegisterInt("Game.MaxExplosions", &g_MaxExplosions, 6, 96);
+	configRegisterInt("Game.MaxExplosions", &g_MaxExplosionsWanted, 6, 96);
+	configRegisterInt("Game.FixBotPlayer2Bias", &g_FixBotPlayer2Bias, 0, 1); // MOD: bot player 2 bias - by Gogglebrian (perfect_dark PR #768)
+	configRegisterInt("Game.FixRemoteMineDetonation", &g_FixRemoteMineDetonation, 0, 1); // MOD: remote mine detonation - by Gogglebrian (perfect_dark PR #762)
 	for (s32 j = 0; j < MAX_PLAYERS; ++j) {
 		const s32 i = j + 1;
 		configRegisterFloat(strFmt("Game.Player%d.FovY", i), &g_PlayerExtCfg[j].fovy, 5.f, 175.f);
@@ -209,5 +228,10 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 		configRegisterUInt(strFmt("Game.Player%d.CrosshairSize", i), &g_PlayerExtCfg[j].crosshairsize, 0, 4);
 		configRegisterInt(strFmt("Game.Player%d.CrosshairHealth", i), &g_PlayerExtCfg[j].crosshairhealth, 0, CROSSHAIR_HEALTH_ON_WHITE);
 		configRegisterInt(strFmt("Game.Player%d.UseKeyReloads", i), &g_PlayerExtCfg[j].usereloads, 0, false);
+		configRegisterInt(strFmt("Game.Player%d.LeftHanded", i), &g_PlayerExtCfg[j].lefthanded, 0, 1); // MOD: left-handed
+		{
+			extern s32 g_HudmsgFast[4];
+			configRegisterInt(strFmt("Game.Player%d.FastMessages", i), &g_HudmsgFast[j], 0, 1); // MOD: fast messages
+		}
 	}
 }

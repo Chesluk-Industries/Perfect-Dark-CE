@@ -21,6 +21,9 @@
 #include "lib/mema.h"
 #include "data.h"
 #include "types.h"
+#ifndef PLATFORM_N64
+#include "extsaves.h" // MOD: extended saves
+#endif
 
 s32 g_FilelistKnownPlugCounts[5];
 
@@ -195,10 +198,17 @@ void filelistUpdate(struct filelist *list)
 		SAVEDEVICE_CONTROLLERPAK2,
 		SAVEDEVICE_CONTROLLERPAK3,
 		SAVEDEVICE_CONTROLLERPAK4,
+#ifndef PLATFORM_N64
+		SAVEDEVICE_EXTENDED, // MOD: extended saves - listed last
+#endif
 	};
 
 	// Mapping of device order to display order
+#ifndef PLATFORM_N64
+	const s8 dev2dis[] = { 1, 2, 3, 4, /* game pak */ 0, /* extended */ 5 };
+#else
 	const s8 dev2dis[] = { 1, 2, 3, 4, /* game pak */ 0 };
+#endif
 
 	list->numdevices = 0;
 
@@ -223,6 +233,12 @@ void filelistUpdate(struct filelist *list)
 				list->spacesfree[dis2dev[i]] = pakGetNumFreeCameraSpacesInPak(dis2dev[i]);
 			}
 
+#ifndef PLATFORM_N64
+			if (dis2dev[i] == SAVEDEVICE_EXTENDED) {
+				list->spacesfree[dis2dev[i]] = extsavesSpacesFree(sp3a88[list->filetype]); // MOD: extended saves
+			}
+#endif
+
 			list->deviceguids[dis2dev[i]].fileid = 0;
 			list->deviceguids[dis2dev[i]].deviceserial = pakGetSerial(dis2dev[i]);
 		} else {
@@ -240,7 +256,7 @@ void filelistUpdate(struct filelist *list)
 	list->numfiles = 0;
 
 	// Iterating files
-	for (i = 0; i < len; i++) {
+	for (i = 0; i < len && list->numfiles < ARRAYCOUNT(list->files); i++) {
 		struct filelistfile *file = &list->files[list->numfiles];
 		s32 ret = pakReadBodyAtGuid(filedevices[i], sp1288[i], file->name, sizeof(file->name));
 
@@ -358,6 +374,12 @@ struct textureconfig *pheadGetTexture(s32 playernum, s32 fileid, u16 deviceseria
 		if (device < 0) {
 			return NULL;
 		}
+
+#ifndef PLATFORM_N64
+		if (device == SAVEDEVICE_EXTENDED) {
+			return NULL; // MOD: extended saves - no head photos there
+		}
+#endif
 
 		if (freeslot == -1) {
 			return NULL;

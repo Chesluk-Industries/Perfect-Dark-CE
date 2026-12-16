@@ -13,6 +13,9 @@
 #ifndef PLATFORM_N64
 #include "video.h"
 #endif
+#ifdef PD_MODS
+#include "modloader.h"
+#endif
 
 void texSetBitstring(u8 *bitstring)
 {
@@ -136,6 +139,10 @@ void texReset(void)
 
 	// reset backend texture cache
 	videoResetTextureCache();
+#ifdef PD_MODS
+	// MOD: mods - a ROM patch's texture configs (its screens' pictures...), while its level is played
+	modloaderApplyTexConfigs();
+#endif
 
 	// get backend texture settings
 	g_TexFilter2D = videoGetTextureFilter2D() ? G_TF_BILERP : G_TF_POINT;

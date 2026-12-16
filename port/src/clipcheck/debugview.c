@@ -3,7 +3,7 @@
  * Collision View): what the checks in clipcheck.c see around the player.
  */
 
-#ifdef PD_CLIPCHECK
+#ifdef PD_PHYSICS
 
 #include <string.h>
 #include <math.h>
@@ -15,6 +15,7 @@
 #include "game/camera.h"
 #include "game/gfxmemory.h"
 #include "clip_internal.h"
+#include "ragdoll.h" // MOD: ragdoll shape view
 
 // ---------------------------------------------------------------- debug view
 
@@ -39,6 +40,8 @@ struct clipdbgdraw {
 	s32 numtris;
 	u32 colour;
 	s32 total;
+	s32 budget; // triangles this pass may draw
+	bool full;  // out of frame memory: nothing more is drawn
 };
 
 static void clipDbgFlush(struct clipdbgdraw *d)
@@ -48,6 +51,13 @@ static void clipDbgFlush(struct clipdbgdraw *d)
 	s32 i, k;
 
 	if (d->numtris == 0) {
+		return;
+	}
+
+	// (never past the frame's memory: the view draws a lot)
+	if (d->full || gfxGetFreeGfx(d->gdl) < 256 || gfxGetFreeVtx() < (u32) (d->numtris * 3 * sizeof(Vtx) + 4096)) {
+		d->full = true;
+		d->numtris = 0;
 		return;
 	}
 
@@ -92,7 +102,7 @@ static void clipDbgTri(struct clipdbgdraw *d, const f32 *a, const f32 *b, const 
 	const f32 *src[3] = { a, b, c };
 	s32 k, j;
 
-	if (d->total >= g_ClipDbgBudget) {
+	if (d->total >= d->budget || d->full) {
 		return;
 	}
 
@@ -167,6 +177,138 @@ static void clipDbgMarker(struct clipdbgdraw *d, const f32 *pos, f32 size, u32 c
 	a[0] = pos[0]; a[1] = pos[1]; a[2] = pos[2] - size;
 	b[0] = pos[0]; b[1] = pos[1]; b[2] = pos[2] + size;
 	clipDbgLine(d, a, b, size * 0.6f, colour);
+}
+
+// MOD: ragdoll shape view - a capsule from a to b (a sphere when they meet) as a wire frame:
+// a ring at each end, lines along it, and half rings over the ends
+static void clipDbgCapsule(struct clipdbgdraw *d, const f32 *a, const f32 *b, f32 r, f32 width, u32 colour)
+{
+	f32 u[3], p[3], q[3];
+	f32 len;
+	s32 j, k, end;
+
+	for (j = 0; j < 3; j++) {
+		u[j] = b[j] - a[j];
+	}
+
+	len = sqrtf(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+
+	if (len < 0.01f) {
+		u[0] = 0.0f; u[1] = 1.0f; u[2] = 0.0f;
+	} else {
+		for (j = 0; j < 3; j++) {
+			u[j] /= len;
+		}
+	}
+
+	// p, q: across it
+	if (fabsf(u[1]) < 0.9f) {
+		p[0] = u[2]; p[1] = 0.0f; p[2] = -u[0];
+	} else {
+		p[0] = 0.0f; p[1] = -u[2]; p[2] = u[1];
+	}
+
+	{
+		f32 pl = sqrtf(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+
+		for (j = 0; j < 3; j++) {
+			p[j] /= pl;
+		}
+	}
+
+	q[0] = u[1] * p[2] - u[2] * p[1];
+	q[1] = u[2] * p[0] - u[0] * p[2];
+	q[2] = u[0] * p[1] - u[1] * p[0];
+
+	// Rings and the lines along it
+	for (end = 0; end < 2; end++) {
+		const f32 *c = end ? b : a;
+
+		if (end && len < 0.01f) {
+			break;
+		}
+
+		for (k = 0; k < 8; k++) {
+			const f32 a0 = k * M_BADTAU / 8.0f, a1 = (k + 1) * M_BADTAU / 8.0f;
+			f32 v0[3], v1[3];
+
+			for (j = 0; j < 3; j++) {
+				v0[j] = c[j] + (p[j] * cosf(a0) + q[j] * sinf(a0)) * r;
+				v1[j] = c[j] + (p[j] * cosf(a1) + q[j] * sinf(a1)) * r;
+			}
+
+			clipDbgLine(d, v0, v1, width, colour);
+
+			if (end == 0 && (k & 1) == 0 && len >= 0.01f) {
+				f32 w0[3];
+
+				for (j = 0; j < 3; j++) {
+					w0[j] = v0[j] + u[j] * len;
+				}
+
+				clipDbgLine(d, v0, w0, width, colour);
+			}
+		}
+	}
+
+	// Half rings over each end (a sphere: two more full rings)
+	for (end = 0; end < 2; end++) {
+		const f32 *c = end ? b : a;
+		const f32 out = end ? 1.0f : -1.0f;
+		s32 plane;
+
+		for (plane = 0; plane < 2; plane++) {
+			const f32 *s = plane ? q : p;
+			const s32 segs = len < 0.01f ? 8 : 4;
+
+			for (k = 0; k < segs; k++) {
+				const f32 a0 = k * (M_BADTAU / 2.0f) / 4.0f, a1 = (k + 1) * (M_BADTAU / 2.0f) / 4.0f;
+				f32 v0[3], v1[3];
+
+				for (j = 0; j < 3; j++) {
+					v0[j] = c[j] + (s[j] * cosf(a0) + u[j] * out * sinf(a0)) * r;
+					v1[j] = c[j] + (s[j] * cosf(a1) + u[j] * out * sinf(a1)) * r;
+				}
+
+				clipDbgLine(d, v0, v1, width, colour);
+			}
+		}
+
+		if (len < 0.01f) {
+			break;
+		}
+	}
+}
+
+// MOD: ragdoll shape view - the nearest bodies' collision capsules
+#define RDVIEW_RANGE     1500.0f
+#define RDVIEW_MAXBODIES 6
+#define RDVIEW_BUDGET    9000
+
+static void clipDbgRagdolls(struct clipdbgdraw *d)
+{
+	static const u32 colours[5] = {
+		0xffe020c0, // the body: yellow
+		0xff3030e0, // the head: red
+		0x30ff30c0, // arms: green
+		0x30d0ffc0, // legs: cyan
+		0xff40ffc0, // a cut piece: magenta
+	};
+	static f32 caps[RDVIEW_MAXBODIES * 24][7];
+	static u8 kinds[RDVIEW_MAXBODIES * 24];
+	s32 n = ragdollDebugShapes(d->cam, RDVIEW_RANGE, RDVIEW_MAXBODIES, caps, kinds, ARRAYCOUNT(caps));
+	s32 i;
+
+	for (i = 0; i < n; i++) {
+		u32 colour = colours[(kinds[i] & ~RDSHAPE_ASLEEP) % 5];
+
+		// (a body at rest: fainter)
+		if (kinds[i] & RDSHAPE_ASLEEP) {
+			colour = (colour & 0xffffff00) | 0x60;
+		}
+
+		clipDbgCapsule(d, caps[i], caps[i] + 3, caps[i][6], 0.7f, colour);
+	}
 }
 
 static s32 clipDbgNear(struct clipdbgdraw *d, const f32 *a, const f32 *b, const f32 *c)
@@ -279,7 +421,7 @@ static void clipDbgDrawnRoom(struct clipdbgdraw *d, s32 roomnum)
 		f32 *v = &rt->verts[t * 9];
 
 		if (clipDbgNear(d, v, v + 3, v + 6)) {
-			clipDbgTri(d, v, v + 3, v + 6, colours[rt->kinds[t]]);
+			clipDbgTri(d, v, v + 3, v + 6, colours[rt->kinds[t] & ~CLIP_KIND_MADEUP]);
 		}
 	}
 
@@ -311,6 +453,11 @@ static void clipDbgDrawnRoom(struct clipdbgdraw *d, s32 roomnum)
  * plus the body capsule used for walls (yellow, red while blocked) and the
  * last second's contacts: red blocked, white left to the game's collision,
  * cyan step edge, green drawn floor under the feet, blue ceiling.
+ *
+ * MOD: ragdoll shape view (Ragdoll.RagdollShapeView): the collision capsules of
+ * the nearest bodies as the physics has them (the body yellow, the head red,
+ * arms green, legs cyan, cut pieces magenta; fainter at rest). 2: X-ray, seen
+ * through the walls and the body's own model.
  */
 Gfx *clipcheckRenderDebug(Gfx *gdl)
 {
@@ -322,7 +469,7 @@ Gfx *clipcheckRenderDebug(Gfx *gdl)
 	struct coord pos;
 	s32 i;
 
-	if (!g_ClipDebug || !g_ClipReady || player == NULL || player->prop == NULL) {
+	if ((!g_ClipDebug && !g_RagdollShapeView) || !g_ClipReady || player == NULL || player->prop == NULL) {
 		return gdl;
 	}
 
@@ -358,6 +505,11 @@ Gfx *clipcheckRenderDebug(Gfx *gdl)
 	gSPMatrix(gdl++, osVirtualToPhysical(mtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
 
 	d.gdl = gdl;
+	d.budget = g_ClipDbgBudget;
+
+	if (!g_ClipDebug) {
+		goto ragdolls;
+	}
 
 	// Markers and the capsule first, so they're never cut by the budget
 	for (i = 0; i < CLIPDBG_MAXMARKS; i++) {
@@ -416,6 +568,27 @@ Gfx *clipcheckRenderDebug(Gfx *gdl)
 	}
 
 	clipDbgFlush(&d);
+
+ragdolls:
+	// MOD: ragdoll shape view
+	if (g_RagdollShapeView) {
+		if (g_RagdollShapeView == 2) {
+			gDPPipeSync(d.gdl++);
+			gSPClearGeometryMode(d.gdl++, G_ZBUFFER);
+			gDPSetRenderMode(d.gdl++, G_RM_XLU_SURF, G_RM_XLU_SURF2);
+		}
+
+		d.total = 0;
+		d.budget = RDVIEW_BUDGET;
+		clipDbgRagdolls(&d);
+		clipDbgFlush(&d);
+
+		if (g_RagdollShapeView == 2) {
+			gDPPipeSync(d.gdl++);
+			gSPSetGeometryMode(d.gdl++, G_ZBUFFER);
+		}
+	}
+
 	gdl = d.gdl;
 
 	gDPPipeSync(gdl++);
@@ -424,4 +597,4 @@ Gfx *clipcheckRenderDebug(Gfx *gdl)
 	return gdl;
 }
 
-#endif // PD_CLIPCHECK
+#endif // PD_PHYSICS

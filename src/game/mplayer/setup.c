@@ -24,13 +24,25 @@
 #include "data.h"
 #include "gbiex.h"
 #include "types.h"
+#include "namebanner.h" // MOD: name banner
+#include "mppresets.h" // MOD: custom weapon presets
+#include "mpsaveext.h" // MOD: 32 simulants - a saved setup's simulants past 8
+#include "mpextras.h" // MOD: combat simulator extras (the More Options items)
 #include "system.h"
 #include "input.h"
 #include "mpsetups.h"
+#include "platform.h"
+#include <string.h>
+#ifndef PLATFORM_N64
+#include "modjpn.h" // MOD: japanese text
+#endif
+#ifdef PD_MODS
+#include "modloader.h" // MOD: mods - arenas from ROM patches
+#include "modweapons.h" // MOD: mods - classic reloads
+#include "modaio.h" // MOD: All in One
+#endif
 #ifdef PD_PHYSICS
 extern struct menudialogdef g_ExtendedPhysicsMenuDialog; // MOD: ragdoll physics (optionsmenu.c)
-#endif
-#ifdef PD_GRAVITY
 #include "gravity.h" // MOD: gravity
 #endif
 
@@ -112,7 +124,13 @@ struct menudialogdef g_MpDropOutMenuDialog = {
 	NULL,
 };
 
+#ifdef PD_MODS
+// MOD: mods - room for the arenas of ROM patch mods, listed before "Random" (mpAddCustomArena)
+#define MPARENAS_MAX (AIO_MAXARENAS + MODARENA_MAX) // MOD: All in One - or the All in One Mod's list
+struct mparena g_MpArenas[MPARENAS_MAX] = {
+#else
 struct mparena g_MpArenas[] = {
+#endif
 	// Stage, unlock, name
 	{ STAGE_MP_SKEDAR,     0,                          L_MPMENU_119 },
 	{ STAGE_MP_PIPES,      0,                          L_MPMENU_120 },
@@ -133,9 +151,177 @@ struct mparena g_MpArenas[] = {
 	{ 1,                   0,                          L_MPMENU_136 }, // "Random"
 };
 
+#ifdef PD_MODS
+// MOD: mods - the game's own list, kept for the ROM patches' arenas (the All in One Mod replaces g_MpArenas)
+struct mparena g_MpGameArenas[MP_NUM_GAME_ARENAS + 1];
+
+PD_CONSTRUCTOR static void mpKeepGameArenas(void)
+{
+	memcpy(g_MpGameArenas, g_MpArenas, sizeof(g_MpGameArenas));
+}
+
+static s32 g_MpNumArenas = MP_NUM_GAME_ARENAS + 1;
+static s32 g_MpRandomArenaStart = MP_NUM_GAME_ARENAS; // where "Random" is: the custom arenas go before it
+static s32 g_MpNumCustomArenas = 0;
+#define MPARENAS_COUNT g_MpNumArenas
+
+// MOD: mods - an arena of a ROM patch mod: before "Random", which stays last
+void mpAddCustomArena(s32 stagenum, u16 name)
+{
+	const s32 at = g_MpRandomArenaStart + g_MpNumCustomArenas;
+
+	if (g_MpNumArenas >= MPARENAS_MAX) {
+		return;
+	}
+
+	for (s32 i = g_MpNumArenas; i > at; i--) {
+		g_MpArenas[i] = g_MpArenas[i - 1];
+	}
+
+	g_MpArenas[at].stagenum = stagenum;
+	g_MpArenas[at].requirefeature = 0;
+	g_MpArenas[at].name = name;
+	g_MpNumArenas++;
+	g_MpNumCustomArenas++;
+}
+
+// MOD: data folder mods - an arena listed right after another (a map made for one of the All in
+// One Mod's arena sets: Clocktown after Kakariko Village), in its group; false if that one isn't
+// listed
+s32 mpAddArenaAfter(s32 stagenum, u16 name, s32 afterstagenum)
+{
+	s32 at = -1;
+
+	for (s32 i = 0; i < g_MpRandomArenaStart; i++) {
+		if (g_MpArenas[i].stagenum == afterstagenum) {
+			at = i + 1;
+		}
+	}
+
+	if (at < 0 || g_MpNumArenas >= MPARENAS_MAX) {
+		return false;
+	}
+
+	for (s32 i = g_MpNumArenas; i > at; i--) {
+		g_MpArenas[i] = g_MpArenas[i - 1];
+	}
+
+	g_MpArenas[at].stagenum = stagenum;
+	g_MpArenas[at].requirefeature = 0;
+	g_MpArenas[at].name = name;
+	g_MpNumArenas++;
+	g_MpRandomArenaStart++;
+	modaioArenaInserted(at);
+
+	return true;
+}
+
+// MOD: mods - an arena's name to compare: no case, spaces or newline
+static void mpArenaNameKey(const char *name, char *key, s32 len)
+{
+	s32 n = 0;
+
+	for (; name && *name && n < len - 1; name++) {
+		if (*name != ' ' && *name != '\n' && *name != '\r') {
+			key[n++] = (*name >= 'A' && *name <= 'Z') ? *name - 'A' + 'a' : *name;
+		}
+	}
+
+	key[n] = '\0';
+}
+
+// MOD: mods - an arena of a ROM patch with the name of one listed before it isn't listed again:
+// two hacks with the same arena (Offices' and Suburb's "Suburb"), or one of the All in One Mod's
+// (its arenas come first: Suburb, Offices, Valley...). Done when the list is first shown (the
+// names are text, loaded by then)
+static void mpDropDuplicateCustomArenas(void)
+{
+	static s32 done = false;
+	char a[64];
+	char b[64];
+	s32 k = g_MpRandomArenaStart;
+
+	if (done) {
+		return;
+	}
+
+	done = true;
+
+	while (k < g_MpRandomArenaStart + g_MpNumCustomArenas) {
+		s32 dup = false;
+
+		mpArenaNameKey(langGet(g_MpArenas[k].name), a, sizeof(a));
+
+		for (s32 j = 0; j < k && !dup; j++) {
+			mpArenaNameKey(langGet(g_MpArenas[j].name), b, sizeof(b));
+			dup = a[0] && strcmp(a, b) == 0;
+		}
+
+		if (dup) {
+			sysLogPrintf(LOG_NOTE, "MODS: the custom arena \"%s\" (stage 0x%02x) is listed already: not listed again", a, g_MpArenas[k].stagenum);
+
+			for (s32 i = k; i < g_MpNumArenas - 1; i++) {
+				g_MpArenas[i] = g_MpArenas[i + 1];
+			}
+
+			g_MpNumArenas--;
+			g_MpNumCustomArenas--;
+		} else {
+			k++;
+		}
+	}
+
+	// MOD: arena order - with the All in One Mod the custom arenas go at the end of Bonus, not
+	// in a group of their own
+	if (modaioIsActive() && g_MpNumCustomArenas > 0) {
+		const s32 at = modaioCustomArenaIndex(g_MpArenas, g_MpRandomArenaStart);
+
+		if (at >= 0) {
+			const s32 nc = g_MpNumCustomArenas;
+			struct mparena moved[MODARENA_MAX];
+
+			memcpy(moved, &g_MpArenas[g_MpRandomArenaStart], nc * sizeof(moved[0]));
+
+			for (s32 i = g_MpRandomArenaStart - 1; i >= at; i--) {
+				g_MpArenas[i + nc] = g_MpArenas[i];
+			}
+
+			memcpy(&g_MpArenas[at], moved, nc * sizeof(moved[0]));
+
+			for (s32 i = 0; i < nc; i++) {
+				modaioArenaInserted(at);
+			}
+
+			g_MpRandomArenaStart += nc;
+			g_MpNumCustomArenas = 0;
+			sysLogPrintf(LOG_NOTE, "MODS: %d custom arena(s) listed at the end of Bonus", nc);
+		}
+	}
+}
+
+// MOD: All in One - the All in One Mod's arena list in place of the game's (modaioInit, before
+// the custom arenas are added)
+void mpInstallAioArenas(void)
+{
+	const s32 num = modaioSetupArenas(g_MpArenas, MPARENAS_MAX - MODARENA_MAX);
+
+	if (num > 0) {
+		g_MpNumArenas = num;
+		g_MpRandomArenaStart = modaioGetRandomStart();
+		g_MpNumCustomArenas = 0;
+	}
+}
+#else
+#define MPARENAS_COUNT ARRAYCOUNT(g_MpArenas)
+#endif
+
 s32 mpGetNumStages(void)
 {
+#ifdef PD_MODS
+	return g_MpNumArenas; // MOD: mods - and the arenas of ROM patch mods
+#else
 	return 17;
+#endif
 }
 
 s16 mpChooseRandomStage(void)
@@ -144,15 +330,27 @@ s16 mpChooseRandomStage(void)
 	s32 numchallengescomplete = 0;
 	s32 index;
 
-	for (i = 0; i < 16; i++) {
+#ifdef PD_MODS
+	// MOD: random arenas - every arena listed before the Random ones: the custom ones too, and
+	// with the All in One Mod all of its arenas that are there (the custom ones among them)
+	const s32 numarenas = g_MpRandomArenaStart + g_MpNumCustomArenas;
+#else
+	const s32 numarenas = 16;
+#endif
+
+	for (i = 0; i < numarenas; i++) {
 		if (challengeIsFeatureUnlocked(g_MpArenas[i].requirefeature)) {
 			numchallengescomplete++;
 		}
 	}
 
+	if (numchallengescomplete == 0) {
+		return STAGE_MP_SKEDAR;
+	}
+
 	index = rngRandom() % numchallengescomplete;
 
-	for (i = 0; i < 16; i++) {
+	for (i = 0; i < numarenas; i++) {
 		if (challengeIsFeatureUnlocked(g_MpArenas[i].requirefeature)) {
 			if (index == 0) {
 				return g_MpArenas[i].stagenum;
@@ -165,13 +363,48 @@ s16 mpChooseRandomStage(void)
 	return STAGE_MP_SKEDAR;
 }
 
+#ifdef PD_MODS
+#define MPARENAS_HIDECLASSIC hideclassic
+#else
+#define MPARENAS_HIDECLASSIC 1
+#endif
+
 MenuItemHandlerResult mpArenaMenuHandler(s32 operation, struct menuitem *item, union handlerdata *data)
 {
+#ifdef PD_MODS
+	mpDropDuplicateCustomArenas(); // MOD: mods - and the All in One Mod's
+	// MOD: mods - the arenas of ROM patch mods in a "Custom" group, before "Random"
+	struct optiongroup gamegroups[] = {
+		{ 0,  L_MPMENU_116 }, // "Dark"
+		{ 13, L_MPMENU_117 }, // "Classic"
+		{ 16, L_MPMENU_118 }, // "Custom", or "Random" when there are none
+		{ 16, L_MPMENU_118 }, // "Random"
+	};
+	struct optiongroup *groups = gamegroups;
+	s32 numgroups = 3;
+	s32 hideclassic = true; // the game hides "Classic" until one of its arenas is unlocked
+
+	if (g_MpNumCustomArenas > 0) {
+		gamegroups[2].name = modloaderGetArenaGroupName();
+		gamegroups[3].offset = g_MpNumArenas - 1;
+		numgroups = 4;
+	}
+
+	// MOD: All in One - the All in One Mod's groups (its arenas are all unlocked)
+	struct optiongroup aiogroups[AIO_MAXGROUPS + 1];
+
+	if (modaioIsActive()) {
+		numgroups = modaioGetArenaGroups(aiogroups, ARRAYCOUNT(aiogroups), g_MpNumCustomArenas, modloaderGetArenaGroupName());
+		groups = aiogroups;
+		hideclassic = false;
+	}
+#else
 	struct optiongroup groups[] = {
 		{ 0,  L_MPMENU_116 }, // "Dark"
 		{ 13, L_MPMENU_117 }, // "Classic"
 		{ 16, L_MPMENU_118 }, // "Random"
 	};
+#endif
 
 	s32 i;
 	s32 count = 0;
@@ -179,7 +412,7 @@ MenuItemHandlerResult mpArenaMenuHandler(s32 operation, struct menuitem *item, u
 
 	switch (operation) {
 	case MENUOP_GETOPTIONCOUNT:
-		for (i = 0; i < ARRAYCOUNT(g_MpArenas); i++) {
+		for (i = 0; i < MPARENAS_COUNT; i++) {
 			if (challengeIsFeatureUnlocked(g_MpArenas[i].requirefeature)) {
 				count++;
 			}
@@ -188,7 +421,7 @@ MenuItemHandlerResult mpArenaMenuHandler(s32 operation, struct menuitem *item, u
 		data->list.value = count;
 		break;
 	case MENUOP_GETOPTIONTEXT:
-		for (i = 0; i < ARRAYCOUNT(g_MpArenas); i++) {
+		for (i = 0; i < MPARENAS_COUNT; i++) {
 			if (challengeIsFeatureUnlocked(g_MpArenas[i].requirefeature)) {
 				if (count == data->list.value) {
 					return (uintptr_t)langGet(g_MpArenas[i].name);
@@ -199,7 +432,7 @@ MenuItemHandlerResult mpArenaMenuHandler(s32 operation, struct menuitem *item, u
 		}
 		break;
 	case MENUOP_SET:
-		for (i = 0; i < ARRAYCOUNT(g_MpArenas); i++) {
+		for (i = 0; i < MPARENAS_COUNT; i++) {
 			if (challengeIsFeatureUnlocked(g_MpArenas[i].requirefeature)) {
 				if (count == data->list.value) {
 					break;
@@ -212,7 +445,7 @@ MenuItemHandlerResult mpArenaMenuHandler(s32 operation, struct menuitem *item, u
 		g_MpSetup.stagenum = g_MpArenas[i].stagenum;
 		break;
 	case MENUOP_GETSELECTEDINDEX:
-		for (i = 0; i < ARRAYCOUNT(g_MpArenas); i++) {
+		for (i = 0; i < MPARENAS_COUNT; i++) {
 			if (g_MpSetup.stagenum == g_MpArenas[i].stagenum) {
 				data->list.value = count;
 			}
@@ -223,9 +456,13 @@ MenuItemHandlerResult mpArenaMenuHandler(s32 operation, struct menuitem *item, u
 		}
 		break;
 	case MENUOP_GETOPTGROUPCOUNT:
+#ifdef PD_MODS
+		data->list.value = numgroups;
+#else
 		data->list.value = 3;
+#endif
 
-		if (!challengeIsFeatureUnlocked(MPFEATURE_STAGE_COMPLEX)
+		if (MPARENAS_HIDECLASSIC && !challengeIsFeatureUnlocked(MPFEATURE_STAGE_COMPLEX)
 				&& !challengeIsFeatureUnlocked(MPFEATURE_STAGE_TEMPLE)
 				&& !challengeIsFeatureUnlocked(MPFEATURE_STAGE_FELICITY)) {
 			data->list.value--;
@@ -234,20 +471,28 @@ MenuItemHandlerResult mpArenaMenuHandler(s32 operation, struct menuitem *item, u
 	case MENUOP_GETOPTGROUPTEXT:
 		count = data->list.value;
 
-		if (!challengeIsFeatureUnlocked(MPFEATURE_STAGE_COMPLEX)
+		if (MPARENAS_HIDECLASSIC && !challengeIsFeatureUnlocked(MPFEATURE_STAGE_COMPLEX)
 				&& !challengeIsFeatureUnlocked(MPFEATURE_STAGE_TEMPLE)
 				&& !challengeIsFeatureUnlocked(MPFEATURE_STAGE_FELICITY)
 				&& count > 0) {
 			count++;
 		}
 		return (uintptr_t)langGet(groups[count].name);
+#ifndef PLATFORM_N64
+	case MENUOP_LISTALTGROUPS:
+		return true; // MOD: arena categories - Menu Alt goes to the next group
+#endif
 	case MENUOP_GETGROUPSTARTINDEX:
 		groupindex = data->list.value;
 
-		if (!challengeIsFeatureUnlocked(MPFEATURE_STAGE_COMPLEX)
+		if (MPARENAS_HIDECLASSIC && !challengeIsFeatureUnlocked(MPFEATURE_STAGE_COMPLEX)
 				&& !challengeIsFeatureUnlocked(MPFEATURE_STAGE_TEMPLE)
 				&& !challengeIsFeatureUnlocked(MPFEATURE_STAGE_FELICITY)
+#ifdef PD_MODS
+				&& groupindex >= 1) { // MOD: mods - and the groups after it ("Custom")
+#else
 				&& groupindex == 1) {
+#endif
 			groupindex++;
 		}
 
@@ -304,6 +549,14 @@ MenuItemHandlerResult menuhandlerMpWeaponSlot(s32 operation, struct menuitem *it
 	case MENUOP_GETOPTIONTEXT:
 		return (uintptr_t) mpGetWeaponLabel(data->dropdown.value);
 	case MENUOP_SET:
+#ifndef PLATFORM_N64
+		// MOD: weapon slots - a slot changed with a set on: the set becomes "Custom",
+		// with the set's weapons and the change
+		if (g_MpWeaponSetNum != WEAPONSET_CUSTOM && mpGetWeaponSlot(item->param3) != data->dropdown.value) {
+			g_MpWeaponSetNum = WEAPONSET_CUSTOM;
+			sysLogPrintf(LOG_NOTE, "MPMENU: weapon slot %d changed: the set is Custom", item->param3 + 1);
+		}
+#endif
 		mpSetWeaponSlot(item->param3, data->dropdown.value);
 		break;
 	case MENUOP_GETSELECTEDINDEX:
@@ -318,6 +571,11 @@ char *mpMenuTextWeaponNameForSlot(struct menuitem *item)
 	return mpGetWeaponLabel(mpGetWeaponSlot(item->param));
 }
 
+#ifndef PLATFORM_N64
+static char *mpMenuShortName(char *name); // MOD: menu cleanup
+bool mpMenuIsShared(void);
+#endif
+
 MenuItemHandlerResult menuhandlerMpWeaponSetDropdown(s32 operation, struct menuitem *item, union handlerdata *data)
 {
 	switch (operation) {
@@ -325,6 +583,14 @@ MenuItemHandlerResult menuhandlerMpWeaponSetDropdown(s32 operation, struct menui
 		data->dropdown.value = func0f189058(item->param);
 		break;
 	case MENUOP_GETOPTIONTEXT:
+#ifndef PLATFORM_N64
+		// MOD: menu cleanup - the chosen set (the dropdown closed) shortened in a shared screen;
+		// the list keeps the full names
+		if (data->dropdown.value == mpGetWeaponSet() && g_Menus[g_MpPlayerNum].curdialog
+				&& !g_Menus[g_MpPlayerNum].curdialog->dimmed) {
+			return (uintptr_t) mpMenuShortName(mpGetWeaponSetName(data->dropdown.value));
+		}
+#endif
 		return (uintptr_t) mpGetWeaponSetName(data->dropdown.value);
 	case MENUOP_SET:
 		mpSetWeaponSet(data->dropdown.value);
@@ -444,16 +710,41 @@ MenuItemHandlerResult menuhandlerMpDisplayOptionCheckbox(s32 operation, struct m
 		}
 		return true;
 	case MENUOP_SET:
+#ifndef PLATFORM_N64
+		// MOD: save extensions - the port's options past the first 8 bits (body awareness)
+		g_PlayerConfigsArray[g_MpPlayerNum].base.displayoptions &= ~(u32)item->param3;
+
+		if (data->checkbox.value) {
+			g_PlayerConfigsArray[g_MpPlayerNum].base.displayoptions |= (u32)item->param3;
+		}
+#else
 		g_PlayerConfigsArray[g_MpPlayerNum].base.displayoptions &= ~(u8)item->param3;
 
 		if (data->checkbox.value) {
 			g_PlayerConfigsArray[g_MpPlayerNum].base.displayoptions |= (u8)item->param3;
 		}
+#endif
 		break;
 	}
 
 	return 0;
 }
+
+#ifndef PLATFORM_N64
+// MOD: "No Death Music" (Soundtrack): the same as Extended > Audio's (Game.DisableMpDeathMusic)
+static MenuItemHandlerResult menuhandlerMpNoDeathMusic(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	switch (operation) {
+	case MENUOP_GET:
+		return g_MusicDisableMpDeath;
+	case MENUOP_SET:
+		g_MusicDisableMpDeath = data->checkbox.value ? 1 : 0;
+		break;
+	}
+
+	return 0;
+}
+#endif
 
 MenuItemHandlerResult menuhandlerMpConfirmSaveChr(s32 operation, struct menuitem *item, union handlerdata *data)
 {
@@ -1229,13 +1520,7 @@ MenuItemHandlerResult mpSelectRandomWeaponListHandler(s32 operation, struct menu
 
 			if (data->list.value < numweapons) {
 				if (data->list.unk04 == 0) {
-					for (i = 0; i <= mpweaponnum; i++) {
-						if (challengeIsFeatureUnlocked(g_MpWeapons[i].unlockfeature) == 0) {
-							mpweaponnum++;
-						}
-
-						optionindex = mpweaponnum;
-					}
+					optionindex = mpWeaponOptionToIndex(mpweaponnum); // MOD: mods - "Disabled" last
 
 					g_MpWeaponSetRandomFilters[optionindex] = 1 - g_MpWeaponSetRandomFilters[optionindex];
 				}
@@ -1245,11 +1530,19 @@ MenuItemHandlerResult mpSelectRandomWeaponListHandler(s32 operation, struct menu
 				switch (index) {
 				case 0:
 					// Select Dark
-					for (i = 0; i < ARRAYCOUNT(g_MpWeapons); i++) {
+					for (i = 0; i < MPWEAPONS_COUNT; i++) {
+#ifdef PD_MODS
+						// MOD: mods - the game's own (not another game's, after "Disabled")
+						if (((i >= MPWEAPON_NONE && i <= MPWEAPON_XRAYSCANNER)
+								|| i == MPWEAPON_CLOAKINGDEVICE
+								|| i == MPWEAPON_COMBATBOOST
+								|| i >= MPWEAPON_SHIELD) && i < NUM_MPWEAPONS) {
+#else
 						if ((i >= MPWEAPON_NONE && i <= MPWEAPON_XRAYSCANNER)
 								|| i == MPWEAPON_CLOAKINGDEVICE
 								|| i == MPWEAPON_COMBATBOOST
 								|| i >= MPWEAPON_SHIELD) {
+#endif
 							g_MpWeaponSetRandomFilters[i] = 1;
 						} else {
 							g_MpWeaponSetRandomFilters[i] = 0;
@@ -1258,8 +1551,14 @@ MenuItemHandlerResult mpSelectRandomWeaponListHandler(s32 operation, struct menu
 					break;
 				case 1:
 					// Select Classic
-					for (i = 0; i < ARRAYCOUNT(g_MpWeapons); i++) {
+					for (i = 0; i < MPWEAPONS_COUNT; i++) {
+#ifdef PD_MODS
+						// MOD: mods - with another game's weapons on, just those (GoldenEye X's); without,
+						// the game's classic guns
+						if (MPWEAPONS_COUNT > NUM_MPWEAPONS ? i >= NUM_MPWEAPONS : (i >= MPWEAPON_PP9I && i <= MPWEAPON_RCP45)) {
+#else
 						if (i >= MPWEAPON_PP9I && i <= MPWEAPON_RCP45) {
+#endif
 							g_MpWeaponSetRandomFilters[i] = 1;
 						} else {
 							g_MpWeaponSetRandomFilters[i] = 0;
@@ -1268,13 +1567,13 @@ MenuItemHandlerResult mpSelectRandomWeaponListHandler(s32 operation, struct menu
 					break;
 				case 2:
 					// Select All
-					for (i = 0; i < ARRAYCOUNT(g_MpWeapons); i++) {
+					for (i = 0; i < MPWEAPONS_COUNT; i++) {
 						g_MpWeaponSetRandomFilters[i] = 1;
 					}
 					break;
 				case 3:
 					// Select None
-					for (i = 0; i < ARRAYCOUNT(g_MpWeapons); i++) {
+					for (i = 0; i < MPWEAPONS_COUNT; i++) {
 						g_MpWeaponSetRandomFilters[i] = 0;
 					}
 					break;
@@ -1294,13 +1593,7 @@ MenuItemHandlerResult mpSelectRandomWeaponListHandler(s32 operation, struct menu
 
 			if (data->list.value < numweapons) {
 
-				for (i = 0; i <= mpweaponnum; i++) {
-					if (challengeIsFeatureUnlocked(g_MpWeapons[i].unlockfeature) == 0) {
-						mpweaponnum++;
-					}
-
-					optionindex = mpweaponnum;
-				}
+				optionindex = mpWeaponOptionToIndex(mpweaponnum); // MOD: mods - "Disabled" last
 
 				data->list.unk04 = g_MpWeaponSetRandomFilters[optionindex];
 			}
@@ -1360,11 +1653,7 @@ MenuItemHandlerResult menuhandlerMpAutoRandomWeapon(s32 operation, struct menuit
 	switch (operation) {
 	case MENUOP_CHECKDISABLED:
 	case MENUOP_CHECKHIDDEN:
-		if (g_MpWeaponSetNum == WEAPONSET_RANDOM
-				|| g_MpWeaponSetNum == WEAPONSET_RANDOMFIVE) {
-			return false;
-		}
-		return true;
+		return !mpWeaponSetIsRandom(); // MOD: random preset
 	case MENUOP_GETOPTIONCOUNT:
 		data->dropdown.value = ARRAYCOUNT(labels);
 		break;
@@ -1404,6 +1693,15 @@ struct menuitem g_MpWeaponsMenuItems[] = {
 		menuhandlerMpWeaponSetDropdown,
 	},
 #ifndef PLATFORM_N64
+	// MOD: random preset - its pool, with the set on "Random Preset"
+	{
+		MENUITEMTYPE_DROPDOWN,
+		0,
+		MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_LOCKABLEMINOR,
+		(uintptr_t)"Random From\n",
+		0,
+		menuhandlerMpRandomPresetFrom,
+	},
 	{
 		MENUITEMTYPE_SELECTABLE,
 		0,
@@ -1419,6 +1717,31 @@ struct menuitem g_MpWeaponsMenuItems[] = {
 		(uintptr_t)"Auto Random\n",
 		0,
 		menuhandlerMpAutoRandomWeapon,
+	},
+	// MOD: custom weapon presets - by murkantor (Perfect Dark Kai): with the set on "Custom"
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_LOCKABLEMINOR,
+		(uintptr_t)"Alt Fires\n",
+		0,
+		menuhandlerMpCustomPresetItem,
+	},
+	{
+		MENUITEMTYPE_SELECTABLE,
+		2,
+		MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_LOCKABLEMINOR,
+		(uintptr_t)"Load Preset\n",
+		0,
+		menuhandlerMpCustomPresetItem,
+	},
+	{
+		MENUITEMTYPE_SELECTABLE,
+		1,
+		MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Save Preset\n",
+		0,
+		menuhandlerMpCustomPresetItem,
 	},
 #endif
 	{
@@ -1631,6 +1954,56 @@ struct menuitem g_MpPlayerOptionsMenuItems[] = {
 		MPDISPLAYOPTION_RADAR,
 		menuhandlerMpDisplayOptionCheckbox,
 	},
+#ifndef PLATFORM_N64
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Kill Feed\n",
+		MPDISPLAYOPTION_KILLFEED,
+		menuhandlerMpDisplayOptionCheckbox, // MOD: kill feed - by murkantor (Perfect Dark Kai)
+	},
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Time Remaining\n",
+		MPDISPLAYOPTION_TIMEREMAINING,
+		menuhandlerMpDisplayOptionCheckbox, // MOD: kill feed
+	},
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Left-Handed\n",
+		MPDISPLAYOPTION_LEFTHANDED,
+		menuhandlerMpDisplayOptionCheckbox, // MOD: left-handed - this profile's
+	},
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Body Awareness\n",
+		MPDISPLAYOPTION_BODYAWARENESS,
+		menuhandlerMpDisplayOptionCheckbox, // MOD: body awareness - this profile's
+	},
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Fast Messages\n",
+		MPDISPLAYOPTION_FASTMESSAGES,
+		menuhandlerMpDisplayOptionCheckbox, // MOD: fast messages - this profile's
+	},
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Name Banner...\n",
+		0,
+		(void *)&g_MpNameBannerMenuDialog, // MOD: name banner - on for this profile
+	},
+#endif
 	{
 		MENUITEMTYPE_SEPARATOR,
 		0,
@@ -2344,7 +2717,13 @@ char *mpMenuTextMpconfigMarquee(struct menuitem *item)
 		mpsetupfileGetOverview(g_MpSetupFile.setups[g_Menus[g_MpPlayerNum].mpsetup.slotindex].bytes,
 				filename, &numsims, &stagenum, &scenarionum);
 
-		for (i = 0; i < ARRAYCOUNT(g_MpArenas); i++) {
+#ifndef PLATFORM_N64
+		// MOD: 32 simulants - and the ones past the 8 the setup file holds (kept beside it)
+		numsims += mpsaveextSetupExtraSims(g_MpSetupFile.setups[g_Menus[g_MpPlayerNum].mpsetup.slotindex].bytes,
+				g_Menus[g_MpPlayerNum].mpsetup.slotindex);
+#endif
+
+		for (i = 0; i < MPARENAS_COUNT; i++) {
 			if (g_MpArenas[i].stagenum == stagenum) {
 				arenanum = i;
 			}
@@ -2401,7 +2780,7 @@ MenuItemHandlerResult mpLoadPlayerMenuHandler(s32 operation, struct menuitem *it
 		for (i = 0; i < MAX_PLAYERS; i++) {
 			if (file->fileid == g_PlayerConfigsArray[i].fileguid.fileid
 					&& file->deviceserial == g_PlayerConfigsArray[i].fileguid.deviceserial) {
-				if ((g_MpSetup.chrslots & (1 << i)) == 0) {
+				if ((g_MpSetup.chrslots & MPCHRSLOT(i)) == 0) {
 					mpPlayerSetDefaults(i, true);
 				} else {
 					available = false;
@@ -2499,6 +2878,9 @@ MenuItemHandlerResult menuhandlerMpRestoreScoreDefaults(s32 operation, struct me
 {
 	if (operation == MENUOP_SET) {
 		func0f187fec();
+#ifndef PLATFORM_N64
+		g_MpExtras.lives = 0; // MOD: combat simulator extras
+#endif
 	}
 
 	return 0;
@@ -2508,7 +2890,7 @@ MenuItemHandlerResult menuhandlerMpHandicapPlayer(s32 operation, struct menuitem
 {
 	switch (operation) {
 	case MENUOP_CHECKHIDDEN:
-		if ((g_MpSetup.chrslots & (1 << item->param)) == 0) {
+		if ((g_MpSetup.chrslots & MPCHRSLOT(item->param)) == 0) {
 			return 1;
 		}
 		break;
@@ -2528,7 +2910,7 @@ MenuItemHandlerResult menuhandlerMpHandicapPlayer(s32 operation, struct menuitem
 
 char *mpMenuTextHandicapPlayerName(struct menuitem *item)
 {
-	if (g_MpSetup.chrslots & (1 << item->param)) {
+	if (g_MpSetup.chrslots & MPCHRSLOT(item->param)) {
 		return g_PlayerConfigsArray[item->param].base.name;
 	}
 
@@ -2750,6 +3132,17 @@ struct menuitem g_MpArenaMenuItems[] = {
 		0x0000004d,
 		mpArenaMenuHandler,
 	},
+#ifndef PLATFORM_N64
+	// MOD: arena categories - as Load Settings has (no separator: the list's own edge is the line)
+	{
+		MENUITEMTYPE_LABEL,
+		0,
+		MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_SMALLFONT,
+		(uintptr_t)"Menu Alt: Next Category\n",
+		0,
+		NULL,
+	},
+#endif
 	{ MENUITEMTYPE_END },
 };
 
@@ -2787,6 +3180,32 @@ struct menuitem g_MpLimitsMenuItems[] = {
 		0x00000190,
 		menuhandlerMpTeamScoreLimitSlider,
 	},
+#ifndef PLATFORM_N64
+	{
+		MENUITEMTYPE_SLIDER,
+		0,
+		MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Lives",
+		MPEXTRAS_MAXLIVES,
+		menuhandlerMpLives, // MOD: combat simulator extras - by murkantor (Perfect Dark Kai)
+	},
+	{
+		MENUITEMTYPE_DROPDOWN,
+		0,
+		MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Lives Mode",
+		0,
+		menuhandlerMpLivesMode, // MOD: combat simulator extras - Solo or Team lives
+	},
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Last Standing Wins",
+		0,
+		menuhandlerMpLastStanding, // MOD: lives placement
+	},
+#endif
 	{
 		MENUITEMTYPE_SEPARATOR,
 		0,
@@ -2954,7 +3373,7 @@ MenuItemHandlerResult mpAddChangeSimulantMenuHandler(s32 operation, struct menui
 		if (botnum < 0) {
 			botnum = mpGetSlotForNewBot();
 			creating = 1;
-		} else if ((g_MpSetup.chrslots & (1 << (botnum + 4))) == 0) {
+		} else if ((g_MpSetup.chrslots & MPCHRSLOT(botnum + 4)) == 0) {
 			creating = 1;
 		}
 
@@ -3052,7 +3471,18 @@ MenuItemHandlerResult menuhandlerMpSimulantHead(s32 operation, struct menuitem *
 MenuItemHandlerResult menuhandlerMpSimulantBody(s32 operation, struct menuitem *item, union handlerdata *data)
 {
 	if (operation == MENUOP_SET) {
+#ifdef PD_MODS
+		// MOD: All in One - a simulant's head follows its body (as in the mod)
+		if (modaioCharsExtended() && data->carousel.unk04) {
+			g_BotConfigsArray[g_Menus[g_MpPlayerNum].mpsetup.slotindex].base.mpheadnum = mpGetMpheadnumByMpbodynum(data->carousel.value);
+		}
+#endif
 		g_BotConfigsArray[g_Menus[g_MpPlayerNum].mpsetup.slotindex].base.mpbodynum = data->carousel.value;
+#ifndef PLATFORM_N64
+		if (g_MpExtras.simnames == SIMNAMES_CHARACTER) {
+			mpGenerateBotNames(); // MOD: configure simulants - the name follows the character
+		}
+#endif
 	}
 
 	return mpCharacterBodyMenuHandler(operation, item, data,
@@ -3060,6 +3490,96 @@ MenuItemHandlerResult menuhandlerMpSimulantBody(s32 operation, struct menuitem *
 			g_BotConfigsArray[g_Menus[g_MpPlayerNum].mpsetup.slotindex].base.mpheadnum,
 			false);
 }
+
+#ifdef PD_MODS
+// MOD: All in One - "Random Character" in a simulant's menu: another body and its head (with R held,
+// a random head too)
+MenuItemHandlerResult menuhandlerMpRandomSimulantCharacter(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_CHECKHIDDEN) {
+		return !modaioIsActive();
+	}
+
+	if (operation == MENUOP_SET) {
+		s32 botnum = g_Menus[g_MpPlayerNum].mpsetup.slotindex;
+		s32 current = g_BotConfigsArray[botnum].base.mpbodynum;
+		s32 numheads = mpGetNumHeads2();
+		s32 numbodies = mpGetNumBodies();
+		s32 count = 0;
+		s32 index;
+		s32 i;
+		s8 contpadnum1;
+		s8 contpadnum2;
+		bool randomhead;
+
+		menuGetContPads(&contpadnum1, &contpadnum2);
+
+		randomhead = (contpadnum1 >= 0 && joyGetButtons(contpadnum1, R_TRIG))
+			|| (contpadnum2 >= 0 && joyGetButtons(contpadnum2, R_TRIG));
+
+		if (randomhead) {
+			for (i = 0; i < numheads; i++) {
+				if (challengeIsFeatureUnlocked(mpGetHeadRequiredFeature(i))) {
+					count++;
+				}
+			}
+
+			if (count > 0) {
+				index = rngRandom() % count;
+
+				for (i = 0; i < numheads; i++) {
+					if (challengeIsFeatureUnlocked(mpGetHeadRequiredFeature(i)) && index-- == 0) {
+						g_BotConfigsArray[botnum].base.mpheadnum = i;
+						break;
+					}
+				}
+			}
+		}
+
+		count = 0;
+
+		for (i = 0; i < numbodies; i++) {
+			if (i != current && challengeIsFeatureUnlocked(mpGetBodyRequiredFeature(i))) {
+				count++;
+			}
+		}
+
+		if (count > 0) {
+			index = rngRandom() % count;
+
+			for (i = 0; i < numbodies; i++) {
+				if (i != current && challengeIsFeatureUnlocked(mpGetBodyRequiredFeature(i)) && index-- == 0) {
+					g_BotConfigsArray[botnum].base.mpbodynum = i;
+
+					if (!randomhead) {
+						g_BotConfigsArray[botnum].base.mpheadnum = mpGetMpheadnumByMpbodynum(i);
+					}
+
+					break;
+				}
+			}
+		}
+
+		sysLogPrintf(LOG_NOTE, "AIO: simulant %d is now head %d body %d", botnum, g_BotConfigsArray[botnum].base.mpheadnum, g_BotConfigsArray[botnum].base.mpbodynum);
+
+		if (g_MpExtras.simnames == SIMNAMES_CHARACTER) {
+			mpGenerateBotNames(); // MOD: configure simulants - the name follows the character
+		}
+	}
+
+	return 0;
+}
+
+// MOD: All in One - "Explosive Sims": shown while the mod is on
+MenuItemHandlerResult menuhandlerMpExplodeSimsOption(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_CHECKHIDDEN) {
+		return !modaioIsActive();
+	}
+
+	return menuhandlerMpCheckboxOption(operation, item, data);
+}
+#endif
 
 MenuDialogHandlerResult menudialog0017ccfc(s32 operation, struct menudialogdef *dialogdef, union handlerdata *data)
 {
@@ -3212,7 +3732,7 @@ MenuItemHandlerResult menuhandlerMpSimulantSlot(s32 operation, struct menuitem *
 	case MENUOP_SET:
 		g_Menus[g_MpPlayerNum].mpsetup.slotindex = item->param;
 
-		if ((g_MpSetup.chrslots & (1 << (item->param + 4))) == 0) {
+		if ((g_MpSetup.chrslots & MPCHRSLOT(item->param + 4)) == 0) {
 			menuPushDialog(&g_MpAddSimulantMenuDialog);
 		} else if (IS4MB()) {
 			menuPushDialog(&g_MpEditSimulant4MbMenuDialog);
@@ -3238,7 +3758,7 @@ char *mpMenuTextSimulantName(struct menuitem *item)
 {
 	s32 index = item->param;
 
-	if (g_BotConfigsArray[index].base.name[0] == '\0' || (g_MpSetup.chrslots & 1 << (index + 4)) == 0) {
+	if (g_BotConfigsArray[index].base.name[0] == '\0' || (g_MpSetup.chrslots & MPCHRSLOT(index + 4)) == 0) {
 		return "";
 	}
 
@@ -3250,7 +3770,7 @@ char *func0f17d3dc(struct menuitem *item)
 	s32 index = item->param;
 
 	if (g_BotConfigsArray[index].base.name[0] == '\0'
-			|| ((g_MpSetup.chrslots & 1 << (index + 4)) == 0)) {
+			|| (g_MpSetup.chrslots & MPCHRSLOT(index + 4)) == 0) {
 		return "";
 	}
 
@@ -3334,6 +3854,90 @@ struct menudialogdef g_MpSimulantCharacterMenuDialog = {
 	NULL,
 };
 
+#ifndef PLATFORM_N64
+/**
+ * MOD: menu cleanup - Edit Simulant's "Rename Simulant...": a name of the simulant's own, over the
+ * generated ones (Configure Simulants' names); kept with the setup (mpsaveext.c)
+ */
+static MenuItemHandlerResult menuhandlerMpSimulantName(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	char *name = data->keyboard.string;
+	const s32 botnum = g_Menus[g_MpPlayerNum].mpsetup.slotindex;
+	s32 i;
+
+	if (botnum < 0 || botnum >= MAX_BOTS) {
+		return 0;
+	}
+
+	switch (operation) {
+	case MENUOP_GETTEXT:
+		// the name it has now (its own or the generated one)
+		for (i = 0; i < MPEXTRAS_SIMNAMELEN && g_BotConfigsArray[botnum].base.name[i] != '\n' && g_BotConfigsArray[botnum].base.name[i] != '\0'; i++) {
+			name[i] = g_BotConfigsArray[botnum].base.name[i];
+		}
+
+		while (i <= MPEXTRAS_SIMNAMELEN) {
+			name[i++] = '\0';
+		}
+		break;
+	case MENUOP_SETTEXT:
+		for (i = 0; i < MPEXTRAS_SIMNAMELEN && name[i] != '\0'; i++) {
+			g_MpSimOwnNames[botnum][i] = name[i];
+		}
+
+		g_MpSimOwnNames[botnum][i] = '\0';
+		mpGenerateBotNames();
+		sysLogPrintf(LOG_NOTE, "MPMENU: simulant %d renamed \"%s\"", botnum, g_MpSimOwnNames[botnum]);
+		break;
+	}
+
+	return 0;
+}
+
+static struct menuitem g_MpSimulantNameMenuItems[] = {
+	{
+		MENUITEMTYPE_KEYBOARD,
+		0,
+		0,
+		0,
+		MPEXTRAS_SIMNAMELEN,
+		menuhandlerMpSimulantName,
+	},
+	{ MENUITEMTYPE_END },
+};
+
+static struct menudialogdef g_MpSimulantNameMenuDialog = {
+	MENUDIALOGTYPE_DEFAULT,
+	(uintptr_t)"Rename Simulant\n",
+	g_MpSimulantNameMenuItems,
+	NULL,
+	MENUDIALOGFLAG_LITERAL_TEXT | MENUDIALOGFLAG_MPLOCKABLE,
+	NULL,
+};
+
+// back to the generated name (shown with a name of its own only)
+static MenuItemHandlerResult menuhandlerMpSimulantNameReset(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	const s32 botnum = g_Menus[g_MpPlayerNum].mpsetup.slotindex;
+
+	if (botnum < 0 || botnum >= MAX_BOTS) {
+		return operation == MENUOP_CHECKHIDDEN;
+	}
+
+	switch (operation) {
+	case MENUOP_CHECKHIDDEN:
+		return g_MpSimOwnNames[botnum][0] == '\0';
+	case MENUOP_SET:
+		mpextrasClearSimName(botnum);
+		mpGenerateBotNames();
+		sysLogPrintf(LOG_NOTE, "MPMENU: simulant %d: its own name cleared", botnum);
+		break;
+	}
+
+	return 0;
+}
+#endif
+
 struct menuitem g_MpEditSimulantMenuItems[] = {
 	{
 		MENUITEMTYPE_DROPDOWN,
@@ -3359,6 +3963,34 @@ struct menuitem g_MpEditSimulantMenuItems[] = {
 		0,
 		(void *)&g_MpSimulantCharacterMenuDialog,
 	},
+#ifdef PD_MODS
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Random Character\n",
+		0,
+		menuhandlerMpRandomSimulantCharacter, // MOD: All in One
+	},
+#endif
+#ifndef PLATFORM_N64
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Rename Simulant...\n",
+		0,
+		(void *)&g_MpSimulantNameMenuDialog, // MOD: menu cleanup - a name of its own
+	},
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Reset Name\n",
+		0,
+		menuhandlerMpSimulantNameReset, // MOD: menu cleanup - back to the generated name
+	},
+#endif
 	{
 		MENUITEMTYPE_SEPARATOR,
 		0,
@@ -3405,6 +4037,20 @@ struct menudialogdef g_MpEditSimulantMenuDialog = {
 	NULL,
 };
 
+#ifndef PLATFORM_N64
+// MOD: 32 simulants - the slot numbers past 8 ("9:")
+static char *mpMenuTextSimulantSlotNum(struct menuitem *item)
+{
+	static char labels[MAX_BOTS][6];
+
+	sprintf(labels[item->param], "%d:\n", item->param + 1);
+
+	return labels[item->param];
+}
+
+#define MPSIMROW(slot) { MENUITEMTYPE_SELECTABLE, slot, 0, (uintptr_t)&mpMenuTextSimulantSlotNum, (uintptr_t)&mpMenuTextSimulantName, menuhandlerMpSimulantSlot }
+#endif
+
 struct menuitem g_MpSimulantsMenuItems[] = {
 	{
 		MENUITEMTYPE_SELECTABLE,
@@ -3414,6 +4060,42 @@ struct menuitem g_MpSimulantsMenuItems[] = {
 		0,
 		menuhandlerMpAddSimulant,
 	},
+#ifndef PLATFORM_N64
+	// MOD: menu cleanup - the simulants' options at the top, before the slots
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Configure Simulants...\n",
+		0,
+		(void *)&g_MpConfigureSimulantsMenuDialog, // MOD: configure simulants - by murkantor (Perfect Dark Kai)
+	},
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR,
+		L_MPMENU_093, // "Clear All"
+		0,
+		menuhandlerMpClearAllSimulants,
+	},
+	// MOD: simulant presets - the simulants saved under a name, to load onto any setup
+	{
+		MENUITEMTYPE_SELECTABLE,
+		1,
+		MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_LOCKABLEMINOR,
+		(uintptr_t)"Load Preset\n",
+		0,
+		menuhandlerMpSimPresetItem,
+	},
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Save Preset\n",
+		0,
+		menuhandlerMpSimPresetItem,
+	},
+#endif
 	{
 		MENUITEMTYPE_SEPARATOR,
 		0,
@@ -3486,6 +4168,33 @@ struct menuitem g_MpSimulantsMenuItems[] = {
 		(uintptr_t)&mpMenuTextSimulantName,
 		menuhandlerMpSimulantSlot,
 	},
+#ifndef PLATFORM_N64
+	// MOD: 32 simulants - by murkantor (Perfect Dark Kai): slots 9-32
+	MPSIMROW(8),
+	MPSIMROW(9),
+	MPSIMROW(10),
+	MPSIMROW(11),
+	MPSIMROW(12),
+	MPSIMROW(13),
+	MPSIMROW(14),
+	MPSIMROW(15),
+	MPSIMROW(16),
+	MPSIMROW(17),
+	MPSIMROW(18),
+	MPSIMROW(19),
+	MPSIMROW(20),
+	MPSIMROW(21),
+	MPSIMROW(22),
+	MPSIMROW(23),
+	MPSIMROW(24),
+	MPSIMROW(25),
+	MPSIMROW(26),
+	MPSIMROW(27),
+	MPSIMROW(28),
+	MPSIMROW(29),
+	MPSIMROW(30),
+	MPSIMROW(31),
+#endif
 	{
 		MENUITEMTYPE_SEPARATOR,
 		0,
@@ -3494,6 +4203,7 @@ struct menuitem g_MpSimulantsMenuItems[] = {
 		0,
 		NULL,
 	},
+#ifdef PLATFORM_N64
 	{
 		MENUITEMTYPE_SELECTABLE,
 		0,
@@ -3502,6 +4212,7 @@ struct menuitem g_MpSimulantsMenuItems[] = {
 		0,
 		menuhandlerMpClearAllSimulants,
 	},
+#endif
 	{
 		MENUITEMTYPE_SELECTABLE,
 		0,
@@ -3622,7 +4333,7 @@ MenuItemHandlerResult menuhandlerMpMaximumTeams(s32 operation, struct menuitem *
 		u8 team = 0;
 
 		for (i = 0; i != MAX_MPCHRS; i++) {
-			if (g_MpSetup.chrslots & (1 << i)) {
+			if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 				struct mpchrconfig *mpchr = MPCHR(i);
 
 				mpchr->team = team++;
@@ -3645,7 +4356,7 @@ MenuItemHandlerResult menuhandlerMpHumansVsSimulants(s32 operation, struct menui
 		s32 i;
 
 		for (i = 0; i != MAX_MPCHRS; i++) {
-			if (g_MpSetup.chrslots & (1 << i)) {
+			if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 				struct mpchrconfig *mpchr = MPCHR(i);
 
 				mpchr->team = i < 4 ? 0 : 1;
@@ -3667,7 +4378,7 @@ MenuItemHandlerResult menuhandlerMpHumanSimulantPairs(s32 operation, struct menu
 		s32 simindex = 0;
 
 		for (i = 0; i != MAX_MPCHRS; i++) {
-			if (g_MpSetup.chrslots & (1 << i)) {
+			if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 				struct mpchrconfig *mpchr = MPCHR(i);
 
 				if (i < 4) {
@@ -3716,11 +4427,59 @@ MenuItemHandlerResult func0f17dac4(s32 operation, struct menuitem *item, union h
 	return menuhandlerMpTeamsLabel(operation, item, data);
 }
 
+#ifndef PLATFORM_N64
+/**
+ * MOD: menu fit - Teams: the team names in a column past the longest player or simulant name
+ * (as in the All in One Mod), not right-aligned into a long name; worked out again when a name
+ * changes
+ */
+static s32 mpTeamValueColumn(void)
+{
+	static u32 cachedkey = 0xffffffff;
+	static s32 cachedcolumn = 0;
+	struct mpchrconfig *mpchr;
+	u32 key = 0;
+	s32 i;
+
+	for (i = 0; i < MAX_MPCHRS && (mpchr = mpGetChrConfigBySlotNum(i)); i++) {
+		for (const char *c = mpchr->name; *c && *c != '\n'; c++) {
+			key = key * 31 + (u8)*c;
+		}
+
+		key += i;
+	}
+
+	if (key != cachedkey) {
+		s32 widest = 0;
+		s32 textheight, textwidth;
+
+		for (i = 0; i < MAX_MPCHRS && (mpchr = mpGetChrConfigBySlotNum(i)); i++) {
+			textMeasure(&textheight, &textwidth, mpchr->name, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
+
+			if (textwidth > widest) {
+				widest = textwidth;
+			}
+		}
+
+		cachedkey = key;
+		cachedcolumn = 10 + widest + 8;
+		sysLogPrintf(LOG_NOTE, "MPMENU: teams: names up to %d wide, team column at %d", widest, cachedcolumn);
+	}
+
+	return cachedcolumn;
+}
+#endif
+
 MenuItemHandlerResult menuhandlerMpTeamSlot(s32 operation, struct menuitem *item, union handlerdata *data)
 {
 	struct mpchrconfig *mpchr;
 
 	switch (operation) {
+#ifndef PLATFORM_N64
+	case MENUOP_GETVALUECOLUMN:
+		data->list.value = mpTeamValueColumn();
+		return 0;
+#endif
 	case MENUOP_SET:
 		mpchr = mpGetChrConfigBySlotNum(item->param);
 		mpchr->team = data->dropdown.value;
@@ -3834,6 +4593,20 @@ struct menudialogdef g_MpAutoTeamMenuDialog = {
 	NULL,
 };
 
+#ifndef PLATFORM_N64
+// MOD: 32 simulants - a combatant row past 12: hidden when there's no one
+static MenuItemHandlerResult menuhandlerMpTeamSlotExtra(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_CHECKHIDDEN) {
+		return mpGetChrConfigBySlotNum(item->param) == NULL;
+	}
+
+	return menuhandlerMpTeamSlot(operation, item, data);
+}
+
+#define MPTEAMROW(slot) { MENUITEMTYPE_DROPDOWN, slot, MENUITEMFLAG_LOCKABLEMINOR, (uintptr_t)&mpMenuTextChrNameForTeamSetup, 0, menuhandlerMpTeamSlotExtra }
+#endif
+
 struct menuitem g_MpTeamsMenuItems[] = {
 	{
 		MENUITEMTYPE_CHECKBOX,
@@ -3843,6 +4616,17 @@ struct menuitem g_MpTeamsMenuItems[] = {
 		0x00000002,
 		menuhandlerMpTeamsEnabled,
 	},
+#ifndef PLATFORM_N64
+	// MOD: menu cleanup - Auto Team... right below Teams Enabled (not past the list of combatants)
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_SELECTABLE_OPENSDIALOG,
+		L_MPMENU_073, // "Auto Team..."
+		0,
+		(void *)&g_MpAutoTeamMenuDialog,
+	},
+#endif
 #if VERSION >= VERSION_PAL_FINAL
 	{
 		MENUITEMTYPE_SEPARATOR,
@@ -4070,6 +4854,33 @@ struct menuitem g_MpTeamsMenuItems[] = {
 		menuhandlerMpTeamSlot,
 	},
 #endif
+#ifndef PLATFORM_N64
+	// MOD: 32 simulants - the combatants past 12 (shown when they're there)
+	MPTEAMROW(12),
+	MPTEAMROW(13),
+	MPTEAMROW(14),
+	MPTEAMROW(15),
+	MPTEAMROW(16),
+	MPTEAMROW(17),
+	MPTEAMROW(18),
+	MPTEAMROW(19),
+	MPTEAMROW(20),
+	MPTEAMROW(21),
+	MPTEAMROW(22),
+	MPTEAMROW(23),
+	MPTEAMROW(24),
+	MPTEAMROW(25),
+	MPTEAMROW(26),
+	MPTEAMROW(27),
+	MPTEAMROW(28),
+	MPTEAMROW(29),
+	MPTEAMROW(30),
+	MPTEAMROW(31),
+	MPTEAMROW(32),
+	MPTEAMROW(33),
+	MPTEAMROW(34),
+	MPTEAMROW(35),
+#endif
 	{
 		MENUITEMTYPE_SEPARATOR,
 		0,
@@ -4078,6 +4889,7 @@ struct menuitem g_MpTeamsMenuItems[] = {
 		0,
 		NULL,
 	},
+#ifdef PLATFORM_N64
 	{
 		MENUITEMTYPE_SELECTABLE,
 		0,
@@ -4086,6 +4898,7 @@ struct menuitem g_MpTeamsMenuItems[] = {
 		0,
 		(void *)&g_MpAutoTeamMenuDialog,
 	},
+#endif
 	{
 		MENUITEMTYPE_SELECTABLE,
 		0,
@@ -4113,6 +4926,147 @@ u32 var80085ce8[] = {
 	L_MISC_169, // "Randomize"
 };
 
+#ifdef PD_MODS
+/**
+ * MOD: mods - Select Tune's end: Random, Random PD, Random GE, or with Multiple Tunes
+ * Select All, Select PD, Select GE, Select None, Randomize. The GE ones only with
+ * another game's tracks (GoldenEye X's), the PD ones with those or the All in One Mod
+ * (otherwise PD is all of them).
+ */
+enum {
+	TUNEEXTRA_RANDOM,
+	TUNEEXTRA_RANDOMPD,
+	TUNEEXTRA_RANDOMGE,
+	TUNEEXTRA_SELECTALL,
+	TUNEEXTRA_SELECTPD,
+	TUNEEXTRA_SELECTGE,
+	TUNEEXTRA_SELECTNONE,
+	TUNEEXTRA_RANDOMIZE,
+};
+
+static s32 mpGetTuneExtras(s32 *extras)
+{
+	const bool ge = mpGetNumUnlockedTracksOfKind(MUSICKIND_GE) > 0;
+	const bool pd = ge || modaioIsActive();
+	s32 n = 0;
+
+	if (mpGetUsingMultipleTunes()) {
+		extras[n++] = TUNEEXTRA_SELECTALL;
+
+		if (pd) {
+			extras[n++] = TUNEEXTRA_SELECTPD;
+		}
+
+		if (ge) {
+			extras[n++] = TUNEEXTRA_SELECTGE;
+		}
+
+		extras[n++] = TUNEEXTRA_SELECTNONE;
+		extras[n++] = TUNEEXTRA_RANDOMIZE;
+	} else {
+		extras[n++] = TUNEEXTRA_RANDOM;
+
+		if (pd) {
+			extras[n++] = TUNEEXTRA_RANDOMPD;
+		}
+
+		if (ge) {
+			extras[n++] = TUNEEXTRA_RANDOMGE;
+		}
+	}
+
+	return n;
+}
+
+static char *mpGetTuneExtraText(s32 extra)
+{
+	switch (extra) {
+	case TUNEEXTRA_RANDOM:     return langGet(L_MISC_166); // "Random"
+	case TUNEEXTRA_RANDOMPD:   return "Random PD\n";
+	case TUNEEXTRA_RANDOMGE:   return "Random GE\n";
+	case TUNEEXTRA_SELECTALL:  return langGet(L_MISC_167); // "Select All"
+	case TUNEEXTRA_SELECTPD:   return "Select PD\n";
+	case TUNEEXTRA_SELECTGE:   return "Select GE\n";
+	case TUNEEXTRA_SELECTNONE: return langGet(L_MISC_168); // "Select None"
+	}
+
+	return langGet(L_MISC_169); // "Randomize"
+}
+
+static MenuItemHandlerResult mpSelectTuneListHandlerMods(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	const s32 numtracks = mpGetNumUnlockedTracks();
+	s32 extras[8];
+	const s32 numextras = mpGetTuneExtras(extras);
+	s32 i;
+
+	switch (operation) {
+	case MENUOP_GETOPTIONCOUNT:
+		data->list.value = numtracks + numextras;
+		break;
+	case MENUOP_GETOPTIONTEXT:
+		if (data->list.value < numtracks) {
+			return (uintptr_t) mpGetTrackName(data->list.value);
+		}
+
+		return (uintptr_t) mpGetTuneExtraText(extras[data->list.value - numtracks]);
+	case MENUOP_SET:
+		if (data->list.value < numtracks) {
+			if (data->list.unk04 == 0) {
+				mpSetTrackSlotEnabled(data->list.value);
+			}
+		} else {
+			switch (extras[data->list.value - numtracks]) {
+			case TUNEEXTRA_RANDOM:     mpSetTrackToRandomKind(MPTRACK_RANDOM); break;
+			case TUNEEXTRA_RANDOMPD:   mpSetTrackToRandomKind(MPTRACK_RANDOMPD); break;
+			case TUNEEXTRA_RANDOMGE:   mpSetTrackToRandomKind(MPTRACK_RANDOMGE); break;
+			case TUNEEXTRA_SELECTALL:  mpEnableAllMultiTracks(); break;
+			case TUNEEXTRA_SELECTPD:   mpSelectMultiTracksOfKind(MUSICKIND_PD); break;
+			case TUNEEXTRA_SELECTGE:   mpSelectMultiTracksOfKind(MUSICKIND_GE); break;
+			case TUNEEXTRA_SELECTNONE: mpDisableAllMultiTracks(); break;
+			case TUNEEXTRA_RANDOMIZE:  mpRandomiseMultiTracks(); break;
+			}
+		}
+
+		g_Vars.modifiedfiles |= MODFILE_MPSETUP;
+		break;
+	case MENUOP_GETSELECTEDINDEX:
+		if (mpGetUsingMultipleTunes()) {
+			data->list.value = 0x000fffff;
+		} else {
+			const s32 slotnum = mpGetCurrentTrackSlotNum();
+			const s32 want = slotnum == MPTRACK_RANDOMPD ? TUNEEXTRA_RANDOMPD : slotnum == MPTRACK_RANDOMGE ? TUNEEXTRA_RANDOMGE : TUNEEXTRA_RANDOM;
+
+			if (slotnum >= 0) {
+				data->list.value = slotnum;
+				break;
+			}
+
+			data->list.value = numtracks; // Random (Random GE with no GE tracks now)
+
+			for (i = 0; i < numextras; i++) {
+				if (extras[i] == want) {
+					data->list.value = numtracks + i;
+				}
+			}
+		}
+		break;
+	case MENUOP_LISTITEMFOCUS:
+		if (data->list.value < numtracks) {
+			musicStartTrackAsMenu(mpGetTrackMusicNum(data->list.value));
+		}
+		break;
+	case MENUOP_GETLISTITEMCHECKBOX:
+		if (mpGetUsingMultipleTunes() && data->list.value < numtracks) {
+			data->list.unk04 = mpIsMultiTrackSlotEnabled(data->list.value);
+		}
+		break;
+	}
+
+	return 0;
+}
+#endif
+
 /**
  * List handler for the select tune dialog.
  *
@@ -4124,6 +5078,9 @@ u32 var80085ce8[] = {
  */
 MenuItemHandlerResult mpSelectTuneListHandler(s32 operation, struct menuitem *item, union handlerdata *data)
 {
+#ifdef PD_MODS
+	return mpSelectTuneListHandlerMods(operation, item, data); // MOD: mods
+#else
 	switch (operation) {
 	case MENUOP_GETOPTIONCOUNT:
 		data->list.value = mpGetNumUnlockedTracks();
@@ -4210,6 +5167,7 @@ MenuItemHandlerResult mpSelectTuneListHandler(s32 operation, struct menuitem *it
 	}
 
 	return 0;
+#endif
 }
 
 MenuDialogHandlerResult menudialogMpSelectTune(s32 operation, struct menudialogdef *dialogdef, union handlerdata *data)
@@ -4229,6 +5187,12 @@ char *mpMenuTextCurrentTrack(struct menuitem *item)
 {
 	s32 slotnum;
 
+#ifdef PD_MODS
+	if (mpGetUsingRecommendedTunes()) {
+		return "Map Tunes\n"; // MOD: menu cleanup
+	}
+#endif
+
 	if (mpGetUsingMultipleTunes()) {
 		return langGet(L_MPMENU_066); // "Multiple Tunes"
 	}
@@ -4238,6 +5202,16 @@ char *mpMenuTextCurrentTrack(struct menuitem *item)
 	if (slotnum >= 0) {
 		return mpGetTrackName(slotnum);
 	}
+
+#ifdef PD_MODS
+	if (slotnum == MPTRACK_RANDOMPD) {
+		return "Random PD\n"; // MOD: mods
+	}
+
+	if (slotnum == MPTRACK_RANDOMGE) {
+		return "Random GE\n";
+	}
+#endif
 
 	return langGet(L_MPMENU_067); // "Random"
 }
@@ -4254,6 +5228,41 @@ MenuItemHandlerResult menuhandlerMpMultipleTunes(s32 operation, struct menuitem 
 
 	return 0;
 }
+
+#ifdef PD_MODS
+extern struct menudialogdef g_MpSelectTunesMenuDialog;
+
+// MOD: menu cleanup - Soundtrack's "Select Tune(s)": not with Map Tunes (Multiple Tunes still
+// works with it: the arena's tracks one after another)
+static MenuItemHandlerResult menuhandlerMpSelectTunes(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	switch (operation) {
+	case MENUOP_CHECKDISABLED:
+		return mpGetUsingRecommendedTunes();
+	case MENUOP_SET:
+		menuPushDialog(&g_MpSelectTunesMenuDialog);
+		break;
+	}
+
+	return 0;
+}
+
+// MOD: menu cleanup - Soundtrack's "Map Tunes": the arena's own tracks (mplayer.c)
+static MenuItemHandlerResult menuhandlerMpRecommendedTunes(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	switch (operation) {
+	case MENUOP_GET:
+		return mpGetUsingRecommendedTunes();
+	case MENUOP_SET:
+		mpSetUsingRecommendedTunes(data->checkbox.value);
+		g_Vars.modifiedfiles |= MODFILE_MPSETUP;
+		sysLogPrintf(LOG_NOTE, "MPMENU: map tunes %s", data->checkbox.value ? "on" : "off");
+		break;
+	}
+
+	return 0;
+}
+#endif
 
 MenuItemHandlerResult mpTeamNameMenuHandler(s32 operation, struct menuitem *item, union handlerdata *data)
 {
@@ -4414,6 +5423,16 @@ struct menuitem g_MpSoundtrackMenuItems[] = {
 		0,
 		NULL,
 	},
+#ifdef PD_MODS
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		0,
+		(uintptr_t)&mpMenuTextSelectTuneOrTunes,
+		0,
+		menuhandlerMpSelectTunes, // MOD: menu cleanup - not with Map Tunes
+	},
+#else
 	{
 		MENUITEMTYPE_SELECTABLE,
 		0,
@@ -4422,6 +5441,7 @@ struct menuitem g_MpSoundtrackMenuItems[] = {
 		0,
 		(void *)&g_MpSelectTunesMenuDialog,
 	},
+#endif
 	{
 		MENUITEMTYPE_CHECKBOX,
 		0,
@@ -4430,6 +5450,26 @@ struct menuitem g_MpSoundtrackMenuItems[] = {
 		0,
 		menuhandlerMpMultipleTunes,
 	},
+#ifdef PD_MODS
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Map Tunes\n",
+		0,
+		menuhandlerMpRecommendedTunes, // MOD: menu cleanup - the arena's own tracks
+	},
+#endif
+#ifndef PLATFORM_N64
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"No Death Music\n",
+		0,
+		menuhandlerMpNoDeathMusic, // MOD: no death music - Extended > Audio's setting, here too
+	},
+#endif
 	{
 		MENUITEMTYPE_SEPARATOR,
 		0,
@@ -5065,13 +6105,123 @@ MenuItemHandlerResult menuhandlerMpSaveSettings(s32 operation, struct menuitem *
 	return 0;
 }
 
+#ifdef PD_MODS
+// MOD: menu cleanup - an arena's name by its stage (Recommended Tunes, mplayer.c), else NULL
+const char *mpGetArenaNameByStage(s32 stagenum)
+{
+	for (s32 i = 0; i != MPARENAS_COUNT; i++) {
+		if (g_MpArenas[i].stagenum == stagenum) {
+			return langGet(g_MpArenas[i].name);
+		}
+	}
+
+	return NULL;
+}
+#endif
+
+#ifndef PLATFORM_N64
+/**
+ * MOD: menu cleanup - an arena's or weapon set's name as a menu item's value while several
+ * players' menus share the screen (narrower dialogs): at most 14 letters, else it runs into the
+ * item's label. Words go from the end ("Kakariko Village" -> "Kakariko", "Targitzan's Temple" ->
+ * "Targitzan's", "Power Weapons GE" -> "Power Weapons"); the random arenas say just "Random".
+ * Japanese and one-word names stay as they are.
+ */
+#define MPMENU_SHARED_NAMELEN 14
+
+static char *mpMenuShortName(char *name)
+{
+	static char buffers[4][64];
+	static s32 next = 0;
+	char *buf;
+	s32 len;
+	bool newline;
+
+	if (name == NULL || !mpMenuIsShared()) {
+		return name;
+	}
+
+	len = strlen(name);
+	newline = len > 0 && name[len - 1] == '\n';
+
+	if (newline) {
+		len--;
+	}
+
+	if (len >= 64) {
+		return name;
+	}
+
+	buf = buffers[next];
+	next = (next + 1) % 4;
+	memcpy(buf, name, len);
+	buf[len] = '\0';
+
+	for (s32 i = 0; i < len; i++) {
+		if ((u8) buf[i] >= 0x80 && g_Jpn) {
+			return name; // (Japanese: no words to drop)
+		}
+	}
+
+	if (strncmp(buf, "Random ", 7) == 0) {
+		buf[6] = '\0';
+		len = 6;
+	}
+
+	// the levels' own short forms (as the soundtrack's): "Carrington Institute" -> "Institute",
+	// "dataDyne Investigation" -> "dD Investigation"; those and "Carrington Villa" fit as they are
+	{
+		bool keep = strcmp(buf, "Carrington Villa") == 0;
+
+		if (strcmp(buf, "Carrington Institute") == 0) {
+			strcpy(buf, "Institute");
+			len = strlen(buf);
+		} else if (strncmp(buf, "dataDyne ", 9) == 0) {
+			memmove(buf + 3, buf + 9, len - 9 + 1);
+			buf[0] = 'd';
+			buf[1] = 'D';
+			buf[2] = ' ';
+			len = strlen(buf);
+			keep = true;
+		}
+
+		if (keep) {
+			goto done;
+		}
+	}
+
+	while (len > MPMENU_SHARED_NAMELEN) {
+		char *space = strrchr(buf, ' ');
+
+		if (space == NULL || space == buf) {
+			break;
+		}
+
+		*space = '\0';
+		len = space - buf;
+	}
+
+done:
+	if (newline) {
+		buf[len] = '\n';
+		buf[len + 1] = '\0';
+	}
+
+	return buf;
+}
+#endif
+
 char *mpMenuTextArenaName(struct menuitem *item)
 {
 	s32 i;
 
-	for (i = 0; i != ARRAYCOUNT(g_MpArenas); i++) {
+	for (i = 0; i != MPARENAS_COUNT; i++) {
 		if (g_MpArenas[i].stagenum == g_MpSetup.stagenum) {
+#ifndef PLATFORM_N64
+			return mpMenuShortName(langGet(g_MpArenas[i].name)); // MOD: menu cleanup
+#else
 			return langGet(g_MpArenas[i].name);
+#endif
 		}
 	}
 
@@ -5080,7 +6230,11 @@ char *mpMenuTextArenaName(struct menuitem *item)
 
 char *mpMenuTextWeaponSetName(struct menuitem *item)
 {
+#ifndef PLATFORM_N64
+	return mpMenuShortName(mpGetWeaponSetName(mpGetWeaponSet())); // MOD: menu cleanup
+#else
 	return mpGetWeaponSetName(mpGetWeaponSet());
+#endif
 }
 
 MenuDialogHandlerResult menudialogMpGameSetup(s32 operation, struct menudialogdef *dialogdef, union handlerdata *data)
@@ -6162,6 +7316,174 @@ void func0f17fcb0(s32 silent)
 	}
 }
 
+#ifndef PLATFORM_N64
+/**
+ * MOD: menu cleanup - whether more than one player's menu is on screen (the Combat Simulator's
+ * setup with others joined, or split screen): a narrower dialog, shorter texts
+ */
+bool mpMenuIsShared(void)
+{
+	if (g_MenuData.root == MENUROOT_MPSETUP || g_MenuData.root == MENUROOT_4MBMAINMENU) {
+		return g_MpNumJoined > 1 && g_MenuSoloPlayer < 0;
+	}
+
+	return PLAYERCOUNT() > 1;
+}
+
+// MOD: menu cleanup - More Options' "Items...": the item and power-up respawn settings
+static struct menuitem g_MpItemsMenuItems[] = {
+	{
+		MENUITEMTYPE_SLIDER,
+		0,
+		MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Item Respawn Time",
+		MPEXTRAS_MAXRESPAWN,
+		menuhandlerMpRespawnTime, // MOD: item respawn time
+	},
+	{
+		MENUITEMTYPE_SLIDER,
+		1,
+		MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Power-Up Respawn Time",
+		MPEXTRAS_MAXRESPAWN,
+		menuhandlerMpRespawnTime, // MOD: item respawn time - shield, armor, cloak and combat boost
+	},
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Persistent Spawns",
+		0,
+		menuhandlerMpPersistentSpawns, // MOD: persistent spawns - a taken item stays for the others
+	},
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Respawn Sound",
+		0,
+		menuhandlerMpRespawnSound, // MOD: item respawn time - the sound of an item coming back
+	},
+	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_SELECTABLE_CLOSESDIALOG,
+		L_MPMENU_239, // "Back"
+		0,
+		NULL,
+	},
+	{ MENUITEMTYPE_END },
+};
+
+static struct menudialogdef g_MpItemsMenuDialog = {
+	MENUDIALOGTYPE_DEFAULT,
+	(uintptr_t)"Items\n",
+	g_MpItemsMenuItems,
+	NULL,
+	MENUDIALOGFLAG_LITERAL_TEXT | MENUDIALOGFLAG_MPLOCKABLE,
+	NULL,
+};
+
+#ifdef PD_PHYSICS
+/**
+ * MOD: menu cleanup - More Options' "Physics...": Extended > Physics, the whole screen for the
+ * player who opened it while the others' menus wait (menu.c, menuSetSoloPlayer); back to all
+ * the players' menus as they were once it's closed
+ */
+static MenuItemHandlerResult menuhandlerMpPhysicsShortcut(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_SET) {
+		const s32 depth = g_Menus[g_MpPlayerNum].depth;
+
+		if (g_MenuData.root == MENUROOT_MPSETUP) {
+			menuSetSoloPlayer(g_MpPlayerNum);
+		}
+
+		menuPushDialog(&g_ExtendedPhysicsMenuDialog);
+
+		if (g_Menus[g_MpPlayerNum].depth <= depth) {
+			menuSetSoloPlayer(-1); // (no room for it)
+		}
+	}
+
+	return 0;
+}
+#endif
+#endif
+
+#ifdef PD_MODS
+// MOD: mods - "Classic Weapons": None (as the game has them), GoldenEye (the other game's weapons
+// classic), All (every weapon, the game's too: no reload animations, one
+// hand, dual wielded); from the next match
+static MenuItemHandlerResult menuhandlerMpClassicReloads(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	static const char *names[] = { "Off\n", "GoldenEye\n", "All\n" };
+	static const char *shortnames[] = { "Off\n", "GE\n", "All\n" };
+
+	switch (operation) {
+	case MENUOP_CHECKHIDDEN:
+		return !modweaponsIsActive(); // (without another game's weapons: the checkbox below)
+	case MENUOP_GETOPTIONCOUNT:
+		data->dropdown.value = ARRAYCOUNT(names);
+		break;
+	case MENUOP_GETOPTIONTEXT:
+		// (with more than one player's menu on screen: "GE", so it doesn't run into the label)
+		{
+			const s32 index = data->dropdown.value < ARRAYCOUNT(names) ? data->dropdown.value : 0;
+
+			if (index == 2) {
+				return (intptr_t)modjpnTextAs((char *) names[2], "All (Classic Weapons)"); // ("Todas": the weapons)
+			}
+
+			return (intptr_t)(mpMenuIsShared() ? shortnames : names)[index];
+		}
+	case MENUOP_SET:
+		modweaponsSetClassicMode(data->dropdown.value);
+		break;
+	case MENUOP_GETSELECTEDINDEX:
+		data->dropdown.value = modweaponsGetClassicMode();
+		break;
+	}
+
+	return 0;
+}
+
+// MOD: mods - "Classic Weapons" without another game's weapons: on, every gun classic (All)
+static MenuItemHandlerResult menuhandlerMpClassicAll(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	switch (operation) {
+	case MENUOP_CHECKHIDDEN:
+		return modweaponsIsActive();
+	case MENUOP_GET:
+		return modweaponsGetClassicMode() == 2;
+	case MENUOP_SET:
+		modweaponsSetClassicMode(data->checkbox.value ? 2 : 0);
+		break;
+	}
+
+	return 0;
+}
+
+// MOD: mods - "Classic Melee": the other game's unarmed (GoldenEye X's slappers, no disarm) in
+// the game's unarmed's place, for players and simulants; from the next match. Shown with its
+// weapons loaded
+static MenuItemHandlerResult menuhandlerMpGameMelee(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	switch (operation) {
+	case MENUOP_CHECKHIDDEN:
+		return !modweaponsMeleeAvailable();
+	case MENUOP_GET:
+		return modweaponsGetMelee() ? true : false;
+	case MENUOP_SET:
+		modweaponsSetMelee(data->checkbox.value);
+		break;
+	}
+
+	return 0;
+}
+
+#endif
 struct menuitem g_MpExtGameOptionsMenuItems[] = {
 	{
 		MENUITEMTYPE_CHECKBOX,
@@ -6175,17 +7497,25 @@ struct menuitem g_MpExtGameOptionsMenuItems[] = {
 		MENUITEMTYPE_CHECKBOX,
 		0,
 		MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
-		(uintptr_t)"No Drug Blur",
-		MPOPTION_NODRUGBLUR,
-		menuhandlerMpCheckboxOption,
+		(uintptr_t)"Start Shielded",
+		0,
+		menuhandlerMpStartShielded, // MOD: combat simulator extras - a shield or armor at every spawn
 	},
 	{
 		MENUITEMTYPE_CHECKBOX,
 		0,
-		MENUITEMFLAG_LOCKABLEMINOR,
-		L_OPTIONS_257, // "Friendly Fire"
-		MPOPTION_FRIENDLYFIRE,
-		menuhandlerMpDisplayTeam,
+		MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"No Disarm",
+		0,
+		menuhandlerMpNoDisarm, // MOD: combat simulator extras - the fists only punch
+	},
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"No Drug Blur",
+		MPOPTION_NODRUGBLUR,
+		menuhandlerMpCheckboxOption,
 	},
 	{
 		MENUITEMTYPE_CHECKBOX,
@@ -6203,25 +7533,67 @@ struct menuitem g_MpExtGameOptionsMenuItems[] = {
 		MPOPTION_NODOORS,
 		menuhandlerMpCheckboxOption,
 	},
-#ifdef PD_PHYSICS
+#ifndef PLATFORM_N64
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Auto Lifts\n",
+		0,
+		menuhandlerMpAutoLifts, // MOD: combat simulator extras - by murkantor (Perfect Dark Kai)
+	},
+#endif
+#ifdef PD_MODS
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Explosive Sims",
+		MPOPTION_EXPLODESIMONDEATH,
+		menuhandlerMpExplodeSimsOption, // MOD: All in One
+	},
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Classic Melee",
+		0,
+		menuhandlerMpGameMelee, // MOD: mods - the other game's unarmed (its slappers)
+	},
+	{
+		MENUITEMTYPE_DROPDOWN,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Classic Weapons",
+		0,
+		menuhandlerMpClassicReloads, // MOD: mods - classic GoldenEye weapon behaviour
+	},
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Classic Weapons",
+		0,
+		menuhandlerMpClassicAll, // MOD: mods - every gun classic (no other game's weapons)
+	},
+#endif
 	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
 	{
 		MENUITEMTYPE_SELECTABLE,
 		0,
 		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Items...\n",
+		0,
+		(void *)&g_MpItemsMenuDialog, // MOD: menu cleanup - the item respawn settings
+	},
+#ifdef PD_PHYSICS
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_LITERAL_TEXT,
 		(uintptr_t)"Physics...\n",
 		0,
-		(void *)&g_ExtendedPhysicsMenuDialog, // MOD: ragdoll physics - shortcut to Extended > Physics (gravity included)
-	},
-#elif defined(PD_GRAVITY)
-	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
-	{
-		MENUITEMTYPE_SELECTABLE,
-		0,
-		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_LITERAL_TEXT,
-		(uintptr_t)"Gravity...\n",
-		0,
-		(void *)&g_GravityMenuDialog, // MOD: gravity - shortcut to Extended > Gravity
+		menuhandlerMpPhysicsShortcut, // MOD: ragdoll physics - shortcut to Extended > Physics (gravity included), full screen
 	},
 #endif
 	{ MENUITEMTYPE_END },

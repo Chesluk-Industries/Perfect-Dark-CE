@@ -49,12 +49,14 @@ extern s32 g_RagdollDismemberExplosions;
 extern s32 g_RagdollDismemberTorso;
 extern s32 g_RagdollBodyAlerts;
 extern s32 g_RagdollBodyCover;
+extern s32 g_RagdollKnockoutFallKills; // MOD: knockout fall kills
 // MOD: combat simulator ragdolls - its own limits; resting bodies turn solid (RD_SOLID_*)
 extern s32 g_RagdollMpMaxBodies;
 extern s32 g_RagdollMpMaxPhysical;
 extern s32 g_RagdollMpSolid;
 extern f32 g_RagdollGlassBreakSpeed;
 extern s32 g_RagdollLedgeCatch;
+extern s32 g_RagdollBloodFx;      // MOD: ragdoll blood (blood.c)
 extern f32 g_RagdollReflexStrength;
 
 #define RD_MAXBODIES_LIMIT 256
@@ -65,9 +67,7 @@ extern f32 g_RagdollReflexStrength;
 #define RD_SOLID_COMBATSIM 1
 #define RD_SOLID_BOTH      2
 
-s32 ragdollMaxActive(void);
 s32 ragdollBodiesVanilla(void);
-s32 ragdollSolidEnabled(void);
 
 // MOD: physics presets (Extended > Physics > Preset)
 #define RD_PRESET_DEFAULT 0
@@ -126,6 +126,13 @@ void ragdollOnGlassBroken(struct prop *prop);
 // MOD: combat simulator ragdolls
 // chrTickDead: a simulant's body stays as it respawns (no fade)
 s32 ragdollMpKeepsBody(struct chrdata *chr);
+// player.c: a player's body stays as a corpse when they respawn (no fade while they wait)
+s32 ragdollMpBodyStays(struct chrdata *chr);
+// chr.c: a player's body's own spot (its shadow), while it's a ragdoll
+s32 ragdollGetPlayerBodyPos(struct chrdata *chr, f32 *x, f32 *z);
+s32 ragdollShadowGround(struct chrdata *chr, f32 *y); // a body's shadow: 1 at *y, 0 none, -1 not a body
+// bmoveUpdateRooms(): a dead player's body keeps its rooms in their prop's
+void ragdollKeepPlayerBodyRooms(struct prop *prop);
 // chrDie: a simulant dies
 void ragdollOnBotDeath(struct chrdata *chr, struct coord *dir, s32 hitpart, struct gset *gset);
 // botSpawn / playerStartNewLife: the body stays (as a corpse chr) or goes
@@ -136,6 +143,26 @@ void ragdollAlertOthersOfDeath(struct chrdata *chr);
 
 // chrRemove(): the chr is going away
 void ragdollOnChrRemoved(struct chrdata *chr);
+
+// MOD: ragdoll blood (blood.c) - chrHit(): a shot landed on a chr, alive or not (where, for
+// the wound)
+struct shotdata;
+struct hit;
+void ragdollNoteHit(struct chrdata *chr, struct shotdata *shotdata, struct hit *hit);
+
+// MOD: ragdoll shape view - the collision capsules of the bodies nearest to pos (clipcheck/debugview.c)
+#define RDSHAPE_BODY   0
+#define RDSHAPE_HEAD   1
+#define RDSHAPE_ARM    2
+#define RDSHAPE_LEG    3
+#define RDSHAPE_CUT    4
+#define RDSHAPE_ASLEEP 0x80
+extern s32 g_RagdollShapeView; // Ragdoll.RagdollShapeView: 0 off, 1 on, 2 X-ray
+s32 ragdollDebugShapes(const f32 *pos, f32 range, s32 maxbodies, f32 (*caps)[7], u8 *kinds, s32 max);
+
+// MOD: shots through light beams - a translucent triangle the player walks through (bg.c's
+// bullet test: key and sub tell the triangle apart, for a cache)
+s32 ragdollShotPassesTri(const void *key, s32 sub, const f32 *a, const f32 *b, const f32 *c);
 
 // chrHit(): a shot hit a dead or dying chr
 void ragdollOnChrShot(struct chrdata *chr, s32 hitpart, struct coord *dir, struct gset *gset);
@@ -179,6 +206,13 @@ s32 ragdollOnSpecialDieEnd(struct chrdata *chr);
 // chrRender(), opaque pass: red caps over dismembered joints
 #include <PR/gbi.h>
 Gfx *ragdollRenderCaps(Gfx *gdl, struct chrdata *chr);
+
+// MOD: cut piece lighting - chrRender: each cut piece's shade colour, from where it lies (lit:
+// false under goggles, x-ray or a highlight, when the body's colour goes for all), then around
+// the chr's modelRender the pieces' nodes take theirs
+void ragdollPreparePieceShades(struct chrdata *chr, s32 lit, s32 shademode, const f32 *fracs);
+void ragdollBeginPieceShades(struct chrdata *chr, struct model *model);
+void ragdollEndPieceShades(void);
 
 // chr.c visibility: a dismembered corpse is drawn while any cut piece is in view
 s32 ragdollIsAnyPieceOnScreen(struct chrdata *chr, f32 size);

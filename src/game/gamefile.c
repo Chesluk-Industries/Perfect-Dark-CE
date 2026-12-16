@@ -518,9 +518,10 @@ s32 gamefileSave(s32 device, s32 fileid, u16 deviceserial)
 		savebufferOr(&buffer, optionsGetControlMode(p2index), 3);
 #else
 		// PC control mode is enabled in the .ini to avoid changing the save structure
-		s32 controlmode = optionsGetControlMode(p1index);
+		// (MOD: auto ext controls - the style chosen, not the keyboard's Ext)
+		s32 controlmode = g_PlayerConfigsArray[p1index].controlmode;
 		savebufferOr(&buffer, ((controlmode == CONTROLMODE_PC) ? CONTROLMODE_11 : controlmode), 3);
-		controlmode = optionsGetControlMode(p2index);
+		controlmode = g_PlayerConfigsArray[p2index].controlmode;
 		savebufferOr(&buffer, ((controlmode == CONTROLMODE_PC) ? CONTROLMODE_11 : controlmode), 3);
 #endif
 

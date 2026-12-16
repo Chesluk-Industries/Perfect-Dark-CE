@@ -33,6 +33,13 @@
 #include "lib/str.h"
 #include "data.h"
 #include "types.h"
+#ifndef PLATFORM_N64
+#include "modlang.h" // MOD: languages
+#endif
+#include "modweapons.h" // MOD: mods - another game's weapons
+#ifdef PD_MODS
+#include "modloader.h"
+#endif
 
 u8 g_InventoryWeapon;
 
@@ -120,7 +127,11 @@ MenuItemHandlerResult menuhandlerControlStyleImpl(s32 operation, struct menuitem
 #endif
 		break;
 	case MENUOP_GETSELECTEDINDEX:
+#ifndef PLATFORM_N64
+		data->list.value = optionsGetControlMode(mpindex); // MOD: auto ext controls - Ext on the keyboard and mouse
+#else
 		data->list.value = optionsGetControlMode(mpindex);
+#endif
 		g_Menus[g_MpPlayerNum].main.mpindex = mpindex;
 		break;
 	case MENUOP_LISTITEMFOCUS:
@@ -282,6 +293,54 @@ MenuItemHandlerResult menuhandlerScreenRatio(s32 operation, struct menuitem *ite
 
 	return 0;
 }
+
+#ifdef MODLANG
+/**
+ * MOD: languages - Language (Video), as the PAL version's: with the PAL ROM in the
+ * data folder, its languages and English (UK), with the JPN ROM Japanese (modlang.c)
+ */
+static char *menutextModLanguage(struct menuitem *item)
+{
+	return modlangGetPalText(MODLANG_PALTEXT_LANGUAGE);
+}
+
+static MenuItemHandlerResult menuhandlerModLanguage(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	switch (operation) {
+	case MENUOP_CHECKHIDDEN:
+		return !modlangHasLanguages();
+	case MENUOP_GETOPTIONCOUNT:
+		data->dropdown.value = modlangGetMenuCount();
+		break;
+	case MENUOP_GETOPTIONTEXT:
+		// English (US), English (UK), French, German, Italian, Spanish (the PAL ROM's), Japanese (the JPN ROM's)
+		switch (modlangGetMenuEntry(data->dropdown.value)) {
+		case MODLANG_EN: return (uintptr_t)(modlangHasPalRom() ? modlangGetPalText(MODLANG_PALTEXT_ENGLISH_US) : "English\n");
+		case MODLANG_GB: return (uintptr_t)modlangGetPalText(MODLANG_PALTEXT_ENGLISH_UK);
+		case MODLANG_JP: return (uintptr_t)"Japanese\n";
+		default: return (uintptr_t)modlangGetPalText(MODLANG_PALTEXT_ENGLISH + modlangGetMenuEntry(data->dropdown.value));
+		}
+	case MENUOP_SET:
+		modlangSetMenuLanguage(data->dropdown.value);
+		break;
+	case MENUOP_GETSELECTEDINDEX:
+		data->dropdown.value = modlangGetMenuLanguage();
+		break;
+	}
+
+	return 0;
+}
+
+// Japanese, or from Japanese: from the next start
+static MenuItemHandlerResult menuhandlerModLanguageRestart(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_CHECKHIDDEN) {
+		return !modlangNeedsRestart();
+	}
+
+	return 0;
+}
+#endif
 
 #if PAL
 MenuItemHandlerResult menuhandlerLanguage(s32 operation, struct menuitem *item, union handlerdata *data)
@@ -976,6 +1035,12 @@ bool isStageDifficultyUnlocked(s32 stageindex, s32 difficulty)
 	s32 s;
 	s32 d;
 
+#ifdef PD_MODS
+	if (stageindex >= NUM_SOLOSTAGES) {
+		return true; // MOD: mods - custom levels have every difficulty
+	}
+#endif
+
 	// Handle special missions
 	if (stageindex > SOLOSTAGEINDEX_SKEDARRUINS) {
 #if VERSION >= VERSION_NTSC_1_0
@@ -1165,10 +1230,40 @@ MenuItemHandlerResult menuhandlerPdMode(s32 operation, struct menuitem *item, un
 	return 0;
 }
 
+// MOD: mods - a stage's records for the mission list: custom levels keep theirs in
+// modrecords.ini (see modloader.c), the game's stages in the save file as before
+static u16 missionListBestTime(s32 stageindex, s32 difficulty)
+{
+#ifdef PD_MODS
+	if (stageindex >= NUM_SOLOSTAGES) {
+		return modloaderGetBestTime(stageindex, difficulty);
+	}
+#endif
+	return g_GameFile.besttimes[stageindex][difficulty];
+}
+
+static bool missionListCoopDone(s32 stageindex, s32 difficulty)
+{
+#ifdef PD_MODS
+	if (stageindex >= NUM_SOLOSTAGES) {
+		return modloaderIsCoopDone(stageindex, difficulty);
+	}
+#endif
+	return (g_GameFile.coopcompletions[difficulty] & (1 << stageindex)) != 0;
+}
+
 char *soloMenuTextBestTime(struct menuitem *item)
 {
-	u16 time = g_GameFile.besttimes[g_MissionConfig.stageindex][item->param];
-	s32 hours = time / 3600;
+	u16 time;
+	s32 hours;
+
+#ifdef PD_MODS
+	if (modloaderIsSoloStageIndex(g_MissionConfig.stageindex)) {
+		time = modloaderGetBestTime(g_MissionConfig.stageindex, item->param); // MOD: mods - from modrecords.ini
+	} else
+#endif
+	time = g_GameFile.besttimes[g_MissionConfig.stageindex][item->param];
+	hours = time / 3600;
 
 	if (time == 0) {
 		return "--:--\n";
@@ -1751,7 +1846,7 @@ struct menudialogdef g_AntiMissionDifficultyMenuDialog = {
 	NULL,
 };
 
-struct solostage g_SoloStages[NUM_SOLOSTAGES] = {
+struct solostage g_SoloStages[NUM_SOLOSTAGES + MODSTAGE_MAX] = { // MOD: mods - custom levels after the game's
 	// stage,             unk04,
 	{ STAGE_DEFECTION,     0x0c, L_OPTIONS_133, L_OPTIONS_134, L_MPWEAPONS_124 },
 	{ STAGE_INVESTIGATION, 0x0d, L_OPTIONS_135, L_OPTIONS_136, L_MPWEAPONS_172 },
@@ -1819,6 +1914,31 @@ s32 func0f104720(s32 value)
 	return 20;
 }
 
+#ifdef PD_MODS
+// MOD: mods - the custom levels have a page of their own, next to the mission list (left or
+// right of it): the same list handler, for the custom levels only
+static s32 g_MissionListCustomPage = false;
+
+static s32 missionListNumExtra(void)
+{
+	return g_MissionListCustomPage ? modloaderGetNumStages() : getNumUnlockedSpecialStages();
+}
+
+static s32 missionListGetStageIndex(s32 listindex, s32 numregular)
+{
+	const s32 k = listindex - numregular;
+
+	if (g_MissionListCustomPage) {
+		return modloaderGetSoloStageIndex(k);
+	}
+
+	return func0f104720(k);
+}
+#else
+#define missionListNumExtra() getNumUnlockedSpecialStages()
+#define missionListGetStageIndex(listindex, numregular) func0f104720((listindex) - (numregular))
+#endif
+
 MenuItemHandlerResult menuhandlerMissionList(s32 operation, struct menuitem *item, union handlerdata *data)
 {
 	struct optiongroup groups[] = {
@@ -1854,11 +1974,19 @@ MenuItemHandlerResult menuhandlerMissionList(s32 operation, struct menuitem *ite
 	s32 incompleteindex;
 	char text[50];
 	s32 stageindex;
+	s32 thumbindex; // MOD: mods
 	union handlerdata spdc;
 
 	switch (operation) {
 	case MENUOP_GETOPTIONCOUNT:
 		data->list.value = 0;
+
+#ifdef PD_MODS
+		if (g_MissionListCustomPage) {
+			data->list.value = modloaderGetNumStages(); // MOD: mods - the custom levels' page
+			break;
+		}
+#endif
 
 		for (i = 0; i <= SOLOSTAGEINDEX_SKEDARRUINS; i++) {
 			stageiscomplete = false;
@@ -1881,12 +2009,12 @@ MenuItemHandlerResult menuhandlerMissionList(s32 operation, struct menuitem *ite
 			}
 		}
 
-		data->list.value += getNumUnlockedSpecialStages();
+		data->list.value += missionListNumExtra(); // MOD: mods
 		break;
 	case MENUOP_GETOPTIONTEXT:
 		if (data->list.unk04u32 == 0) {
 			menuhandlerMissionList(MENUOP_GETOPTIONCOUNT, item, &sp18c);
-			data->list.unk04u32 = sp18c.list.value - getNumUnlockedSpecialStages();
+			data->list.unk04u32 = sp18c.list.value - missionListNumExtra(); // MOD: mods
 		}
 
 		if (data->list.value < data->list.unk04u32) {
@@ -1896,14 +2024,14 @@ MenuItemHandlerResult menuhandlerMissionList(s32 operation, struct menuitem *ite
 		}
 
 		// Special stages have no dash and suffix, so just return the name
-		return (uintptr_t) langGet(g_SoloStages[func0f104720(data->list.value - data->list.unk04u32)].name1);
+		return (uintptr_t) langGet(g_SoloStages[missionListGetStageIndex(data->list.value, data->list.unk04u32)].name1); // MOD: mods
 	case MENUOP_SET:
 		sp188 = data->list.value;
 		menuhandlerMissionList(MENUOP_GETOPTIONCOUNT, item, &sp178);
-		sp178.list.value -= getNumUnlockedSpecialStages();
+		sp178.list.value -= missionListNumExtra(); // MOD: mods
 
 		if (data->list.value >= sp178.list.value) {
-			sp188 = func0f104720(data->list.value - sp178.list.value);
+			sp188 = missionListGetStageIndex(data->list.value, sp178.list.value); // MOD: mods
 		}
 
 		g_Vars.mplayerisrunning = false;
@@ -1924,11 +2052,16 @@ MenuItemHandlerResult menuhandlerMissionList(s32 operation, struct menuitem *ite
 		data->list.value = 0xfffff;
 		break;
 	case MENUOP_25:
+#ifdef PD_MODS
+		if (g_MissionListCustomPage) {
+			break; // MOD: mods - the custom levels' page starts at its top
+		}
+#endif
 		if (data->list.unk04 == 0 && !g_MissionConfig.iscoop && !g_MissionConfig.isanti) {
 			data->list.value = g_GameFile.autostageindex;
 
 			menuhandlerMissionList(MENUOP_GETOPTIONCOUNT, item, &sp168);
-			sp168.list.value -= getNumUnlockedSpecialStages();
+			sp168.list.value -= missionListNumExtra(); // MOD: mods
 
 			if (data->list.value >= sp168.list.value) {
 				sp164 = getNumUnlockedSpecialStages();
@@ -1944,8 +2077,15 @@ MenuItemHandlerResult menuhandlerMissionList(s32 operation, struct menuitem *ite
 		}
 		break;
 	case MENUOP_GETOPTGROUPCOUNT:
+#ifdef PD_MODS
+		if (g_MissionListCustomPage) {
+			data->list.unk0c = -1;
+			data->list.value = 1; // MOD: mods - one group: "Custom"
+			break;
+		}
+#endif
 		menuhandlerMissionList(MENUOP_GETOPTIONCOUNT, item, &sp150);
-		sp150.list.value -= getNumUnlockedSpecialStages();
+		sp150.list.value -= missionListNumExtra(); // MOD: mods
 
 		data->list.unk0c = 0;
 
@@ -1958,14 +2098,25 @@ MenuItemHandlerResult menuhandlerMissionList(s32 operation, struct menuitem *ite
 		data->list.value = data->list.unk0c + 1;
 		break;
 	case MENUOP_GETOPTGROUPTEXT:
+#ifdef PD_MODS
+		if (g_MissionListCustomPage) {
+			return (uintptr_t) modloaderGetGroupName(); // MOD: mods
+		}
+#endif
 		if (data->list.unk0c == data->list.value) {
 			return (uintptr_t) langGet(groups[9].name); // "Special Assignments"
 		}
 		return (uintptr_t) langGet(groups[data->list.value].name);
 	case MENUOP_GETGROUPSTARTINDEX:
+#ifdef PD_MODS
+		if (g_MissionListCustomPage) {
+			data->list.groupstartindex = 0; // MOD: mods
+			break;
+		}
+#endif
 		if (data->list.unk0c == data->list.value) {
 			menuhandlerMissionList(MENUOP_GETOPTIONCOUNT, item, &sp13c);
-			data->list.groupstartindex = sp13c.list.value - getNumUnlockedSpecialStages();
+			data->list.groupstartindex = sp13c.list.value - missionListNumExtra(); // MOD: mods
 		} else {
 			data->list.groupstartindex = groups[data->list.value].offset;
 		}
@@ -1978,11 +2129,11 @@ MenuItemHandlerResult menuhandlerMissionList(s32 operation, struct menuitem *ite
 
 		if (data->type19.unk0c == 0) {
 			menuhandlerMissionList(MENUOP_GETOPTIONCOUNT, item, &spdc);
-			data->type19.unk0c = spdc.list.value - getNumUnlockedSpecialStages();
+			data->type19.unk0c = spdc.list.value - missionListNumExtra(); // MOD: mods
 		}
 
 		if (data->type19.unk04u32 >= data->type19.unk0c) {
-			stageindex = func0f104720(data->type19.unk04u32 - data->type19.unk0c);
+			stageindex = missionListGetStageIndex(data->type19.unk04u32, data->type19.unk0c); // MOD: mods
 		}
 
 		// Draw the thumbnail
@@ -1992,14 +2143,31 @@ MenuItemHandlerResult menuhandlerMissionList(s32 operation, struct menuitem *ite
 		gDPSetTextureLOD(gdl++, G_TL_TILE);
 		gDPSetTextureConvert(gdl++, G_TC_FILT);
 
+#ifdef PD_MODS
+		thumbindex = modloaderGetBaseSoloStageIndex(stageindex); // MOD: mods - a custom level shows its base stage's picture
+		if (thumbindex < 0) {
+			thumbindex = 0;
+		}
+#else
+		thumbindex = stageindex;
+#endif
+
 #if VERSION >= VERSION_NTSC_1_0
-		texSelect(&gdl, g_TexGeneralConfigs + 13 + stageindex, 2, 0, 2, true, NULL);
+#ifdef PD_MODS
+		{
+			// MOD: mods - a ROM patch's level shows the patch's picture
+			struct textureconfig *thumb = modloaderGetThumbnail(stageindex, g_TexGeneralConfigs + 13 + thumbindex);
+			texSelect(&gdl, thumb ? thumb : g_TexGeneralConfigs + 13 + thumbindex, 2, 0, 2, true, NULL);
+		}
+#else
+		texSelect(&gdl, g_TexGeneralConfigs + 13 + thumbindex, 2, 0, 2, true, NULL);
+#endif
 		gDPSetCycleType(gdl++, G_CYC_1CYCLE);
 		gDPSetCombineMode(gdl++, G_CC_CUSTOM_00, G_CC_CUSTOM_00);
 		gDPSetTextureFilter(gdl++, G_TF_POINT);
 		gDPSetEnvColorViaWord(gdl++, 0xffffff00 | ((renderdata->colour & 0xff) * 255 / 256));
 #else
-		texSelect(&gdl, g_TexGeneralConfigs + 13 + stageindex, 1, 0, 2, true, NULL);
+		texSelect(&gdl, g_TexGeneralConfigs + 13 + thumbindex, 1, 0, 2, true, NULL);
 		gDPSetCycleType(gdl++, G_CYC_1CYCLE);
 		gDPSetCombineMode(gdl++, G_CC_DECALRGBA, G_CC_DECALRGBA);
 		gDPSetTextureFilter(gdl++, G_TF_POINT);
@@ -2021,7 +2189,7 @@ MenuItemHandlerResult menuhandlerMissionList(s32 operation, struct menuitem *ite
 			for (k = 0; k < 3; k++) {
 				s32 relx = 63 + k * 17;
 
-				if ((g_GameFile.coopcompletions[k] & (1 << stageindex)) == 0) {
+				if (!missionListCoopDone(stageindex, k)) { // MOD: mods - custom levels' records too
 #if VERSION >= VERSION_NTSC_1_0
 					gDPSetEnvColorViaWord(gdl++, 0xffffff00 | ((renderdata->colour & 0xff) * 63 / 256));
 #else
@@ -2058,7 +2226,7 @@ MenuItemHandlerResult menuhandlerMissionList(s32 operation, struct menuitem *ite
 #endif
 
 			for (k = 0; k < 3; k++) {
-				if (g_GameFile.besttimes[stageindex][k] != 0) {
+				if (missionListBestTime(stageindex, k) != 0) { // MOD: mods - custom levels' records too
 					incompleteindex = k + 1;
 				}
 			}
@@ -2582,6 +2750,24 @@ struct menuitem g_VideoOptionsMenuItems[] = {
 		menuhandlerLanguage,
 	},
 #endif
+#ifdef MODLANG
+	{
+		MENUITEMTYPE_DROPDOWN,
+		0,
+		0,
+		(uintptr_t)&menutextModLanguage, // "Language" (MOD: languages)
+		0,
+		menuhandlerModLanguage,
+	},
+	{
+		MENUITEMTYPE_LABEL,
+		0,
+		MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_LABEL_ALTCOLOUR,
+		(uintptr_t)"Restart the game to apply\n",
+		0,
+		menuhandlerModLanguageRestart, // (Japanese, or from Japanese)
+	},
+#endif
 	{
 		MENUITEMTYPE_DROPDOWN,
 		0,
@@ -2644,6 +2830,24 @@ struct menuitem g_2PMissionVideoOptionsMenuItems[] = {
 		L_MPWEAPONS_269, // ""
 		0,
 		menuhandlerLanguage,
+	},
+#endif
+#ifdef MODLANG
+	{
+		MENUITEMTYPE_DROPDOWN,
+		0,
+		0,
+		(uintptr_t)&menutextModLanguage, // "Language" (MOD: languages)
+		0,
+		menuhandlerModLanguage,
+	},
+	{
+		MENUITEMTYPE_LABEL,
+		0,
+		MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_LABEL_ALTCOLOUR,
+		(uintptr_t)"Restart the game to apply\n",
+		0,
+		menuhandlerModLanguageRestart, // (Japanese, or from Japanese)
 	},
 #endif
 	{
@@ -3906,10 +4110,26 @@ void func0f105948(s32 weaponnum)
 	useindex = weaponnum - 2;
 	wantindex = useindex;
 
+#ifdef PD_MODS
+	// MOD: mods - another game's weapon: its model where its game shows it
+	f32 modconfig[5];
+	s32 hasmodconfig = modweaponGetMenuConfig(weaponnum, modconfig);
+
+	if (modweaponIsFromGame(weaponnum)) {
+		useindex = 0;
+		wantindex = 0;
+	}
+#endif
+
 	if ((u32)wantindex < 0 || wantindex >= ARRAYCOUNT(gunconfig)) {
 		useindex = 0;
 	}
 
+#ifdef PD_MODS
+#define MENUGUNCONFIG(i) (hasmodconfig ? modconfig[i] : gunconfig[useindex][i])
+#else
+#define MENUGUNCONFIG(i) gunconfig[useindex][i]
+#endif
 	if (weaponHasFlag(weaponnum, WEAPONFLAG_HIDEMENUMODEL) == false && (u32)wantindex >= 0 && useindex >= 0) {
 		weapon = weaponFindById(weaponnum);
 
@@ -3923,14 +4143,14 @@ void func0f105948(s32 weaponnum)
 
 		g_Menus[g_MpPlayerNum].menumodel.currotz = g_Menus[g_MpPlayerNum].menumodel.newrotz = 0;
 
-		g_Menus[g_MpPlayerNum].menumodel.displacex = gunconfig[useindex][0];
-		g_Menus[g_MpPlayerNum].menumodel.displacey = gunconfig[useindex][1];
-		g_Menus[g_MpPlayerNum].menumodel.displacez = gunconfig[useindex][2];
+		g_Menus[g_MpPlayerNum].menumodel.displacex = MENUGUNCONFIG(0);
+		g_Menus[g_MpPlayerNum].menumodel.displacey = MENUGUNCONFIG(1);
+		g_Menus[g_MpPlayerNum].menumodel.displacez = MENUGUNCONFIG(2);
 
-		g_Menus[g_MpPlayerNum].menumodel.newrotx = gunconfig[useindex][3];
-		g_Menus[g_MpPlayerNum].menumodel.currotx = gunconfig[useindex][3];
+		g_Menus[g_MpPlayerNum].menumodel.newrotx = MENUGUNCONFIG(3);
+		g_Menus[g_MpPlayerNum].menumodel.currotx = MENUGUNCONFIG(3);
 
-		menuConfigureModel(&g_Menus[g_MpPlayerNum].menumodel, 0, 0, 0, 0, 0, 0, gunconfig[useindex][4], MENUMODELFLAG_HASSCALE);
+		menuConfigureModel(&g_Menus[g_MpPlayerNum].menumodel, 0, 0, 0, 0, 0, 0, MENUGUNCONFIG(4), MENUMODELFLAG_HASSCALE);
 
 		g_Menus[g_MpPlayerNum].menumodel.curscale = 0;
 		g_Menus[g_MpPlayerNum].menumodel.partvisibility = weapon->partvisibility;
@@ -4815,11 +5035,56 @@ struct menudialogdef g_SelectMissionMenuDialog = {
 	NULL,
 };
 
+#ifdef PD_MODS
+// MOD: mods - the custom levels' page, next to Mission Select (left or right of it)
+MenuItemHandlerResult menuhandlerCustomMissionList(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	const s32 prev = g_MissionListCustomPage;
+	MenuItemHandlerResult result;
+
+	g_MissionListCustomPage = true;
+	result = menuhandlerMissionList(operation, item, data);
+	g_MissionListCustomPage = prev;
+
+	return result;
+}
+
+struct menuitem g_SelectCustomMissionMenuItems[] = {
+	{
+		MENUITEMTYPE_LIST,
+		0,
+		MENUITEMFLAG_LIST_CUSTOMRENDER,
+		0x000000eb,
+		0,
+		menuhandlerCustomMissionList,
+	},
+	{ MENUITEMTYPE_END },
+};
+
+struct menudialogdef g_SelectCustomMissionMenuDialog = {
+	MENUDIALOGTYPE_DEFAULT,
+	(uintptr_t)"Custom Missions\n",
+	g_SelectCustomMissionMenuItems,
+	NULL,
+	MENUDIALOGFLAG_STARTSELECTS | MENUDIALOGFLAG_LITERAL_TEXT,
+	NULL,
+};
+
+// Mission Select gets the custom levels' page when there are any
+void missionListLinkCustomPage(void)
+{
+	g_SelectMissionMenuDialog.nextsibling = modloaderGetNumStages() > 0 ? &g_SelectCustomMissionMenuDialog : NULL;
+}
+#endif
+
 MenuItemHandlerResult menuhandlerMainMenuSoloMissions(s32 operation, struct menuitem *item, union handlerdata *data)
 {
 	if (operation == MENUOP_SET) {
 		g_MissionConfig.iscoop = false;
 		g_MissionConfig.isanti = false;
+#ifdef PD_MODS
+		missionListLinkCustomPage(); // MOD: mods
+#endif
 		menuPushDialog(&g_SelectMissionMenuDialog);
 	}
 
@@ -4852,6 +5117,9 @@ MenuItemHandlerResult menuhandlerMainMenuCooperative(s32 operation, struct menui
 	if (operation == MENUOP_SET) {
 		g_MissionConfig.iscoop = true;
 		g_MissionConfig.isanti = false;
+#ifdef PD_MODS
+		missionListLinkCustomPage(); // MOD: mods
+#endif
 		menuPushDialog(&g_SelectMissionMenuDialog);
 	}
 
@@ -4869,6 +5137,9 @@ MenuItemHandlerResult menuhandlerMainMenuCounterOperative(s32 operation, struct 
 	if (operation == MENUOP_SET) {
 		g_MissionConfig.iscoop = false;
 		g_MissionConfig.isanti = true;
+#ifdef PD_MODS
+		missionListLinkCustomPage(); // MOD: mods
+#endif
 		menuPushDialog(&g_SelectMissionMenuDialog);
 	}
 

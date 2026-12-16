@@ -14,7 +14,20 @@
 #define true  1
 
 #define MAX_ARTIFACTS          120
+
+// MOD: spelling - the port's own text in US spelling, as the NTSC games' (UK with the PAL ROMs)
+#if VERSION >= VERSION_PAL_BETA && VERSION < VERSION_JPN_FINAL
+#define USUK(us, uk) uk
+#else
+#define USUK(us, uk) us
+#endif
+#ifdef PLATFORM_N64
 #define MAX_BOTS               8
+#else
+#define MAX_BOTS               32 // MOD: 32 simulants - by murkantor (Perfect Dark Kai)
+#endif
+// MOD: 32 simulants - what the challenges (ROM), saved setups and the eeprom keep: the first 8
+#define MAX_BOTS_PRESET        8
 #define MAX_CHRSPERSQUADRON    16
 #define MAX_CHRSPERTEAM        32
 #define MAX_CHRWAYPOINTS       6
@@ -23,6 +36,14 @@
 #define MAX_MPPLAYERCONFIGS    (MAX_PLAYERS + 2)
 #define MAX_OBJECTIVES         10
 #define MAX_PLAYERS            4
+// A chrslots bit: players 0-3, simulants from 4 (MOD: 32 simulants - 64 bits wide on the port)
+#ifdef PLATFORM_N64
+#define MPCHRSLOT(n)           (1 << (n))
+#else
+#define MPCHRSLOT(n)           (1ULL << (n))
+#endif
+#define MPCHRSLOTS_PLAYERS     0x000f
+#define MPCHRSLOTS_BOTS        (~(u64)MPCHRSLOTS_PLAYERS)
 #define MAX_PROPSPERROOMCHUNK  7
 #ifdef PLATFORM_N64
 #define MAX_ROOMPROPLISTCHUNKS 256
@@ -43,7 +64,69 @@
 #define NUM_HOLOTESTS         7
 #define NUM_MPWEAPONSLOTS     6
 #define NUM_SOLOSTAGES        21
-#define NUM_TEXTURES          (VERSION == VERSION_JPN_FINAL ? 3511 : 3503)
+
+// MOD: mods - custom levels: rows after the solo missions, and new stage table rows once the unused slots are taken
+#ifdef PD_MODS
+#define MODSTAGE_MAX          200 // the mission list keeps its row in a byte (up to 255)
+#define MODSTAGE_EXTRA        27
+#else
+#define MODSTAGE_MAX          0
+#define MODSTAGE_EXTRA        0
+#endif
+// MOD: All in One - and the rows of the All in One Mod's stages (port/src/modaio.c)
+#ifdef PD_MODS
+#define MODSTAGE_AIO          40
+#else
+#define MODSTAGE_AIO          0
+#endif
+#define NUM_STAGETABLE        (61 + MODSTAGE_EXTRA + MODSTAGE_AIO)
+// MOD: All in One - room for the All in One Mod's characters and music (port/src/modaio.c): the
+// game's come first, so their numbers (MPBODY_*, MPHEAD_*) stay the same
+#define NUM_GAMEHEADSBODIES   152
+#ifdef PD_MODS
+#define NUM_HEADSBODIES       320
+#define MAX_MPHEADS           192
+#define MAX_MPBODIES          160
+#define MAX_MPBOTHEADS        64
+#define MAX_MPRANDOMHEADS     96
+#else
+#define NUM_HEADSBODIES       NUM_GAMEHEADSBODIES
+#endif
+// MOD: mods - music: room for the tracks of the All in One Mod and another game's (GoldenEye X)
+// after the game's; the boss file keeps the first 48 tracks' bits as the game does, the others
+// are kept in music.ini in the save folder
+#ifdef PD_MODS
+#define MAX_MPTRACKS          128
+#define MPTRACKS_SAVED        48
+#define MPTRACK_RANDOM        -1
+#define MPTRACK_RANDOMPD      -2 // MOD: mods - Random PD / Random GE (kept in music.ini; the boss file: Random)
+#define MPTRACK_RANDOMGE      -3
+#endif
+// An object's owner, the player or simulant (mp chr index) who threw, fired or armed it: the N64
+// keeps it in hidden's top 4 bits (0-15). MOD: 32 simulants - on the port, numbers past 15 keep
+// the rest in ownerhi (types.h), so a simulant's grenade isn't anybody else's
+#ifndef PLATFORM_N64
+#define OBJOWNER(obj)         ((s32) ((((obj)->hidden & 0xf0000000) >> 28) | ((u32) (obj)->ownerhi << 4)))
+#define OBJSETOWNERHI(obj, n) ((obj)->ownerhi = (n) > 0 ? (u8) ((n) >> 4) : 0)
+#else
+#define OBJOWNER(obj)         (((obj)->hidden & 0xf0000000) >> 28)
+#define OBJSETOWNERHI(obj, n)
+#endif
+// MOD: mods - room for more multiplayer spawn points than the game's 24 (the All in One Mod's
+// Carrington Villa has 28: more overflowed the arrays)
+#ifdef PD_MODS
+#define MAX_SPAWNPOINTS       64
+#else
+#define MAX_SPAWNPOINTS       24
+#endif
+#define NUM_ROMTEXTURES       (VERSION == VERSION_JPN_FINAL ? 3511 : 3503)
+// MOD: mods - room for the textures a ROM patch mod adds (its levels use them; see port/src/modrom.c)
+#if defined(PD_MODS)
+#define MODTEXTURES_EXTRA     (0x1800 - NUM_ROMTEXTURES) // MOD: All in One - GoldenEye X's go up to 0x16e8
+#else
+#define MODTEXTURES_EXTRA     0
+#endif
+#define NUM_TEXTURES          (NUM_ROMTEXTURES + MODTEXTURES_EXTRA)
 
 #define osSyncPrintf
 
@@ -66,7 +149,26 @@
 #define CYCLES_PER_FRAME    ((s32) OS_CPU_COUNTER / (PAL ? 50 : 60))
 #define IS4MB()             (g_Is4Mb == true)
 #define IS8MB()             (g_Is4Mb != true)
+#if VERSION == VERSION_JPN_FINAL || defined(PLATFORM_N64)
 #define LINEHEIGHT          (VERSION == VERSION_JPN_FINAL ? 14 : 11)
+#else
+#define LINEHEIGHT          (g_Jpn ? 14 : 11) // MOD: languages - Japanese with the JPN ROM: the JPN version's rows
+#endif
+// MOD: languages - Japanese with the JPN ROM (g_Jpn on PC): the JPN version's layouts.
+// JPNSEL(jpn, other) is the JPN version's value then; where JPNLAYOUT is defined, the
+// code also does what the JPN version does differently while g_Jpn is set.
+#if VERSION == VERSION_JPN_FINAL || defined(PLATFORM_N64)
+#define JPNSEL(jpn, other)  (VERSION == VERSION_JPN_FINAL ? (jpn) : (other))
+#else
+#define JPNSEL(jpn, other)  (g_Jpn ? (jpn) : (other))
+#define JPNLAYOUT 1
+#endif
+// (the dialogs the JPN version gives MENUDIALOGFLAG_1000: less height for Japanese, menu.c)
+#if VERSION >= VERSION_JPN_FINAL || !defined(PLATFORM_N64)
+#define JPNDIALOGFLAG       MENUDIALOGFLAG_1000
+#else
+#define JPNDIALOGFLAG       0
+#endif
 #define MIXCOLOUR(dialog, property) dialog->transitionfrac < 0.0f ? g_MenuColours[dialog->type].property : colourBlend(g_MenuColours[dialog->type2].property, g_MenuColours[dialog->type].property, dialog->colourweight)
 #define MPCHR(index)        ((index) < MAX_PLAYERS ? &g_PlayerConfigsArray[index].base : &g_BotConfigsArray[(index) - MAX_PLAYERS].base)
 #define RANDOMFRAC()        (rngRandom() * (1.0f / U32_MAX))
@@ -84,8 +186,62 @@
 #define PLAYERCOUNT()       1
 #endif
 
+#ifdef PD_MODS
+// MOD: mods - and another game's weapons (modweapons.c keeps their functions)
+s32 modweaponIsExtra(s32 weaponnum);
+s32 modweaponOwnFuncs(s32 weaponnum);
+f32 modweaponsZoomSpeed(s32 weaponnum);  // another game's sniper rifle's zoom speed (GoldenEye's), 1 for the game's
+f32 modweaponsScopeZoom(s32 weaponnum); // another game's rifle's scope: its zoom while its second function is used, else 0
+s32 modweaponGetFuncSec(s32 mpindex, s32 weaponnum);
+s32 modweaponKind(s32 weaponnum);
+s32 modweaponActsLike(s32 weaponnum, s32 gameweapon);
+// where the game gives a weapon a mechanism by its number (rockets, grenade rounds, bolts, laser
+// beams, zooming): another game's weapon with that mechanism (its own behaviour table,
+// modweapons.c) gets it; else its own number
+#define WEAPONKIND(n)       (modweaponIsExtra(n) ? modweaponKind(n) : (n))
+#define WEAPONLIKE(n, w)    ((n) == (w) || (modweaponIsExtra(n) && modweaponActsLike(n, w)))
+s32 modweaponHasBehaviour(s32 weaponnum, u32 flag);
+#define MODWEAPONSTREAM(n)  modweaponHasBehaviour(n, 0x0010) // a laser stream (MWB_LASERSTREAM)
+#define MODWEAPONSTREAM_BOTRANGE 300 // simulants fire one only this close (its stream's reach, as the player's)
+struct prop;
+s32 modweaponsThrownSound(struct prop *prop, s32 sound);
+struct prop *modweaponsGetLandingProp(void);
+void modweaponsCrateSetAmmo(void *crate, s32 type, s32 qty);
+struct chrdata;
+s32 modweaponsChrArmour(struct chrdata *chr);              // another game's body armour worn (not a shield)
+void modweaponsSetChrArmour(struct chrdata *chr, s32 on);
+s32 modweaponsIsArmourModel(s32 modelnum);
+s32 modweaponsArmourSound(void);
+s32 modweaponsArmourAvailable(void);                       // another game's body armour is here
+s32 modweaponsIsRevolver(s32 weaponnum);
+s32 modweaponsCartFile(s32 filenum);                       // its revolver's cartridge model (its textures, silver)
+s32 modweaponsStageSound(s32 sound);                      // a sound of a map of the other game's (its doors'): its game's
+struct guncmd;
+struct guncmd *modweaponsDetonateScript(s32 weaponnum);   // another game's remote mine's detonating animation
+#define CHRARMOUR(chr) modweaponsChrArmour(chr)
+s32 modweaponsCrateGetAmmo(void *crate, s32 *type);
+void modweaponsSetLandingProp(struct prop *prop);
+#define THROWNSOUND(prop, s) modweaponsThrownSound(prop, s) // another game's thrown knife/mine/grenade: its game's sound
+#define BBIKE_SOUND(s) modweaponsStageSound(s) // another game's bike in its own arenas: its game's sounds
+s32 modweaponsMpHidden(s32 mpweaponnum);
+// a Combat Simulator weapon listed in the menus: not a classic weapon whose place another game's
+// weapon takes (that one's listed with the other game's weapons, after "Disabled")
+#define MPWEAPONLISTED(i)   (challengeIsFeatureUnlocked(g_MpWeapons[i].unlockfeature) && !modweaponsMpHidden(i))
+#define VALIDWEAPON()       ((g_Vars.currentplayer->gunctrl.weaponnum >= WEAPON_UNARMED && g_Vars.currentplayer->gunctrl.weaponnum <= WEAPON_COMBATBOOST) || modweaponOwnFuncs(g_Vars.currentplayer->gunctrl.weaponnum))
+#define FUNCISSEC()         (VALIDWEAPON() && (modweaponOwnFuncs(g_Vars.currentplayer->gunctrl.weaponnum) ? modweaponGetFuncSec(g_Vars.currentplayerstats->mpindex, g_Vars.currentplayer->gunctrl.weaponnum) : (g_PlayerConfigsArray[g_Vars.currentplayerstats->mpindex].gunfuncs[(g_Vars.currentplayer->gunctrl.weaponnum - 1) >> 3] & (1 << ((g_Vars.currentplayer->gunctrl.weaponnum - 1) & 7)))))
+#else
+#define WEAPONKIND(n)       (n)
+#define WEAPONLIKE(n, w)    ((n) == (w))
+#define MODWEAPONSTREAM(n)  0
+#define THROWNSOUND(prop, s) (s)
+#define BBIKE_SOUND(s) (s)
+#define modweaponsGetLandingProp() NULL
+#define CHRARMOUR(chr) 0
+#define modweaponsIsRevolver(n) 0
+#define MPWEAPONLISTED(i)   challengeIsFeatureUnlocked(g_MpWeapons[i].unlockfeature)
 #define VALIDWEAPON()       (g_Vars.currentplayer->gunctrl.weaponnum >= WEAPON_UNARMED && g_Vars.currentplayer->gunctrl.weaponnum <= WEAPON_COMBATBOOST)
 #define FUNCISSEC()         (VALIDWEAPON() && (g_PlayerConfigsArray[g_Vars.currentplayerstats->mpindex].gunfuncs[(g_Vars.currentplayer->gunctrl.weaponnum - 1) >> 3] & (1 << ((g_Vars.currentplayer->gunctrl.weaponnum - 1) & 7))))
+#endif
 
 #define USINGDEVICE(device) (!g_Vars.currentplayer->isdead \
 		&& !g_InCutscene \
@@ -149,8 +305,8 @@
 #define ROM_GAMECODE    'NPDE'
 #endif
 
-#if VERSION == VERSION_JPN_FINAL
-#define MAX_JPN_CACHE_ITEMS() g_JpnMaxCacheItems
+#if VERSION == VERSION_JPN_FINAL || !defined(PLATFORM_N64)
+#define MAX_JPN_CACHE_ITEMS() g_JpnMaxCacheItems // (PC: Japanese with the JPN ROM, MOD: languages)
 #else
 #define MAX_JPN_CACHE_ITEMS() 124
 #endif
@@ -456,9 +612,32 @@
 #define CHEAT_DMC                    39
 #define CHEAT_AR53                   40
 #define CHEAT_RCP45                  41
-#define CHEAT_DUALWIELDALLGUNS       42
+#define CHEAT_DUALWIELDALLGUNS       42 // MOD: dual wielding cheat removed (its number is kept for saves)
 #ifdef PD_PHYSICS
 #define CHEAT_DEADLYPUNCH            43 // MOD: Deadly Punch (port only; unlocked with Hurricane Fists)
+#endif
+#ifdef PD_MODS
+// MOD: mods - Classic Weapons (port only; unlocked with Classic Sight): every gun classic in solo
+#ifdef PD_PHYSICS
+#define CHEAT_CLASSICWEAPONS         44
+#else
+#define CHEAT_CLASSICWEAPONS         43
+#endif
+#endif
+#ifndef PLATFORM_N64
+// MOD: unlock all doors - by KyleKart (perfect_dark fork): every door opens (port only, always available)
+#if defined(PD_PHYSICS) && defined(PD_MODS)
+#define CHEAT_UNLOCKALLDOORS         45
+#elif defined(PD_PHYSICS) || defined(PD_MODS)
+#define CHEAT_UNLOCKALLDOORS         44
+#else
+#define CHEAT_UNLOCKALLDOORS         43
+#endif
+#endif
+#if defined(PD_MODS) && !defined(PLATFORM_N64)
+// MOD: Enemy GoldenEye Weapons (port only; shown with GoldenEye X's weapons in the game): solo chrs'
+// weapons are GoldenEye X's counterparts
+#define CHEAT_ENEMYGOLDENEYEWEAPONS    (CHEAT_UNLOCKALLDOORS + 1)
 #endif
 
 #define CHEATFLAG_TIMED       0
@@ -1679,6 +1858,7 @@
 #define MENUITEMFLAG_LITERAL_TEXT            0x08000000
 #define MENUITEMFLAG_SLIDER_WIDE             0x10000000
 #define MENUITEMFLAG_SLIDER_DEFERRED         0x20000000
+#define MENUITEMFLAG_DROPDOWN_SHORTTEXT      0x40000000 // MOD: menu fit - its handler answers MENUOP_GETSHORTTEXT
 
 #define MENUITEMTYPE_LABEL       0x01
 #define MENUITEMTYPE_LIST        0x02
@@ -1757,6 +1937,12 @@
 #define MENUOP_OPEN                100
 #define MENUOP_CLOSE               101
 #define MENUOP_TICK                102
+#ifndef PLATFORM_N64
+#define MENUOP_GETSHORTTEXT        103 // MOD: menu fit - a dropdown's label when it doesn't fit (NULL: cut short)
+#define MENUOP_GETVALUECOLUMN      104 // MOD: menu fit - a dropdown's value column in the setup's lists (list.value; 0: right-aligned)
+#define MENUOP_GETTWOLINES         105 // MOD: menu fit - a dropdown drawn on two lines, its value under its label (non-zero)
+#define MENUOP_LISTALTGROUPS       106 // MOD: arena categories - a list whose groups Menu Alt goes through (non-zero)
+#endif
 
 #define MENUPLANE_00 0
 #define MENUPLANE_01 1
@@ -2260,7 +2446,12 @@
 #define MODEL_BUDDYBRIDGE           0x01b8
 #define MODEL_JPNLOGO               0x01b9
 #define MODEL_JPNPD                 0x01ba
-#define NUM_MODELS                  (VERSION == VERSION_JPN_FINAL ? 0x1bb : 0x1b9)
+#define NUM_GAMEMODELS              (VERSION == VERSION_JPN_FINAL ? 0x1bb : 0x1b9)
+#ifdef PD_MODS
+#define NUM_MODELS                  (NUM_GAMEMODELS + 0x40) // MOD: mods - room for another game's weapons' models (modweapons.c)
+#else
+#define NUM_MODELS                  NUM_GAMEMODELS
+#endif
 
 #define MODELNODETYPE_CHRINFO      0x01
 #define MODELNODETYPE_POSITION     0x02
@@ -2718,6 +2909,19 @@
 #define MPDISPLAYOPTION_HIGHLIGHTPICKUPS 0x02
 #define MPDISPLAYOPTION_RADAR            0x04
 #define MPDISPLAYOPTION_HIGHLIGHTTEAMS   0x08
+#ifndef PLATFORM_N64
+// MOD: kill feed - by murkantor (Perfect Dark Kai): port-only per-player HUD toggles (off by default)
+#define MPDISPLAYOPTION_KILLFEED         0x10 // the kill feed (top left of the player's view)
+#define MPDISPLAYOPTION_TIMEREMAINING    0x20 // the match's time left (the countdown clock)
+#define MPDISPLAYOPTION_NAMEBANNER       0x40 // MOD: name banner - on for this profile (namebanner.c)
+#define MPDISPLAYOPTION_LEFTHANDED       0x80 // MOD: left-handed - this profile's, in the Combat Simulator (bondgun.c)
+#define MPDISPLAYOPTION_BODYAWARENESS    0x100 // MOD: body awareness - this profile's, in the Combat Simulator (bodyview.c)
+#define MPDISPLAYOPTION_FASTMESSAGES     0x200 // MOD: fast messages - this profile's, in the Combat Simulator (hudmsg.c)
+// MOD: save extensions - the port's own: never in a profile's save (other builds and the N64 read
+// it), kept in saves/profiles/profiles.ini (mpsaveext.c)
+#define MPDISPLAYOPTION_PORTMASK         (MPDISPLAYOPTION_KILLFEED | MPDISPLAYOPTION_TIMEREMAINING | MPDISPLAYOPTION_NAMEBANNER \
+		| MPDISPLAYOPTION_LEFTHANDED | MPDISPLAYOPTION_BODYAWARENESS | MPDISPLAYOPTION_FASTMESSAGES)
+#endif
 
 // Features are things that can be unlocked
 #define MPFEATURE_WEAPON_FARSIGHT        0x01
@@ -2911,6 +3115,8 @@
 #define MPOPTION_FRIENDLYFIRE           0x02000000
 #define MPOPTION_NOPLAYERONRADAR        0x04000000
 #define MPOPTION_NODOORS                0x08000000
+#define MPOPTION_EXPLODESIMONDEATH      0x10000000 // MOD: All in One - its "Explosive Sims"
+#define MPOPTION_AUTORESPAWN            0x20000000 // MOD: auto-respawn - the Challenges' respawn countdown
 
 #define MPPAUSEMODE_UNPAUSED 0
 #define MPPAUSEMODE_PAUSED   1
@@ -3032,6 +3238,17 @@
 #define MPWEAPON_SHIELD           0x2f
 #define MPWEAPON_DISABLED         0x30
 #define NUM_MPWEAPONS             0x31
+#endif
+
+#ifdef PD_MODS
+// MOD: mods - another game's weapons, after MPWEAPON_DISABLED (modweapons.c); a setup keeps their
+// numbers in 7 bits, its random filters the first 64
+#define MPWEAPON_MODMAX           32
+#define MPWEAPONS_MAX             (NUM_MPWEAPONS + MPWEAPON_MODMAX)
+#define MPWEAPONS_COUNT           g_MpNumWeapons
+#else
+#define MPWEAPONS_MAX             NUM_MPWEAPONS
+#define MPWEAPONS_COUNT           NUM_MPWEAPONS
 #endif
 
 #define MUSICEVENTTYPE_PLAY        1
@@ -3657,7 +3874,17 @@
 #define SAVEDEVICE_CONTROLLERPAK3 2
 #define SAVEDEVICE_CONTROLLERPAK4 3
 #define SAVEDEVICE_GAMEPAK        4
+#ifdef PLATFORM_N64
 #define SAVEDEVICE_INVALID        5
+#else
+// MOD: extended saves - a save location past the Game Pak's four Combat Simulator profiles,
+// files in the saves folder (extsaves.c; the eeprom is never touched)
+#define SAVEDEVICE_EXTENDED       5
+#define SAVEDEVICE_INVALID        6
+#define SAVEDEVICE_COUNT          6
+#define EXTENDED_SERIAL           0xe5e5 // its "pak serial" (a real pak's is 0xbaa or random)
+#define EXTENDED_NAME             "Extended\n"
+#endif
 
 // These constants are used when the game references 320 or 240 regardless of region.
 // They are sometimes used for things like scissor dimensions, despite never rendering
@@ -3905,6 +4132,9 @@
 #define SPARKTYPE_BGHIT_TRANQULIZER 0x18
 #define SPARKTYPE_PAINT             0x19
 #define SPARKTYPE_DEEPWATER         0x1a
+#ifdef PD_MODS
+#define SPARKTYPE_BGHIT_BLUE        0x1b // MOD: mods - another game's watch laser
+#endif
 
 #define SPAWNFLAG_FORCESUNGLASSES     0x00000001 // 100% chance of wearing sunglasses if head model supports it
 #define SPAWNFLAG_MAYBESUNGLASSES     0x00000002 // 50% chance of wearing sunglasses if head model supports it
@@ -4041,10 +4271,18 @@
 #define STAGE_TEST_OLD      0x4e
 #define STAGE_DUEL          0x4f
 #define STAGE_TEST_LAM      0x50
+#ifdef PD_MODS
+// MOD: All in One - the All in One Mod's stages take the numbers up to 0x65 (as in the mod)
+#define STAGE_TITLE         0x66
+#define STAGE_BOOTPAKMENU   0x67
+#define STAGE_CREDITS       0x68
+#define STAGE_4MBMENU       0x69
+#else
 #define STAGE_TITLE         0x5a
 #define STAGE_BOOTPAKMENU   0x5b
 #define STAGE_CREDITS       0x5c
 #define STAGE_4MBMENU       0x5d
+#endif
 
 #define STAGEFLAG_CI_IN_TRAINING            0x00000001
 #define STAGEFLAG_CI_HOLO_FAILED            0x00000002
@@ -4541,6 +4779,9 @@ enum weaponnum {
 #define WEAPONSET_RANDOMFIVE 0x0c
 #define WEAPONSET_RANDOM     0x0d
 #define WEAPONSET_CUSTOM     0x0e
+#ifndef PLATFORM_N64
+#define WEAPONSET_RANDOMPRESET 0x0f // MOD: random preset - by murkantor (Perfect Dark Kai)
+#endif
 
 #define WEATHERTYPE_RAIN 0
 #define WEATHERTYPE_SNOW 1
@@ -4747,6 +4988,12 @@ enum weaponnum {
 #define BUTTON_CROUCH_CYCLE   CONT_8000
 #define BUTTON_HALF_CROUCH    CONT_4000
 #define BUTTON_FULL_CROUCH    CONT_2000
+#define BUTTON_WALK           CONT_0040 // MOD: walk - held: the NPCs' walking speed
+// MOD: extra binds in classic styles - the Ext style's actions on N64 buttons (D-Left, D-Down, L),
+// as buttons of their own for any style
+#define BUTTON_EXTRA_RADIAL   CONT_0080
+#define BUTTON_EXTRA_WPNBACK  CONT_0100
+#define BUTTON_EXTRA_ALTMODE  CONT_0200
 
 #define BUTTON_UI_ACCEPT      CONT_0010
 #define BUTTON_UI_CANCEL      CONT_0020

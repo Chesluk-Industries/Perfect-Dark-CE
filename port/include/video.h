@@ -21,6 +21,8 @@ void videoStartFrame(void);
 void videoSubmitCommands(Gfx *cmds);
 void videoClearScreen(void);
 void videoEndFrame(void);
+s32 videoRenderThreadActive(void); // MOD: render thread (Video.RenderThread)
+void videoRenderSync(void);        // the renderer done with every frame handed to it
 
 void *videoGetWindowHandle(void);
 
@@ -66,6 +68,12 @@ void videoSetVsync(const s32 vsync);
 void videoSetFramerateLimit(const s32 limit);
 void videoSetDisplayFPS(const s32 displayfps);
 void videoSetMSAA(const s32 msaa);
+
+// MOD: vulkan renderer - Video.Renderer (0 OpenGL, 1 Vulkan: at the next start), the one drawing
+s32 videoGetRenderer(void);
+s32 videoGetActiveRenderer(void);
+void videoSetRenderer(s32 renderer);
+s32 videoVulkanAvailable(void);
 void videoSetGlareBrightness(f32 bright);
 void videoSetOverexposureScale(f32 scale);
 
@@ -82,16 +90,24 @@ void videoFreeCachedTextures(const void *start, const void *end);
 
 void videoShutdown(void);
 
-// MOD: no limit on bullet holes/blood - Video.UnlimitedDecals (video.c,
-// used by wallhitreset.c)
-extern s32 g_UnlimitedDecals;
+// MOD: decal limit - Video.DecalLimit (video.c, used by wallhitreset.c): how many bullet holes,
+// blood and scorch marks a level keeps
+#define DECALLIMIT_OFF       0
+#define DECALLIMIT_VANILLA   1 // 360 (the original's one player amounts)
+#define DECALLIMIT_INCREASED 2 // 720
+#define DECALLIMIT_EXPANDED  3 // 2880
+#define DECALLIMIT_UNLIMITED 4 // 8192
+extern s32 g_DecalLimit;
 
-// Its extra per-frame display list / vertex buffer bytes (gfxmemory.c), x2 buffers
+// The extra per-frame display list / vertex buffer bytes for Unlimited (gfxmemory.c), x2 buffers;
+// the smaller limits get their share
 #define DECALS_EXTRA_GFX (2048 * 1024)
 #define DECALS_EXTRA_VTX (512 * 1024)
+s32 videoDecalLimitCount(void); // the decals the setting keeps (0: off)
 
 // MOD: extra memp heap (MB) added to Game.MemorySize (main.c): the decals'
-// budgets, and the ragdoll module's corpse budgets when it's built in
-#define EXTRA_MEMP_MB 16
+// budgets, and the ragdoll module's corpse budgets when it's built in, and the
+// 24 simulants past the game's 8 (MOD: 32 simulants: +16)
+#define EXTRA_MEMP_MB 32
 
 #endif

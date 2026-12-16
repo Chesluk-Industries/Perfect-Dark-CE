@@ -11,6 +11,69 @@
 #include "data.h"
 #include "types.h"
 
+#ifdef PD_MODS
+#include "modweapons.h"
+// MOD: mods - another game's weapons: cycled through and in All Guns, after the game's (the
+// game's classic weapons whose places they take are listed with them, in their game's order)
+#define INVCYCLEABLE(n) ((n) < NUM_CYCLEABLE_WEAPONS || modweaponIsExtra(n))
+#define INVALLGUN(n)    ((n) <= WEAPON_PSYCHOSISGUN || modweaponIsExtra(n))
+
+static s32 g_InvAllGuns[WEAPON_PSYCHOSISGUN + MODWEAPONS_MAX + 16];
+s32 currentStageForbidsSlayer(void);
+
+// All Guns' weapons in order
+static s32 invAllGunsBuild(void)
+{
+	s32 n = 0;
+
+	for (s32 w = WEAPON_UNARMED; w <= WEAPON_PSYCHOSISGUN; w++) {
+		if (w == WEAPON_SLAYER && currentStageForbidsSlayer()) {
+			continue;
+		}
+
+		if (!modweaponIsFromGame(w)) {
+			g_InvAllGuns[n++] = w;
+		}
+	}
+
+	for (s32 i = 0; i < modweaponsGetNumAllGunsList() && n < (s32)ARRAYCOUNT(g_InvAllGuns); i++) {
+		g_InvAllGuns[n++] = modweaponsAllGunsAt(i);
+	}
+
+	return n;
+}
+
+#define INVALLGUNSCOUNT() invAllGunsBuild()
+
+static s32 invAllGunsAt(s32 index)
+{
+	const s32 n = invAllGunsBuild();
+	return index >= 0 && index < n ? g_InvAllGuns[index] : 0;
+}
+
+#define INVALLGUNSAT(index) invAllGunsAt(index)
+
+// the next weapon in All Guns' order (forward or back), from the first if it isn't there
+static s32 invAllGunsStep(s32 candidate, s32 dir)
+{
+	const s32 n = invAllGunsBuild();
+
+	for (s32 i = 0; i < n; i++) {
+		if (g_InvAllGuns[i] == candidate) {
+			return g_InvAllGuns[(i + n + dir) % n];
+		}
+	}
+
+	return n > 0 ? g_InvAllGuns[dir > 0 ? 0 : n - 1] : 0;
+}
+#else
+#define INVCYCLEABLE(n) ((n) < NUM_CYCLEABLE_WEAPONS)
+#define INVALLGUN(n)    ((n) <= WEAPON_PSYCHOSISGUN)
+#define INVALLGUNSCOUNT() (WEAPON_PSYCHOSISGUN - currentStageForbidsSlayer())
+#define INVALLGUNSAT(index) invAddOneIfCantHaveSlayer((index) + 1)
+#define invAllGunsStep(candidate, dir) (((candidate) + NUM_CYCLEABLE_WEAPONS + (dir)) % NUM_CYCLEABLE_WEAPONS)
+#endif
+
 void invClear(void)
 {
 	s32 i;
@@ -47,6 +110,17 @@ void invSortItem(struct invitem *subject)
 		subjweapon1 = 2000;
 	}
 
+#ifdef PD_MODS
+	// MOD: inventory order - the other game's weapons in one block, in their game's order
+	if (subjweapon1 > 0 && subjweapon1 < 1000) {
+		subjweapon1 = modweaponInvSortKey(subjweapon1);
+	}
+
+	if (subjweapon2 > 0) {
+		subjweapon2 = modweaponInvSortKey(subjweapon2);
+	}
+#endif
+
 	candidate = subject->next;
 
 	while (g_Vars.currentplayer->weapons != subject->next) {
@@ -62,6 +136,16 @@ void invSortItem(struct invitem *subject)
 		} else if (subject->next->type == INVITEMTYPE_PROP) {
 			candweapon1 = 1000;
 		}
+
+#ifdef PD_MODS
+		if (candweapon1 > 0 && candweapon1 < 1000) {
+			candweapon1 = modweaponInvSortKey(candweapon1);
+		}
+
+		if (candweapon2 > 0) {
+			candweapon2 = modweaponInvSortKey(candweapon2);
+		}
+#endif
 
 		// If the candidate should sort ahead of subject
 		// then subject is in the desired position.
@@ -332,7 +416,7 @@ bool invCanHaveAllGunsWeapon(s32 weaponnum)
 bool invHasSingleWeaponIncAllGuns(s32 weaponnum)
 {
 	if (g_Vars.currentplayer->equipallguns &&
-			weaponnum && weaponnum <= WEAPON_PSYCHOSISGUN &&
+			weaponnum && INVALLGUN(weaponnum) &&
 			invCanHaveAllGunsWeapon(weaponnum)) {
 		return true;
 	}
@@ -347,7 +431,7 @@ bool invHasDoubleWeaponIncAllGuns(s32 weapon1, s32 weapon2)
 	}
 
 	if (g_Vars.currentplayer->equipallguns &&
-			weapon1 <= WEAPON_PSYCHOSISGUN &&
+			INVALLGUN(weapon1) &&
 			weapon1 == weapon2 &&
 			weaponHasFlag(weapon1, WEAPONFLAG_DUALWIELD) &&
 			invCanHaveAllGunsWeapon(weapon1)) {
@@ -365,7 +449,7 @@ bool invGiveSingleWeapon(s32 weaponnum)
 		struct invitem *item;
 
 		if (g_Vars.currentplayer->equipallguns &&
-				weaponnum <= WEAPON_PSYCHOSISGUN &&
+				INVALLGUN(weaponnum) &&
 				invCanHaveAllGunsWeapon(weaponnum)) {
 			return false;
 		}
@@ -448,6 +532,18 @@ void invRemoveItemByNum(s32 weaponnum)
 	}
 }
 
+#ifndef PLATFORM_N64
+// MOD: dual wielded deploys - the pair of a weapon removed (its single kept)
+void invRemoveDoubleWeapon(s32 weaponnum)
+{
+	struct invitem *item = invFindDoubleWeapon(weaponnum, weaponnum);
+
+	if (item) {
+		invRemoveItem(item);
+	}
+}
+#endif
+
 bool invGiveProp(struct prop *prop)
 {
 	struct invitem *item;
@@ -511,17 +607,6 @@ s32 invGiveWeaponsByProp(struct prop *prop)
 			weaponnum = weapon->weaponnum;
 			otherweaponnum;
 
-#ifndef PLATFORM_N64
-			// always allow picking up a second gun if dual wield cheat is on
-			if (!g_Vars.normmplayerisrunning && cheatIsActive(CHEAT_DUALWIELDALLGUNS)) {
-				if (invHasSingleWeaponExcAllGuns(weaponnum) && !invHasDoubleWeaponExcAllGuns(weaponnum, weaponnum)) {
-					if (invGiveDoubleWeapon(weaponnum, weaponnum)) {
-						return 2;
-					}
-				}
-			}
-#endif
-
 			if (cheatIsActive(CHEAT_PERFECTDARKNESS) && weaponnum == WEAPON_NIGHTVISION) {
 				return 1;
 			}
@@ -583,6 +668,19 @@ s32 invGiveWeaponsByProp(struct prop *prop)
 	return numgiven;
 }
 
+#ifdef PD_MODS
+// MOD: inventory order - weapon cycling goes by the inventory's order (the other game's
+// weapons in one block, invSortItem), not by weapon numbers: two of them out of numeric order
+// (one added after the game's, one in a game weapon's place) were skipped, back to unarmed
+static s32 invCycleKey(s32 weaponnum)
+{
+	return weaponnum > 0 && weaponnum < 1000 ? modweaponInvSortKey(weaponnum) : weaponnum;
+}
+#define INVKEY(w) invCycleKey(w)
+#else
+#define INVKEY(w) (w)
+#endif
+
 void invChooseCycleForwardWeapon(s32 *ptr1, s32 *ptr2, bool arg2)
 {
 	s32 weapon1 = *ptr1;
@@ -598,10 +696,10 @@ void invChooseCycleForwardWeapon(s32 *ptr1, s32 *ptr2, bool arg2)
 		} else {
 			// Find next weapon
 			do {
-				candidate = (candidate + 1) % NUM_CYCLEABLE_WEAPONS;
+				candidate = invAllGunsStep(candidate, 1);
 
 				if (candidate == WEAPON_NONE) {
-					candidate = (candidate + 1) % NUM_CYCLEABLE_WEAPONS;
+					candidate = invAllGunsStep(candidate, 1);
 				}
 
 				if ((!arg2 || bgun0f0a1a10(candidate)) && invCanHaveAllGunsWeapon(candidate)) {
@@ -616,7 +714,7 @@ void invChooseCycleForwardWeapon(s32 *ptr1, s32 *ptr2, bool arg2)
 
 		while (item) {
 			if (item->type == INVITEMTYPE_WEAP) {
-				if (item->type_weap.weapon1 < NUM_CYCLEABLE_WEAPONS && item->type_weap.weapon1 > weapon1) {
+				if (INVCYCLEABLE(item->type_weap.weapon1) && INVKEY(item->type_weap.weapon1) > INVKEY(weapon1)) {
 					if (!arg2 || bgun0f0a1a10(item->type_weap.weapon1)) {
 						weapon1 = item->type_weap.weapon1;
 						weapon2 = WEAPON_NONE;
@@ -624,8 +722,8 @@ void invChooseCycleForwardWeapon(s32 *ptr1, s32 *ptr2, bool arg2)
 					}
 				}
 			} else if (item->type == INVITEMTYPE_DUAL) {
-				if (item->type_dual.weapon1 > weapon1
-						|| (weapon1 == item->type_dual.weapon1 && item->type_dual.weapon2 > weapon2)) {
+				if (INVKEY(item->type_dual.weapon1) > INVKEY(weapon1)
+						|| (weapon1 == item->type_dual.weapon1 && INVKEY(item->type_dual.weapon2) > INVKEY(weapon2))) {
 					if (!arg2 || bgun0f0a1a10(item->type_dual.weapon1) || bgun0f0a1a10(item->type_dual.weapon2)) {
 						weapon1 = item->type_dual.weapon1;
 						weapon2 = item->type_dual.weapon2;
@@ -666,10 +764,10 @@ void invChooseCycleBackWeapon(s32 *ptr1, s32 *ptr2, bool arg2)
 		} else {
 			// Find prev weapon
 			do {
-				candidate = (candidate + NUM_CYCLEABLE_WEAPONS - 1) % NUM_CYCLEABLE_WEAPONS;
+				candidate = invAllGunsStep(candidate, -1);
 
 				if (candidate == WEAPON_NONE) {
-					candidate = (candidate + NUM_CYCLEABLE_WEAPONS - 1) % NUM_CYCLEABLE_WEAPONS;
+					candidate = invAllGunsStep(candidate, -1);
 				}
 			} while ((arg2 && !bgun0f0a1a10(candidate)) || !invCanHaveAllGunsWeapon(candidate));
 
@@ -686,8 +784,8 @@ void invChooseCycleBackWeapon(s32 *ptr1, s32 *ptr2, bool arg2)
 
 		while (true) {
 			if (item->type == INVITEMTYPE_WEAP) {
-				if (item->type_weap.weapon1 < NUM_CYCLEABLE_WEAPONS
-						&& (item->type_weap.weapon1 < weapon1 || (weapon1 == item->type_weap.weapon1 && weapon2 > 0))) {
+				if (INVCYCLEABLE(item->type_weap.weapon1)
+						&& (INVKEY(item->type_weap.weapon1) < INVKEY(weapon1) || (weapon1 == item->type_weap.weapon1 && weapon2 > 0))) {
 					if (!arg2 || bgun0f0a1a10(item->type_weap.weapon1)) {
 						weapon1 = item->type_weap.weapon1;
 						weapon2 = WEAPON_NONE;
@@ -695,8 +793,8 @@ void invChooseCycleBackWeapon(s32 *ptr1, s32 *ptr2, bool arg2)
 					}
 				}
 			} else if (item->type == INVITEMTYPE_DUAL) {
-				if (item->type_dual.weapon1 < weapon1
-						|| (weapon1 == item->type_dual.weapon1 && item->type_dual.weapon2 < weapon2)) {
+				if (INVKEY(item->type_dual.weapon1) < INVKEY(weapon1)
+						|| (weapon1 == item->type_dual.weapon1 && INVKEY(item->type_dual.weapon2) < INVKEY(weapon2))) {
 					if (!arg2 || bgun0f0a1a10(item->type_dual.weapon1) || bgun0f0a1a10(item->type_dual.weapon2)) {
 						weapon1 = item->type_dual.weapon1;
 						weapon2 = item->type_dual.weapon2;
@@ -820,7 +918,7 @@ s32 invGetCount(void)
 	struct invitem *item;
 
 	if (g_Vars.currentplayer->equipallguns) {
-		numitems = WEAPON_PSYCHOSISGUN - currentStageForbidsSlayer();
+		numitems = INVALLGUNSCOUNT();
 	}
 
 	item = g_Vars.currentplayer->weapons;
@@ -846,7 +944,7 @@ s32 invGetCount(void)
 			}
 		} else if (item->type == INVITEMTYPE_WEAP) {
 			if (g_Vars.currentplayer->equipallguns == false
-					|| item->type_weap.weapon1 > WEAPON_PSYCHOSISGUN) {
+					|| !INVALLGUN(item->type_weap.weapon1)) {
 				numitems++;
 			}
 		}
@@ -866,11 +964,13 @@ struct invitem *invGetItemByIndex(s32 index)
 	struct invitem *item;
 
 	if (g_Vars.currentplayer->equipallguns) {
-		if (index < WEAPON_PSYCHOSISGUN - currentStageForbidsSlayer()) {
+		const s32 numallguns = INVALLGUNSCOUNT();
+
+		if (index < numallguns) {
 			return NULL;
 		}
 
-		index += currentStageForbidsSlayer() - WEAPON_PSYCHOSISGUN;
+		index -= numallguns;
 	}
 
 	item = g_Vars.currentplayer->weapons;
@@ -902,7 +1002,7 @@ struct invitem *invGetItemByIndex(s32 index)
 			}
 		} else if (item->type == INVITEMTYPE_WEAP) {
 			if (g_Vars.currentplayer->equipallguns == false
-					|| item->type_weap.weapon1 > WEAPON_PSYCHOSISGUN) {
+					|| !INVALLGUN(item->type_weap.weapon1)) {
 				if (index == 0) {
 					return item;
 				}
@@ -966,9 +1066,8 @@ s32 invGetWeaponNumByIndex(s32 index)
 			return item->type_weap.weapon1;
 		}
 	} else if (g_Vars.currentplayer->equipallguns) {
-		if (index < WEAPON_PSYCHOSISGUN - currentStageForbidsSlayer()) {
-			index++;
-			return invAddOneIfCantHaveSlayer(index);
+		if (index < INVALLGUNSCOUNT()) {
+			return INVALLGUNSAT(index);
 		}
 	}
 
@@ -1003,9 +1102,8 @@ u16 invGetNameIdByIndex(s32 index)
 		}
 	} else {
 		if (g_Vars.currentplayer->equipallguns) {
-			if (index < WEAPON_PSYCHOSISGUN - currentStageForbidsSlayer()) {
-				index++;
-				return bgunGetNameId(invAddOneIfCantHaveSlayer(index));
+			if (index < INVALLGUNSCOUNT()) {
+				return bgunGetNameId(INVALLGUNSAT(index));
 			}
 		}
 	}
@@ -1031,6 +1129,9 @@ char *invGetShortNameByIndex(s32 index)
 
 			if (override) {
 #if VERSION < VERSION_JPN_FINAL
+#ifdef JPNLAYOUT
+				if (!g_Jpn) // MOD: languages - Japanese: the JPN version's (the inventory's own short names)
+#endif
 				if (override->inventorytext) {
 					return langGet(override->inventorytext);
 				}
@@ -1041,17 +1142,22 @@ char *invGetShortNameByIndex(s32 index)
 		} else if (item->type == INVITEMTYPE_WEAP) {
 			weaponnum = item->type_weap.weapon1;
 #if VERSION < VERSION_JPN_FINAL
+#ifdef JPNLAYOUT
+			if (!g_Jpn) { // MOD: languages - Japanese: the JPN version's (the inventory's own short names)
+#endif
 			override = invGetTextOverrideForWeapon(weaponnum);
 
 			if (override && override->inventorytext) {
 				return langGet(override->inventorytext);
 			}
+#ifdef JPNLAYOUT
+			}
+#endif
 #endif
 		}
 	} else if (g_Vars.currentplayer->equipallguns) {
-		if (index < WEAPON_PSYCHOSISGUN - currentStageForbidsSlayer()) {
-			index++;
-			return bgunGetShortName(invAddOneIfCantHaveSlayer(index));
+		if (index < INVALLGUNSCOUNT()) {
+			return bgunGetShortName(INVALLGUNSAT(index));
 		}
 	}
 

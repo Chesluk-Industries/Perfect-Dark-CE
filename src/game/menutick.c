@@ -27,6 +27,9 @@
 #include "lib/snd.h"
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modloader.h"
+#endif
 
 u8 g_FileState = 0;
 u8 var80062944 = 0;
@@ -227,7 +230,7 @@ void menuTick(void)
 				for (i = 0; i < MAX_PLAYERS; i++) {
 					g_Vars.waitingtojoin[i] = false;
 
-					if (g_MpSetup.chrslots & (1 << i)) {
+					if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 						g_MpPlayerNum = i;
 
 						if (g_Vars.mpsetupmenu == MPSETUPMENU_ADVSETUP) {
@@ -292,7 +295,7 @@ void menuTick(void)
 					g_MpSetup.storedbotbits = 0;
 				}
 #endif
-				g_MpSetup.chrslots &= 0xfff0;
+				g_MpSetup.chrslots &= MPCHRSLOTS_BOTS;
 			}
 
 			g_MpNumJoined = 0;
@@ -302,7 +305,7 @@ void menuTick(void)
 					g_Menus[i].playernum = g_MpNumJoined++;
 
 					if (g_MenuData.prevmenuroot == -1) {
-						g_MpSetup.chrslots |= (1 << i);
+						g_MpSetup.chrslots |= MPCHRSLOT(i);
 					}
 				}
 			}
@@ -323,7 +326,18 @@ void menuTick(void)
 			}
 		}
 
+#ifndef PLATFORM_N64
+		menuUpdateSoloPlayer();
+#endif
+
 		for (i = 0; i < MAX_PLAYERS; i++) {
+#ifndef PLATFORM_N64
+			// MOD: menu cleanup - the others' menus wait while one has the whole screen
+			if (g_MenuSoloPlayer >= 0 && i != g_MenuSoloPlayer) {
+				continue;
+			}
+#endif
+
 			g_MpPlayerNum = i;
 
 			if (g_Menus[g_MpPlayerNum].curdialog) {
@@ -533,9 +547,14 @@ void menuTick(void)
 				}
 
 				for (i = 0; i < MAX_PLAYERS; i++) {
-					if (g_MpSetup.chrslots & (1 << i)) {
+					if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 						if (g_Vars.coopplayernum >= 0) {
+#ifdef PD_MODS
+							// MOD: mods - not for a custom level made on Deep Sea (it doesn't go on to the next mission)
+							if (g_Vars.stagenum == STAGE_DEEPSEA && !modloaderIsSoloStageIndex(g_MissionConfig.stageindex)) {
+#else
 							if (g_Vars.stagenum == STAGE_DEEPSEA) {
+#endif
 								g_MissionConfig.stageindex++;
 								g_MissionConfig.stagenum = g_SoloStages[g_MissionConfig.stageindex].stagenum;
 								titleSetNextStage(g_MissionConfig.stagenum);

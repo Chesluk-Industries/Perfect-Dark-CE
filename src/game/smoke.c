@@ -15,6 +15,10 @@
 #include "lib/mtx.h"
 #include "data.h"
 #include "types.h"
+#ifndef PLATFORM_N64
+#include <math.h>
+#include "system.h"
+#endif
 
 struct smoke *g_Smokes;
 s32 g_MaxSmokes;
@@ -84,6 +88,10 @@ struct smoketype g_SmokeTypes[] = {
 #endif
 };
 
+#if !defined(PLATFORM_N64) && defined(PD_PHYSICS)
+static bool g_SmokeWallLogged = false;
+#endif
+
 Gfx *smokeRenderPart(struct smoke *smoke, struct smokepart *part, Gfx *gdl, struct coord *coord, f32 size)
 {
 	Vtx *vertices = gfxAllocateVertices(4);
@@ -140,6 +148,45 @@ Gfx *smokeRenderPart(struct smoke *smoke, struct smokepart *part, Gfx *gdl, stru
 	if (range > 100.0f) {
 		range = 100.0f;
 	}
+
+#if !defined(PLATFORM_N64) && defined(PD_PHYSICS)
+#define SMOKE_RAYSTART 6.0f
+	// MOD: smoke through walls - each cloud is drawn moved up to 100 units towards the camera
+	// (so it doesn't cut into the floor and walls next to it); behind a wall or round a corner
+	// that put it in front of the wall, drawn over it: it's moved no further than the level
+	// between it and the camera allows
+	// (MOD: smoke on walls - the ray starts a little out from the cloud: a bullet's puff sits on
+	// the wall it hit, and a ray from its middle hit that wall at once, so the puff stayed half
+	// inside it, as the VR branch found)
+	if (range > SMOKE_RAYSTART + 1.0f && distance > 0.0f) {
+		extern int pdphysRaycastRagdollWorldRooms(const int *rooms, int num, const float from[3], const float to[3], float outhit[3], float outnormal[3], int *outroom);
+		f32 from[3], to[3], hit[3], hitn[3];
+		s32 hitroom, k;
+
+		from[0] = sp70 - sp5c / distance * SMOKE_RAYSTART;
+		from[1] = sp6c - sp58 / distance * SMOKE_RAYSTART;
+		from[2] = sp68 - sp54 / distance * SMOKE_RAYSTART;
+		to[0] = sp70 - sp5c / distance * range;
+		to[1] = sp6c - sp58 / distance * range;
+		to[2] = sp68 - sp54 / distance * range;
+
+		if (pdphysRaycastRagdollWorldRooms(NULL, 0, from, to, hit, hitn, &hitroom)) {
+			f32 d = 0.0f;
+
+			for (k = 0; k < 3; k++) {
+				d += (hit[k] - from[k]) * (hit[k] - from[k]);
+			}
+
+			d = SMOKE_RAYSTART + sqrtf(d) - 2.0f;
+			range = d > 0.0f ? d : 0.0f;
+
+			if (!g_SmokeWallLogged) {
+				g_SmokeWallLogged = true;
+				sysLogPrintf(LOG_NOTE, "SMOKE: a cloud behind a wall is kept behind it (moved %.0f units towards the camera, not up to 100)", range);
+			}
+		}
+	}
+#endif
 
 	if (distance == 0.0f) {
 		mult = 0.0f;

@@ -9,6 +9,18 @@
 # make_release.sh uses this table to mark each file in CHANGED_FILES.txt.
 #
 # --- F: fixes (as the original) ---
+smoke on walls|F|the smoke's wall raycast starts 6 units out from the cloud (a wall puff's ray hit its own wall: it stayed half inside)
+mp3 crash|F|the MP3 prefetch DMA (unused by the port's decoder) read past the end of an in-memory voice clip: left out, and the read callback copies from memory
+split-screen menu blur|F|the menu blur behind split-screen end screens covers every player's view (only the first one drawn was blurred, the others black)
+deeper menus|N|menus can go 10 dialogs deep (the N64's 6 left no room for the Combat Simulator's key binding prompt)
+lives placement|N|with Lives, the rankings go by who lasted (still in first, then the last one out), the score among equals
+inventory order|N|another game's weapons in the inventory in one block after the game's, in their game's order
+video menu|N|Extended > Video's order, Full Screen Mode with Windowed, its defaults (Vulkan, uncapped tickrate, 16x, 24 explosions, GE muzzle flicker), Detail Textures pd.ini only
+embed crash|F|a bolt or knife hitting a part with no matrix this frame (a ragdoll body, a cut part) lands instead of reading a null matrix
+split-screen menu aspect|F|split-screen menus on wide screens: a window at the screen's side keeps its menus' 4:3 units against that side (no letters cut off)
+split-screen menu scissor|F|split-screen menus on wide screens: scissors as plain screen coordinates so a left window's dialog isn't cut off
+split-screen hud aspect|F|split screen side by side: HUD not stretched on wide screens (aspect mode per window edge), every window gets the original's insets for the screen's middle (no TV overscan)
+split-screen menu centring|F|Combat Simulator pause/end dialogs centred in their split-screen view on wide screens
 high framerates|F|game logic that ran per tick (frame) instead of per 60th of a second
 attack amount|F|high framerates: guards' bursts fire their full number of bullets
 autogun|F|high framerates: turrets and laptop guns fire 30 times a second
@@ -34,6 +46,7 @@ momentum decay|F|high framerates: momentum after leaving a hoverbike
 per 60th|F|high framerates: menu dialog transitions
 push decay|F|high framerates: how far a pushed guard slides
 shield check fix|F|high framerates: Extraction's "Dr. Caroll is under attack!" at the start
+N-Bomb sound|F|high framerates: the N-Bomb's hum and launch sounds aren't stopped on a frame with no game time (it buzzed)
 shield shimmer|F|high framerates: the shield shimmer
 slow motion|F|high framerates: the slow motion cheat at 240 FPS
 smooth gun|F|high framerates: the gun animates every frame, not in 60th steps
@@ -51,12 +64,66 @@ shiny alpha fix|F|shiny surfaces (floors, glass) in the dark (by murkantor)
 texture quirks|F|rock textures that must look solid; LOD texture loading
 tile width|F|textures loaded with the wrong tile width
 gun blocks glares|F|light glares hidden behind the gun and hands, as the N64's depth test (by joshuarwood, PR #714)
+own body blocks glares|F|light glares hidden behind the player's own body when seen from outside it (the opening swirl), as the N64's depth test
 light patches|F|lights restored in Defection, Villa and Investigation by patching the level files at start-up (by joshuarwood, PR #722)
 grated door glares|F|light glares show through grated doors (by joshuarwood, PR #735)
 menu capacity|F|menus never write past their arrays
 config capacity|F|pd.ini settings past the 300th were silently dropped
+destroyed objects|F|a destroyed scaled object no longer sinks into the floor
+cutscene lift sound|F|lifts' sounds in cutscenes
+quick detonate|F|detonating no longer stops the player until the movement keys are pressed again
+spawning at a hidden chr|F|a chr spawned at a hidden one (Attack Ship's clones) isn't stuck in it
+texture cache|F|textures cached by their tile's size and mip setting too
+texture detail|F|detail texturing off where the game draws without it
+voice packs|N|a level-less ROM patch that only replaces voice lines (XBLA MP3s) used game-wide, its toggle (Extended > Audio) and subtitle durations from its MP3 frames
+auto-respawn|N|Combat Options > Auto-Respawn: the Challenges' respawn countdown in any match
+dizzy no knockout|F|a stunning dizzying hit (tranquilizer, Psychosis Gun) that reaches a guard's maximum damage doesn't knock him out at once, as in the original (punches still do)
+missing text|F|an objective whose text isn't loaded is drawn empty (no crash)
 #
 # --- N: non-vanilla (outside the ragdoll module) ---
+queued voice lines|N|a voice clip dropped for a higher-priority one playing waits for it to end (up to 3 s) instead of being lost
+cutscene body pose|N|a cutscene starts with the players' turn twist (angleoffset) and aim bends cleared, and no turn twist during it
+spy launch height|N|the CamSpy/DrugSpy's smoothed ground (sumground) set on launch (it rose to where it was last picked up and fell out of the level)
+spy lift fix|N|a picked-up (hidden) CamSpy/DrugSpy isn't carried by lifts, and its model's root and ground follow it when launched
+camspy escalators|N|escalator steps don't carry the CamSpy/DrugSpy (anything above a step counted as riding it: it went through the floor)
+muzzle flash flicker|N|GoldenEye's every-other-shot muzzle flash: off, GoldenEye's guns (classic and GoldenEye X's), or all (Game.MuzzleFlashFlicker)
+no tearing|N|Vulkan, VSync off: mailbox present mode (no tearing, no waiting) unless Video.NoTearing is 0
+vsync present wait|N|Vulkan with VSync: the frame's GPU work is waited for before it's presented (AMD's Windows driver stalled the presents for good otherwise); Video.VkWaitBeforePresent
+knockout fall kills|R|Hard Impacts Kill Knockouts can be turned off (Ragdoll.RagdollKnockoutFallKills)
+vsync frame pacing|N|with VSync on, a frame's game time is the recent frames' average (bunched frames in a window gave 0/3/0/3 240ths: stutter)
+mouse carry|N|a frame with no game time keeps its mouse movement for the next one (it was dropped: stutter with VSync)
+cutscene subtitles|N|cutscene subtitles on don't move the cutscene's picture up (framed as with them off); they're drawn over the picture's bottom
+cutscene skip|N|a cutscene is skipped only by a fresh button press: buttons or sticks held from before it, held past its start, or let go during it don't skip it
+raphnet adapter|N|raphnet N64-to-USB adapter pads read raw (raphnet.c from Project Midas, MIT): the console's poll, Input.RaphnetAdapter
+pause options|N|Combat Simulator pause: player 1's Options (as split-screen co-op's), match paused, whole screen
+split-screen hud|N|Combat Simulator split screen: the time left drawn once between the windows (empty quarter with 3 players), the 3-player kill feed in the empty quarter
+fps counter corner|N|the frame rate counter in the window's top left corner, clear of the HUD (the lives label)
+more animated textures|N|room for many more animated (scrolling) texture vertices, types and rooms, and over 255 vertices a type, for big custom maps
+bot player 2 bias|N|original bug fixed: a spawning simulant measures every chr before its first target, not only player 2 (by Gogglebrian, PR #768)
+remote mine detonation|N|original bug fixed: remote mines tick in every player's turn, so every detonator press sets them off (by Gogglebrian, PR #762)
+texture batching|N|Video.TextureBatch: a draw goes on across texture changes, each tile's textures on up to four units (on by default; not with three-point filtering)
+packed vertex colours|N|the renderer's vertex colours, fog and grayscale as bytes instead of floats (the same values)
+render thread|N|Video.RenderThread: the renderer draws a frame on its own thread while the game works out the next (off by default); a room is unloaded only once the renderer is done with it; a bad display list is logged with its memory and callers
+mouse center|N|the cursor back in the middle of the window when you go from playing to a menu (a pause), not from one menu to another
+legal screen|N|the legal screen's Product ID (Carrington Evolved) and its Branch row: the branch, and the authors of the mods in use
+dual wielded functions|N|dual guns whose function has ammo of its own (SuperDragons' grenades) switch together when it's all gone
+32 simulants|N|up to 32 simulants (by murkantor, Perfect Dark Kai) and what more combatants need
+All in One|N|jonaeru's All in One Mod
+no death music|N|No Death Music
+audio|N|crash fix: the sound DMA's last buffer gets its memory (an N64 bug)
+body awareness|N|Body Awareness: the player's own body in first person
+controller db|N|gamecontrollerdb.txt next to the executable too
+hang logs|N|a watchdog writes a crash log when the game hangs
+ini sections|N|pd.ini: each section written once
+languages|N|the PAL ROM's French, German, Italian, Spanish and English (UK), and the JPN ROM's Japanese (from the next start: modjpntext.c, with the JPN version's layouts: JPNSEL/JPNLAYOUT), in the NTSC build (modlang.c)
+japanese text|N|the port's own menu text in Japanese, the PAL ROM's languages (shorter where menus share the screen) and UK spelling (modjpn.c), and room for more Japanese characters at once
+logging|N|pd.log only with --log, buffered
+menu layout|N|the Extended menus' organization
+room prop list limit|N|rooms' prop lists hold hundreds of bodies
+texture memory|N|a texture that can't be loaded is logged
+unlock all doors|N|the Unlock All Doors cheat always available
+Enemy GoldenEye Weapons|N|the Enemy GoldenEye Weapons cheat (shown with GoldenEye X's weapons in the game): solo characters', the player's starting and the levels' weapons are GoldenEye X's counterparts
+two-sided casings|N|bullet casings drawn from both sides (G_NO_CULLING_EXT): they showed through at some angles
 knockout fix|N|original game bug: a guard hit while going down stays knocked out
 roll fix|N|original game bug: the guards' roll animations swinging through wrong poses
 surround 5.1|N|real 5.1 output
@@ -68,8 +135,9 @@ sound capacity|N|more sounds at once (4 x the original's channels)
 co-op effects|N|full effects in co-op and counter-op (the N64 reduced them for speed)
 split-screen glares|N|light glares, suns and lens flares in split screen, per view (option; by joshuarwood, PR #760)
 decal edge clamp|N|decals no longer hang off the edges of surfaces (option)
-Video.UnlimitedDecals|N|bullet holes, blood and scorch marks are never recycled (option)
-no limit on bullet holes|N|bullet holes, blood and scorch marks are never recycled (option)
+decal limit|N|Video.DecalLimit: how many bullet holes, blood and scorch marks a level keeps (Off, Vanilla 360, Increased 720, Expanded 2880, Unlimited 8192)
+maximum explosions|N|Game.MaxExplosions in the Video menu: 6 (the original), 12, 24, 48 or 96 at once
+anisotropic filtering|N|Anisotropic Filtering is a drop-down of the common levels: Off, 2x, 4x, 8x, 16x
 bigger per-frame display list and vertex buffers for|N|memory for unlimited decals
 extra memp heap|N|memory for unlimited decals and ragdoll bodies
 headroom for unlimited decals and ragdoll corpses|N|memory for unlimited decals and ragdoll bodies
@@ -79,11 +147,114 @@ short chr navigation|N|original game bug: short characters (Maians, Small Charac
 ladder unblock|N|original game bug: a character caught by the side of a ladder hanging there for good
 crouch navigation|N|original game bug: characters looping in crawl spaces (Warehouse vents)
 room mismatch fallback|N|original game bug: a step into a spot with mismatched room data refused for good (60 FPS)
-room at the feet|N|original game bug: characters falling through the floor where a low room meets a taller one
-gravity|N|gravity settings (Extended > Physics > Gravity: Gravity and Player Gravity)
+mods|N|the mods folder: drag and drop mods, custom levels in Solo Missions' Custom group, ROM patches (xdelta) and Setup Editor projects as mods
 #
+combat simulator extras|N|Kai's Lives / Lives Mode and Configure Simulants, item respawn settings (mpextras.c)
+configure simulants|N|Configure Simulants: random bodies by set, character names, additive Fill
+custom weapon presets|N|Kai's Alt Fires, Save Preset and Load Preset
+simulant presets|N|the Simulants menu's Save Preset / Load Preset: the simulants under a name, for any setup (saves/simulants/presets.ini)
+sound test|N|Extended > Audio > Sound Test: the music, sound effects and voice clips, played from lists (soundtest.c)
+simulant accuracy|N|original game bug: simulants' shot spread followed the drawn view's FOV and split-screen size; now always the 1-player 60-degree one
+setup rename|N|port bug: renaming a saved setup saved the current one over it; now only its name changes (its extended settings follow it)
+setup import|N|Import/Export carries a setup's extended settings, All in One characters and needed mods (text after the setups in mpsetups-ext.bin); missing mods marked and warned; only ticked setups imported
+custom level heads|N|a custom level whose patch changed one of Joanna's head files: she wears that head (its code chose it)
+arena categories|N|Combat Simulator Arena list: Menu Alt jumps to the next category (any list can opt in: MENUOP_LISTALTGROUPS)
+paused sounds|N|original game bug: a repeating prop sound was stopped by the pause and restarted from its start on unpausing; muted instead
+random preset|N|Kai's Random Preset weapon set, and Random From
+kill feed|N|Kai's Kill Feed and Time Remaining
+name banner|N|the Combat Simulator's per-profile Name Banner and team colors
+save extensions|N|setups' and profiles' extra settings in their own .ini files (not the eeprom)
+extended saves|N|the Extended save location for profiles and agent files
+mempaks|N|N64 Controller Pak images (.mpk) as Controller Paks 1-4
+save folders|N|every save file in the saves folder (eeprom.bin, multiplayer/mpsetups.bin and the port's own), old ones next to the exe moved there
+menu fit|N|menu labels shortened to fit their values
+spelling|N|US spelling (UK for PAL builds)
+walk|N|the Walk bind
+left-handed|N|Left-Handed guns
+split-screen classic sight|N|classic guns keep the classic sight in split screen
+renderer optimization|N|the renderer (fast3d): built with -O2, no new draw when the same texture is loaded again, cheaper colour and UV conversion
+prop pool|N|room for the props 32 simulants and more explosions make; a full pool frees the oldest dropped weapon instead of crashing
+bruise part hit|F|a bruise may go on the part that was hit, not only the parts of the last model tested for a hit (g_Vars.hitnodes)
+handicap on shields|F|shield damage takes the shot player's handicap (was the current player's, simulants' shields too); another game's body armour none
+room matrices|F|a room matrix slot for every room, for each player, for each frame kept (the 200 ran out in split screen with many rooms in view: chunks of the level flickered, drawn with another room's matrix)
+display list memory|F|at least 2 MB of display list and 1 MB of vertex memory a frame (split screen ran out: decals flickered, then a crash)
+glare limit|F|the search for a free light glare stops at the 120th (it read past the list with all in use)
+draw slots|F|a view draws up to 250 rooms (was 60): views with many rooms in sight left parts of the level out
+pickups right way up|F|weapon spots flagged upside down (All in One Mod solo-level arenas) placed the right way up
+pickups upside down|F|a pickup whose position is in the floor (an upside-down dropped gun) is picked up through a line of sight to just above it
+bruise every lod|F|a shot body's blood soaking through (chrBruise) on each of its levels of detail, not only the one the shooter saw
+split-screen night vision|F|the night vision lights up only its wearer's view: their body isn't lit up in the other players' views
+co-op cheat goggles|F|Perfect Darkness's night vision given again to a co-op player who starts a new life
+split-screen decals|N|split screen keeps as many decals as solo (and unlimited), drawn within the frame's memory
+streamed vertices|N|the renderer streams every draw's vertices into one big buffer
+texture cache size|N|the renderer keeps up to 4096 textures (was 1024)
+frame-time log|N|pd.log's PERF lines: where each frame's time goes (with run_with_log.bat)
+octree culling|N|big rooms send only the batches in view to the renderer (by murkantor, Perfect Dark Kai)
+gun without a model|N|crash fix: a weapon with no model file isn't drawn
+dual reload|N|original game bug: a dual wielded gun with no reload animation lowers instead of popping off screen
+item respawn time|N|Item and Power-Up Respawn Times, Respawn Sound
+persistent spawns|N|Persistent Spawns
+All in One saves|N|the All in One Mod's own port's mpsetups.bin and saves read
+Attack for all simulants|N|original game bug: Attack for all simulants opened the target list once per simulant
+chrs at a view's edge|N|characters just past a view's edge drawn and moved (not cut by the body's centre)
+weapon slots|N|a weapon slot changed with a set on: the set becomes Custom
+classic melee|N|Classic Melee: its game's simulants' slaps (GoldenEye X's: slower, one hand)
+all guns|N|the All Guns in Solo cheat named All Guns (it gives its weapons in the Combat Simulator too)
+classic weapons|N|Classic Weapons: simulants reload in one step, as the players
+chr lists|N|squadron and team lists with room for every character (32 simulants, kept bodies)
+timed mines|N|a timed mine goes off as soon as an explosion is free (it was left lying there)
+slayer fisheye|F|the Slayer's fly-by-wire view stretched (a fisheye) as the game draws it
+hd text|N|HD Text: the game's text drawn from a font file (data/fonts) at the screen's resolution
+character scissor|N|characters clipped to the screen boxes of their rooms and the rooms their space reaches through portals (not cut off in a pool or a doorway, not seen through see-through floors)
+decal clipping|N|decals cut to the surfaces they lie on (Clamp Decals to Edges)
+decal depth|N|decals pulled towards the camera instead of slope-scaled depth offsets
+decal scissor|N|a room's decals kept to where the room is drawn
+dual wielded deploys|N|both hands hold the same Dragon or Laptop Gun (Classic Weapons All)
+dual wielding cheat removed|N|the port's "(Two-Handed)" cheat removed (Classic Weapons does it)
+friendly fire|N|Friendly Fire in every scenario's options
+GE map tunes|N|Map Tunes on GoldenEye X's arenas: its GoldenEye mission's theme and X theme, else GoldenEye's random pool
+PD map tunes|N|Map Tunes on the classic arenas: a pool of the game's own tracks (and the All in One Mod's); Horseshoe Valley's music only in Valley
+graphics card|N|the graphics card logged
+level translucency depth|N|the solid texels of the level's translucent surfaces write depth
+menu cleanup|N|the Combat Simulator menus' layout (Items..., full-screen Physics..., Map Tunes, simulant names)
+object decals|N|bullet holes and blood on objects drawn on the object's own pixels only
+rename simulant|N|Rename Simulant: a simulant's own name, kept with the setup
+shadow conforming|N|round shadows laid on the floors under them (stairs, slopes)
+smoke through walls|N|smoke drawn moved towards the camera, not through walls in front of it
+turbo mode|N|Fast Movement's Turbo (GoldenEye's Turbo Mode)
+fast messages|N|Fast Messages (Extended > Game for each player, the profile's Player Options in the Combat Simulator): a message with others waiting goes sooner and fades quicker
+cs timer|N|a Combat Simulator match's time left: minutes and seconds, and with 1 player still shown with a message at the bottom (the game hid it)
+mp track switching|N|a Combat Simulator track plays its time before the next: not a new one each time the music comes back after a death
+split-screen radar|N|2 players one above the other: the radar a little lower (it was close to the window's top)
+controller detection|N|Extended > Controller: press a button on the player's device to make it theirs (Project Midas's way); raphnet pads in the bindings (N64PADn_*), hot plugged, Vibration as a duty cycle
+raphnet rumble|F|a raphnet Rumble Pak OFF that failed is retried longer (the motor stayed on)
+raphnet rumble hotplug|F|a Rumble Pak put in a raphnet pad while playing is found and set up (status, 0xFE probe, 0x80 arm, read back) as osMotorInit does
+shader cache|N|every colour combiner's shader written down ($S/cache/shaders.txt) and made at the start: no compile hitch mid-play (a weapon switch)
+auto ext controls|N|player 1 on the keyboard and mouse plays with the Ext control style; their controller brings the chosen style back
+bindings by device|N|Key Bindings: the keyboard and mouse's or the controller's, 4 slots each (8 an action)
+extra binds in classic styles|N|Reload, Next Weapon and the crouch binds work with the control styles 1.1 to 2.4 too
+force legacy controls|N|Key Bindings > Keyboard and Mouse > Force Legacy Controls: N64 layout and the chosen style kept on the keyboard and mouse
+jukebox|N|player 1's pause Options > Soundtrack in the Combat Simulator: the track playing picked, kept until another pick or Match Tunes
+sims dual wield|N|a pair of a gun its row gives no dual wielding scores is worth a quarter more than one (simulants went unarmed with two)
+weapon switch hitch|N|a gun switch frees only the renderer's textures where the new gun went (not the whole gun memory): no texture reload burst
+
 # --- R: ragdoll / physics ---
+cut piece lighting|R|a cut-off piece is shaded by its own rooms' light and the floor under it, not the body's
+pit falls|R|a body in a bottomless pit is stopped and faded once out of view under what's drawn there, 8000 units under it, or at rest 600 below where it died over no game floor or a deadly one (was 300: in view)
+body hits don't limp|R|a body hitting a chr staggers him for the part hit, but doesn't set his wounded walk (chr->hitpart: limping, holding an arm)
+gravity|R|gravity settings (Extended > Physics > Gravity: Gravity and Player Gravity)
+clipcheck cache|R|the generated collision cached per stage (cache/collisions)
+no blend for a crouching death|R|a player or simulant killed crouching falls without blending into a standing death animation
+crouching death legs|R|a body killed crouching starts with its legs bent out of the floor (not straight through it), and no muscle tone straightens them
+ragdoll diagnostics|R|log lines on where a body lost its floor or dropped below where it died (for bug reports)
+combat simulator ragdolls|R|ragdolls, bodies and dismemberment in the Combat Simulator
+max bodies|R|Max Bodies only fades a body lying still; with none, the new death plays the death animation
+ragdoll support|R|a body or limb lying on another body isn't frozen in place, and what lay on a body that goes falls
+vulkan renderer|N|a Vulkan renderer (port/fast3d/gfx_vulkan.cpp, design from Dab's Mod), Video.Renderer, OpenGL when it can't start
+true borderless|N|Windows: borderless fullscreen as a composited borderless window one pixel taller than the screen (no driver takeover: Windows vsync, working screenshots); Video.BorderlessComposited
 ragdoll physics|R|the ragdoll module and its hooks in the game
+body hits on scripted civilians|R|a body thrown into an unarmed chr on a scripted walk or run only makes him flinch, so the script carries on
+ragdoll screams|R|only humans scream on a long fall: Maians, Skedar, Dr. Caroll and robots fall silently
 ragdoll ranges|R|ragdoll settings rolled per body between a min and a max
 physics presets|R|Extended > Physics > Preset
 clipping checks|R|accurate collision (collision from the level as it's drawn)
@@ -93,3 +264,18 @@ Deadly Punch|R|the Deadly Punch cheat
 death camera control|R|twitching and looking around while dead
 death camera hold|R|Manual Skip: the death screen waits for Start or Fire
 witness field of view|R|guards only notice deaths they could see (an AI change made for the body reactions)
+sound limiter|N|Extended > Audio checkbox: off (default) the port's limits (copies of one sound, the farthest gives way, the player's own attacks always play), on the N64's sound player limits (20 sounds, 30 voices, 64 states); Audio.SoundLimiterMode -1 none, 2 custom
+hit sounds|N|16 handles for the shots' and punches' hit sounds (the game's 4: a new hit could make no sound)
+data folder mods|N|a map made as the port's data folder (files/, ext_tex/) in the mods folder: compared with the game's files like a ROM patch, its arena or level listed (after its All in One Mod arena), mod.ini [arena] settings (BG scale, fog, explosions)
+external textures|N|a data folder map's PNG textures (ext_tex/<number>.png): a stand-in texture for the game, the PNG drawn by the renderer
+ragdoll props|R|furniture and bodies: lifted out of the seat it sat in, parts inside a piece let out through it
+ragdoll shape view|R|Extended > Physics > Debug > Ragdoll Shapes: the bodies' collision capsules drawn
+ragdoll blood|R|wounds bleed: exit spray, drops, pools under the wounds, marks on impact (port/src/ragdoll/blood.c)
+preset delete confirmation|N|deleting a saved weapon or simulant preset asks first, as deleting a saved setup does
+ragdoll shadows|R|a body's shadow lies on what's under it now (a moving lift), none while it falls over nothing
+ragdoll shapes|R|Ragdoll Shapes debug view, and the head's collision sphere where the head is drawn
+shots through light beams|N|a translucent surface the player walks through (a map's light beam) doesn't stop shots
+embedded mines|R|what stuck in a Combat Simulator body (mines, knives, bolts) stays in it when its owner respawns, instead of floating
+intro volume|N|the Rare logo's music at full volume, with its track's mix level brought down to the PD logo track's (it was close to clipping)
+arena order|N|the All in One Mod's arenas regrouped (GoldenEye X Bonus, Goldfinger, TWINE, Bonus) and the custom arenas in Bonus, before Valley
+random arenas|N|Random picks from every arena listed (custom ones too, with or without the All in One Mod); Random GoldenEye leaves out Archives 1F, Labyrinth, Icicle Pyramid and Cliff Base

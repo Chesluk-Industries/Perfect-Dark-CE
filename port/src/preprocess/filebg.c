@@ -251,6 +251,7 @@ static u32 convertRoomGfxData(u8 *dst, u8 *src, u32 infsize, u32 src_ofs)
 
 	uintptr_t gdls_addr[64];
 	int numgdls = 0;
+	int toomany = 0;
 
 	struct n64_roomgfxdata *src_header = (struct n64_roomgfxdata*)src;
 	struct roomgfxdata *dst_header = (struct roomgfxdata*)dst;
@@ -293,7 +294,14 @@ static u32 convertRoomGfxData(u8 *dst, u8 *src, u32 infsize, u32 src_ofs)
 			if (vtx_ptr < endpos) endpos = vtx_ptr;
 		}
 		else if (src_roomblock->ptr_gdl) {
-			gdls_addr[numgdls++] = PD_BE32(src_roomblock->ptr_gdl) - src_ofs;
+			// MOD: mods - a mod's BG file is not limited to the game's own rooms: stop at the
+			// array's end rather than overrunning it (the rest of the room's blocks aren't drawn)
+			if (numgdls < (int)(sizeof(gdls_addr) / sizeof(gdls_addr[0]))) {
+				gdls_addr[numgdls++] = PD_BE32(src_roomblock->ptr_gdl) - src_ofs;
+			} else if (!toomany) {
+				toomany = 1;
+				sysLogPrintf(LOG_ERROR, "BG: room at 0x%x has more than %d display lists; the rest are skipped", src_ofs, (int)(sizeof(gdls_addr) / sizeof(gdls_addr[0])));
+			}
 		}
 
 		curpos_src += sizeof(struct n64_roomblock);

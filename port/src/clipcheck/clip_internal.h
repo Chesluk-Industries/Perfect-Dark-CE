@@ -10,6 +10,7 @@
 #include "types.h"
 
 #define CLIP_MAXROOMS 2048
+#define CLIP_KIND_MADEUP 0x80 // MOD: decal clipping - a triangle the room's copy has that isn't drawn (made up for collision)
 
 // Debug view: what the last checks found (clipDbgMark in clipcheck.c)
 enum {

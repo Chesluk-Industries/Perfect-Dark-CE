@@ -135,7 +135,15 @@ extern struct criteria_throwinroom *g_ThrowInRoomCriterias;
 extern struct criteria_holograph *g_HolographCriterias;
 extern struct sndstate *g_CasingAudioHandles[2];
 extern s32 var8009d0d8;
-extern struct sndstate *g_BgunAudioHandles[MAX_PLAYERS];
+#ifndef PLATFORM_N64
+// MOD: hit sounds - the shots' and punches' hit sounds (glass, walls, props) had 4 handles
+// between them: with 4 still playing, a new hit made no sound (a punch on glass right after
+// another). 16 here
+#define BGUN_NUMHITHANDLES 16
+#else
+#define BGUN_NUMHITHANDLES MAX_PLAYERS
+#endif
+extern struct sndstate *g_BgunAudioHandles[BGUN_NUMHITHANDLES];
 extern struct fireslot g_Fireslots[20];
 extern struct casing g_Casings[20];
 extern struct boltbeam g_BoltBeams[8];
@@ -203,6 +211,9 @@ extern u32 g_SkyStageNum;
 extern bool g_SkyLightningActive;
 extern struct explosion *g_Explosions;
 extern s32 g_MaxExplosions;
+#ifndef PLATFORM_N64
+extern s32 g_MaxExplosionsWanted;
+#endif
 extern struct smoke *g_Smokes;
 extern s32 g_MaxSmokes;
 extern Mtx var800a3448;
@@ -242,7 +253,7 @@ extern RoomNum *g_RoomMtxLinkedRooms;
 extern RoomNum *g_RoomMtxBaseRooms;
 extern f32 *g_RoomMtxScales;
 extern Mtxf *g_RoomMtxMatrices;
-extern struct fileinfo g_FileInfo[NUM_FILES];
+extern struct fileinfo g_FileInfo[NUM_FILES_TOTAL]; // MOD: mods
 extern u8 *g_VtxBuffers[3];
 extern u8 *g_GfxMemPos;
 extern u8 g_GfxActiveBufferIndex;

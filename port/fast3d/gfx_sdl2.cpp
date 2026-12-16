@@ -8,8 +8,16 @@
 
 #include "gfx_window_manager_api.h"
 #include "gfx_screen_config.h"
+#include "gfx_vulkan.h" // MOD: vulkan renderer
+#include <SDL_vulkan.h>
 
 static SDL_Window* wnd;
+// MOD: vulkan renderer - the window made for Vulkan (no OpenGL context): asked for by video.c
+// before the window is made, false again when Vulkan couldn't start (an OpenGL window instead)
+static bool want_vulkan, use_vulkan;
+extern "C" void gfx_sdl_want_vulkan(int on) {
+    want_vulkan = on != 0;
+}
 static SDL_GLContext ctx;
 static SDL_Renderer* renderer;
 static int sdl_to_lus_table[512];
@@ -53,9 +61,84 @@ static void gfx_sdl_set_fullscreen_flag(int32_t mode) {
     }
 }
 
+// MOD: true borderless - Borderless Fullscreen as an ordinary borderless window
+// one pixel taller than the monitor. SDL's "fullscreen desktop" window is a popup
+// exactly the monitor's size, which the OpenGL drivers on Windows take over as if
+// it were exclusive fullscreen: the desktop compositor is bypassed, so Windows'
+// vsync doesn't apply (tearing) and screenshots catch a stale frame. A window
+// that doesn't exactly match the monitor stays composited.
+// Video.BorderlessComposited = 0 gives SDL's own mode back.
+#ifndef PLATFORM_N64
+extern "C" int g_VidBorderlessComposited;
+int g_VidBorderlessComposited = 1;
+static bool own_borderless;
+static int saved_x, saved_y, saved_w, saved_h;
+static bool saved_maximized;
+
+static bool use_own_borderless(void) {
+#ifdef _WIN32
+    return g_VidBorderlessComposited && fullscreen_flag == SDL_WINDOW_FULLSCREEN_DESKTOP;
+#else
+    return false;
+#endif
+}
+
+static void own_borderless_enter(void) {
+    if (own_borderless) {
+        return;
+    }
+    if (SDL_GetWindowFlags(wnd) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) {
+        SDL_SetWindowFullscreen(wnd, 0);
+    }
+    saved_maximized = (SDL_GetWindowFlags(wnd) & SDL_WINDOW_MAXIMIZED) != 0;
+    if (saved_maximized) {
+        SDL_RestoreWindow(wnd);
+    }
+    SDL_GetWindowPosition(wnd, &saved_x, &saved_y);
+    SDL_GetWindowSize(wnd, &saved_w, &saved_h);
+
+    int disp = SDL_GetWindowDisplayIndex(wnd);
+    SDL_Rect r;
+    if (disp < 0 || SDL_GetDisplayBounds(disp, &r) != 0) {
+        SDL_SetWindowFullscreen(wnd, SDL_WINDOW_FULLSCREEN_DESKTOP);
+        return;
+    }
+    SDL_SetWindowBordered(wnd, SDL_FALSE);
+    SDL_SetWindowResizable(wnd, SDL_FALSE);
+    SDL_SetWindowPosition(wnd, r.x, r.y);
+    SDL_SetWindowSize(wnd, r.w, r.h + 1);
+    SDL_RaiseWindow(wnd);
+    own_borderless = true;
+    sysLogPrintf(LOG_NOTE, "SDL: borderless fullscreen as a composited %dx%d window (display %d)", r.w, r.h + 1, disp);
+}
+
+static void own_borderless_leave(void) {
+    if (!own_borderless) {
+        return;
+    }
+    own_borderless = false;
+    SDL_SetWindowBordered(wnd, SDL_TRUE);
+    SDL_SetWindowResizable(wnd, SDL_TRUE);
+    SDL_SetWindowSize(wnd, saved_w, saved_h);
+    SDL_SetWindowPosition(wnd, saved_x, saved_y);
+    if (saved_maximized) {
+        SDL_MaximizeWindow(wnd);
+    }
+}
+#endif
+
 static void set_fullscreen(bool on, bool call_callback) {
     fullscreen_state = on;
+#ifndef PLATFORM_N64
+    if (on && use_own_borderless()) {
+        own_borderless_enter();
+    } else {
+        own_borderless_leave();
+        SDL_SetWindowFullscreen(wnd, on ? fullscreen_flag : 0);
+    }
+#else
     SDL_SetWindowFullscreen(wnd, on ? fullscreen_flag : 0);
+#endif
     if (call_callback && on_fullscreen_changed_callback) {
         on_fullscreen_changed_callback(on);
     }
@@ -128,6 +211,10 @@ static void gfx_sdl_init(const struct GfxWindowInitSettings *set) {
 
     // if fullscreen was requested, start the window in fullscreen right away
     if (set->fullscreen) {
+#ifndef PLATFORM_N64
+        // MOD: true borderless - entered once the window exists (below)
+        if (!use_own_borderless())
+#endif
         flags |= fullscreen_flag;
         fullscreen_state = true;
     }
@@ -171,7 +258,30 @@ static void gfx_sdl_init(const struct GfxWindowInitSettings *set) {
     ctx = NULL;
     u32 vmin = 0, vmaj = 0, vprof = SDL_GL_CONTEXT_PROFILE_COMPATIBILITY;
     const char *vprofstr = "";
-    for (u32 i = verstart; i < verend && !ctx; ++i) {
+
+    // MOD: vulkan renderer - a window for Vulkan, its device and swapchain made with it. If any
+    // of it fails the window goes and an OpenGL one is made as before
+    use_vulkan = false;
+    if (want_vulkan) {
+        if (SDL_Vulkan_LoadLibrary(NULL) != 0) {
+            sysLogPrintf(LOG_WARNING, "SDL: no Vulkan library (%s): using OpenGL", SDL_GetError());
+        } else {
+            wnd = SDL_CreateWindow(set->title, posX, posY, window_width, window_height, (flags & ~SDL_WINDOW_OPENGL) | SDL_WINDOW_VULKAN);
+            if (wnd && gfx_vk_attach_window(wnd)) {
+                use_vulkan = true;
+                sysLogPrintf(LOG_NOTE, "SDL: created a Vulkan window");
+            } else {
+                sysLogPrintf(LOG_WARNING, "SDL: Vulkan could not start%s%s: using OpenGL", wnd ? "" : " (no window: ", wnd ? "" : SDL_GetError());
+                if (wnd) {
+                    SDL_DestroyWindow(wnd);
+                    wnd = nullptr;
+                }
+                SDL_Vulkan_UnloadLibrary();
+            }
+        }
+    }
+
+    for (u32 i = verstart; i < verend && !ctx && !use_vulkan; ++i) {
         vmaj = glver[i][0];
         vmin = glver[i][1];
         vprof = glver[i][2];
@@ -196,18 +306,38 @@ static void gfx_sdl_init(const struct GfxWindowInitSettings *set) {
         }
     }
 
-    if (!wnd || !ctx) {
-        sysFatalError("Could not open SDL window with an OpenGL context of any supported version:\n%s", SDL_GetError());
+    if (use_vulkan) {
+        gfx_vk_set_swap_interval(1);
     } else {
-        sysLogPrintf(LOG_NOTE, "SDL: created GL%d.%d%s context", vmaj, vmin, vprofstr);
-    }
+        if (!wnd || !ctx) {
+            sysFatalError("Could not open SDL window with an OpenGL context of any supported version:\n%s", SDL_GetError());
+        } else {
+            sysLogPrintf(LOG_NOTE, "SDL: created GL%d.%d%s context", vmaj, vmin, vprofstr);
+        }
 
-    SDL_GL_MakeCurrent(wnd, ctx);
-    SDL_GL_SetSwapInterval(1);
+        SDL_GL_MakeCurrent(wnd, ctx);
+        SDL_GL_SetSwapInterval(1);
+    }
 
     SDL_ShowWindow(wnd);
 
+#ifndef PLATFORM_N64
+    if (fullscreen_state && use_own_borderless()) {
+        own_borderless_enter(); // MOD: true borderless
+    }
+#endif
+
     qpc_freq = SDL_GetPerformanceFrequency();
+}
+
+// MOD: render thread - the OpenGL context made current on the calling thread (or let go)
+extern "C" void gfx_sdl_make_current(int on) {
+    if (use_vulkan) {
+        return; // (MOD: vulkan renderer - no context: any thread may draw)
+    }
+    if (SDL_GL_MakeCurrent(wnd, on ? ctx : NULL) != 0) {
+        sysLogPrintf(LOG_WARNING, "SDL: could not %s the GL context on this thread: %s", on ? "take" : "let go of", SDL_GetError());
+    }
 }
 
 static void gfx_sdl_close(void) {
@@ -284,7 +414,11 @@ static void gfx_sdl_set_dimensions(uint32_t width, uint32_t height, int32_t posX
 }
 
 static void gfx_sdl_get_dimensions(uint32_t* width, uint32_t* height, int32_t* posX, int32_t* posY) {
-    SDL_GL_GetDrawableSize(wnd, static_cast<int*>((void*)width), static_cast<int*>((void*)height));
+    if (use_vulkan) {
+        SDL_Vulkan_GetDrawableSize(wnd, static_cast<int*>((void*)width), static_cast<int*>((void*)height)); // MOD: vulkan renderer
+    } else {
+        SDL_GL_GetDrawableSize(wnd, static_cast<int*>((void*)width), static_cast<int*>((void*)height));
+    }
     SDL_GetWindowPosition(wnd, static_cast<int*>(posX), static_cast<int*>(posY));
 }
 
@@ -300,7 +434,11 @@ static void gfx_sdl_handle_events(void) {
                 break;
             case SDL_WINDOWEVENT:
                 if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED) {
-                    SDL_GL_GetDrawableSize(wnd, &window_width, &window_height);
+                    if (use_vulkan) {
+                        SDL_Vulkan_GetDrawableSize(wnd, &window_width, &window_height); // MOD: vulkan renderer
+                    } else {
+                        SDL_GL_GetDrawableSize(wnd, &window_width, &window_height);
+                    }
                     if (!fullscreen_state) {
                         maximized_state = SDL_GetWindowFlags(wnd) & SDL_WINDOW_MAXIMIZED ? true : false;
                     }
@@ -353,11 +491,28 @@ static inline void sync_framerate_with_timer(void) {
     previous_time = t;
 }
 
+extern "C" {
+#include "perflog.h" // MOD: frame-time log
+}
+
+extern "C" volatile int g_RtStep; // MOD: render thread - where it is, for the log (video.c)
+
 static void gfx_sdl_swap_buffers_begin(void) {
     if (target_fps) {
+        g_RtStep = 25;
+        perfBegin(PERF_LIMIT);
         sync_framerate_with_timer();
+        perfEnd(PERF_LIMIT);
     }
-    SDL_GL_SwapWindow(wnd);
+    g_RtStep = 26;
+    perfBegin(PERF_SWAP);
+    if (use_vulkan) {
+        gfx_vk_present(); // MOD: vulkan renderer - the wait for an image, the blit, the present
+    } else {
+        SDL_GL_SwapWindow(wnd);
+    }
+    perfEnd(PERF_SWAP);
+    g_RtStep = 27;
 }
 
 static void gfx_sdl_swap_buffers_end(void) {
@@ -389,10 +544,18 @@ static void gfx_sdl_set_window_title(const char *title) {
 }
 
 static int gfx_sdl_get_swap_interval(void) {
+    if (use_vulkan) {
+        return gfx_vk_get_swap_interval(); // MOD: vulkan renderer
+    }
     return SDL_GL_GetSwapInterval();
 }
 
 static bool gfx_sdl_set_swap_interval(int interval) {
+    if (use_vulkan) {
+        gfx_vk_set_swap_interval(interval); // MOD: vulkan renderer - the swapchain's present mode
+        vsync_enabled = interval != 0;
+        return true;
+    }
     const bool success = SDL_GL_SetSwapInterval(interval) >= 0;
     vsync_enabled = success && (interval != 0);
     if (!success) {

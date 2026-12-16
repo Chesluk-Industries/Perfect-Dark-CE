@@ -1,6 +1,6 @@
 #include <ultra64.h>
 #include "constants.h"
-#ifdef PD_CLIPCHECK
+#ifdef PD_PHYSICS
 #include "clipcheck.h" // MOD: clipping checks
 #endif
 #include "game/bondmove.h"
@@ -29,11 +29,14 @@
 #include "lib/collision.h"
 #include "data.h"
 #include "types.h"
-#ifdef PD_GRAVITY
+#include "game/options.h" // MOD: walk
+#include "lib/joy.h" // MOD: walk
+#ifdef PD_PHYSICS
 #include "gravity.h" // MOD: gravity
 #endif
 #ifndef PLATFORM_N64
 extern f32 fabsf(f32);
+#include "mpextras.h" // MOD: turbo mode
 #endif
 
 void bwalkInit(void)
@@ -207,7 +210,7 @@ s32 bwalkTryMoveUpwards(f32 amount)
 	f32 ymin;
 	f32 radius;
 
-#ifdef PD_CLIPCHECK
+#ifdef PD_PHYSICS
 	// MOD: clipping checks - drawn ceilings stop the head
 	if (clipcheckPlayerCeilingBlocks(amount)) {
 		return CDRESULT_COLLISION;
@@ -225,7 +228,7 @@ s32 bwalkTryMoveUpwards(f32 amount)
 	newpos.z = g_Vars.currentplayer->prop->pos.z;
 
 	types = g_Vars.bondcollisions ? CDTYPE_ALL : CDTYPE_BG;
-#ifdef PD_CLIPCHECK
+#ifdef PD_PHYSICS
 	types = clipcheckPlayerCdTypes(types); // MOD: clipping checks - generated-only collision leaves the game's level tiles out
 #endif
 
@@ -275,7 +278,7 @@ bool bwalkCanMoveUpwards(f32 amount)
 	newpos.z = g_Vars.currentplayer->prop->pos.z;
 
 	types = g_Vars.bondcollisions ? CDTYPE_ALL : CDTYPE_BG;
-#ifdef PD_CLIPCHECK
+#ifdef PD_PHYSICS
 	types = clipcheckPlayerCdTypes(types); // MOD: clipping checks - generated-only collision leaves the game's level tiles out
 #endif
 
@@ -294,7 +297,7 @@ bool bwalkCanMoveUpwards(f32 amount)
 
 	g_Vars.enableslopes = true;
 
-#ifdef PD_CLIPCHECK
+#ifdef PD_PHYSICS
 	// MOD: clipping checks - drawn ceilings and overhangs above (standing up)
 	if (result == CDRESULT_NOCOLLISION && clipcheckPlayerCeilingBlocks(amount)) {
 		result = CDRESULT_COLLISION;
@@ -342,7 +345,7 @@ bool bwalkCalculateNewPosition(struct coord *vel, f32 rotateamount, bool apply, 
 		dstpos.z += vel->z;
 
 		types = g_Vars.bondcollisions ? checktypes : CDTYPE_BG;
-#ifdef PD_CLIPCHECK
+#ifdef PD_PHYSICS
 		types = clipcheckPlayerCdTypes(types); // MOD: clipping checks - generated-only collision leaves the game's level tiles out
 #endif
 
@@ -393,7 +396,7 @@ bool bwalkCalculateNewPosition(struct coord *vel, f32 rotateamount, bool apply, 
 					ymin - g_Vars.currentplayer->prop->pos.y);
 		}
 
-#ifdef PD_CLIPCHECK
+#ifdef PD_PHYSICS
 		// MOD: clipping checks - drawn walls without collision tiles stop the move
 		if (result == CDRESULT_NOCOLLISION
 				&& clipcheckPlayerMoveBlocked(&g_Vars.currentplayer->prop->pos, &dstpos, ymax)) {
@@ -880,7 +883,7 @@ void bwalkUpdateVertical(void)
 		ground = -30000;
 	}
 
-#ifdef PD_CLIPCHECK
+#ifdef PD_PHYSICS
 	// MOD: clipping checks - drawn surfaces without collision tiles can be stood on
 	ground = clipcheckPlayerGround(ground, newinlift);
 #endif
@@ -1024,7 +1027,7 @@ void bwalkUpdateVertical(void)
 			multiplier = 0.277777777f;
 		}
 
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 		multiplier *= gravityPlayerScale(); // MOD: gravity
 #endif
 
@@ -1036,7 +1039,7 @@ void bwalkUpdateVertical(void)
 			newfallspeed = g_Vars.currentplayer->vv_manground - g_Vars.currentplayer->vv_ground;
 			newmanground = g_Vars.currentplayer->vv_ground;
 
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 			fallspeed = sqrtf(g_Vars.currentplayer->bdeltapos.y *
 					g_Vars.currentplayer->bdeltapos.y +
 					(((newfallspeed + newfallspeed) * 0.277777777f * gravityPlayerScale()) / 60.0f) * 60.0f); // MOD: gravity
@@ -1058,7 +1061,7 @@ void bwalkUpdateVertical(void)
 				g_Vars.currentplayer->isfalling = true;
 				g_Vars.currentplayer->fallstart = g_Vars.lvframe60;
 			} else {
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 				// MOD: gravity - the same drop takes longer at low gravity
 				// (1 / sqrt of the scale)
 				f32 gscale = gravityPlayerScale();
@@ -1255,6 +1258,24 @@ void bwalkApplyCrouchSpeed(void)
 		g_Vars.currentplayer->speedforwards *= 0.35f;
 		g_Vars.currentplayer->speedsideways *= 0.35f;
 	}
+#ifndef PLATFORM_N64
+	// MOD: walk - the Walk bind (Shift) held: no faster than a guard walks (a third or so of a run)
+	else if (joyGetButtons(optionsGetContpadNum1(g_Vars.currentplayerstats->mpindex), BUTTON_WALK)) {
+		const f32 walkspeed = 0.4f;
+
+		if (g_Vars.currentplayer->speedforwards > walkspeed) {
+			g_Vars.currentplayer->speedforwards = walkspeed;
+		} else if (g_Vars.currentplayer->speedforwards < -walkspeed) {
+			g_Vars.currentplayer->speedforwards = -walkspeed;
+		}
+
+		if (g_Vars.currentplayer->speedsideways > walkspeed) {
+			g_Vars.currentplayer->speedsideways = walkspeed;
+		} else if (g_Vars.currentplayer->speedsideways < -walkspeed) {
+			g_Vars.currentplayer->speedsideways = -walkspeed;
+		}
+	}
+#endif
 }
 
 void bwalkUpdateCrouchOffsetReal(void)
@@ -1603,6 +1624,13 @@ void bwalk0f0c69b8(void)
 
 	spc0 = spc0 / 353.33331298828f + 1.0f;
 
+#ifndef PLATFORM_N64
+	// MOD: turbo mode - GoldenEye's Turbo Mode (GoldenEye X's Fast Movement): 1.375x, in
+	// place of Fast Movement's 1.25x
+	if (g_Vars.normmplayerisrunning && mpextrasTurboMode()) {
+		spc0 *= 1.375f;
+	} else
+#endif
 	if (g_Vars.normmplayerisrunning && (g_MpSetup.options & MPOPTION_FASTMOVEMENT)) {
 		spc0 *= 1.25f;
 	}
@@ -1704,6 +1732,33 @@ void bwalk0f0c69b8(void)
 		if (speedtheta < 0.0f) {
 			speedtheta = -speedtheta;
 		}
+
+#ifndef PLATFORM_N64
+		{
+			// MOD: high framerates - turning's share of the head bob's speed, averaged over a 60th.
+			// The head bob's animation is what moves the player (its root motion, scaled back to
+			// the walking speed), at the fastest of walking, strafing and turning. Turning comes
+			// from the mouse, which at high framerates gives many frames with no movement between
+			// ones with a lot: crouched (walking at a third), the speed jumped between the two
+			// every frame, the bob kept switching animations, and every switch's root jump was a
+			// step forwards: moving at an angle while turning gave a burst of speed. (At 60 FPS
+			// and below it's the game's, unaveraged.)
+			static f32 smoothedtheta[MAX_PLAYERS];
+			f32 *smoothed = &smoothedtheta[g_Vars.currentplayernum];
+			const f32 frac = g_Vars.lvupdate60freal < 1.0f ? g_Vars.lvupdate60freal : 1.0f;
+
+			*smoothed += (speedtheta - *smoothed) * frac;
+
+			// (back to exactly nothing once turning stops: the average only ever got closer, and
+			// the bob never quite stopped - standing still, the head roll's breathing never
+			// started, it waits for the bob to be still)
+			if (speedtheta == 0 && *smoothed < 0.01f && *smoothed > -0.01f) {
+				*smoothed = 0;
+			}
+
+			speedtheta = *smoothed;
+		}
+#endif
 
 		maxspeed = speedforwards;
 
@@ -1900,6 +1955,7 @@ void bwalk0f0c69b8(void)
 		}
 
 		f0 = sqrtf(f0);
+
 		g_Vars.currentplayer->swayoffset0 += f0 * spb4;
 		g_Vars.currentplayer->swayoffset2 += f0 * spb0;
 	}

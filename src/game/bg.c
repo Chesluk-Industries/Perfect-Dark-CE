@@ -1,4 +1,8 @@
 #include <ultra64.h>
+#ifndef PLATFORM_N64
+#include <stdlib.h> // MOD: prop pool - realloc
+#include <string.h> // MOD: octree culling
+#endif
 #include "constants.h"
 #include "game/debug.h"
 #include "game/dlights.h"
@@ -43,12 +47,16 @@
 #include "data.h"
 #include "gbiex.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modaio.h" // MOD: All in One
+#endif
 #ifndef PLATFORM_N64
 #include "math.h" // MOD: gun blocks glares - by joshuarwood (perfect_dark PR #714)
 #include "preprocess.h"
 #include "system.h"
 #include "video.h"
 #include "platform.h"
+#include "ragdoll.h" // MOD: shots through light beams
 #endif
 
 #define BGCMD_END                               0x00
@@ -87,7 +95,16 @@
 #define VTXBATCHTYPE_OPA 0x01
 #define VTXBATCHTYPE_XLU 0x02
 
-struct drawslot g_BgDrawSlots[61];
+// MOD: draw slots - how many rooms a view draws. The original's 60 ran out where a
+// lot of rooms are in view at once (a solo level's rooftops in the Combat Simulator):
+// the rooms past it weren't drawn, whole parts of the level missing
+#ifdef PLATFORM_N64
+#define BG_DRAWSLOTS 60
+#else
+#define BG_DRAWSLOTS 250
+#endif
+
+struct drawslot g_BgDrawSlots[BG_DRAWSLOTS + 1];
 u8 *g_BgPrimaryData;
 u32 var800a4920;
 u32 g_BgSection3;
@@ -128,7 +145,7 @@ s32 g_NumRoomsWithGlares = 0;
 u32 var8007fc18 = 0x01000100;
 u32 var8007fc1c = 0;
 s32 g_CamRoom = 1;
-struct drawslot *g_BgSpecialDrawSlot = &g_BgDrawSlots[60];
+struct drawslot *g_BgSpecialDrawSlot = &g_BgDrawSlots[BG_DRAWSLOTS];
 s32 g_BgLoadCandidateTimer240 = 0;
 s32 g_BgNumDrawSlots = 0;
 s32 g_BgNumAttemptedDrawSlots = 0;
@@ -194,10 +211,10 @@ void bgSetRoomOnscreen(s32 roomnum, s32 draworder, struct screenbox *box)
 #endif
 
 		if (g_Rooms[roomnum].flags & ROOMFLAG_BBOXHACK) {
-			box->xmin = g_BgDrawSlots[60].box.xmin;
-			box->ymin = g_BgDrawSlots[60].box.ymin;
-			box->xmax = g_BgDrawSlots[60].box.xmax;
-			box->ymax = g_BgDrawSlots[60].box.ymax;
+			box->xmin = g_BgDrawSlots[BG_DRAWSLOTS].box.xmin;
+			box->ymin = g_BgDrawSlots[BG_DRAWSLOTS].box.ymin;
+			box->xmax = g_BgDrawSlots[BG_DRAWSLOTS].box.xmax;
+			box->ymax = g_BgDrawSlots[BG_DRAWSLOTS].box.ymax;
 		}
 
 		if (g_BgFrameCount == g_BgDrawSlotsByRoom[roomnum].updatedframe) {
@@ -219,8 +236,8 @@ void bgSetRoomOnscreen(s32 roomnum, s32 draworder, struct screenbox *box)
 		} else {
 			index = g_BgNumDrawSlots;
 
-			if (index > 59) {
-				index = 59;
+			if (index > BG_DRAWSLOTS - 1) {
+				index = BG_DRAWSLOTS - 1;
 			}
 
 			g_BgDrawSlots[index].roomnum = roomnum;
@@ -244,7 +261,7 @@ void bgSetRoomOnscreen(s32 roomnum, s32 draworder, struct screenbox *box)
 
 			g_BgNumAttemptedDrawSlots++;
 
-			if (g_BgNumAttemptedDrawSlots < 60) {
+			if (g_BgNumAttemptedDrawSlots < BG_DRAWSLOTS) {
 				g_BgNumDrawSlots = g_BgNumAttemptedDrawSlots;
 			}
 
@@ -268,7 +285,7 @@ void bgGetRoomBrightnessRange(s32 roomnum, u8 *min, u8 *max)
 
 struct drawslot *bgGetRoomDrawSlot(s32 roomnum)
 {
-	s32 index = 60;
+	s32 index = BG_DRAWSLOTS;
 
 	if (g_BgFrameCount == g_BgDrawSlotsByRoom[roomnum].updatedframe) {
 		index = g_BgDrawSlotsByRoom[roomnum].slotnum;
@@ -878,13 +895,45 @@ Gfx *bgRenderRoomInXray(Gfx *gdl, s32 roomnum)
 	return gdl;
 }
 
+#ifndef PLATFORM_N64
+/**
+ * MOD: prop pool - the room of each prop on screen (bgRenderScene): the game's 200
+ * on the stack overflowed with more props on screen than that (the Combat Simulator
+ * with many simulants and rooms in view), a crash with no log. One for each prop
+ * there can be.
+ */
+static RoomNum *bgRoomNumsByPropBuffer(void)
+{
+	static RoomNum *buffer = NULL;
+	static s32 capacity = 0;
+	static RoomNum fallback[200];
+
+	if (capacity < g_Vars.maxprops + 1) {
+		RoomNum *grown = realloc(buffer, (g_Vars.maxprops + 1) * sizeof(RoomNum));
+
+		if (grown == NULL) {
+			return fallback;
+		}
+
+		buffer = grown;
+		capacity = g_Vars.maxprops + 1;
+	}
+
+	return buffer;
+}
+#endif
+
 Gfx *bgRenderSceneInXray(Gfx *gdl)
 {
 	RoomNum *roomnumptr;
 	RoomNum *room;
 	s16 i;
 	s32 j;
+#ifdef PLATFORM_N64
 	RoomNum roomnumsbyprop[200];
+#else
+	RoomNum *roomnumsbyprop = bgRoomNumsByPropBuffer(); // MOD: prop pool - one for each prop on screen
+#endif
 	struct prop *prop;
 	struct prop **ptr;
 	s32 k;
@@ -980,15 +1029,19 @@ Gfx *bgRenderScene(Gfx *gdl)
 	s32 firstroomnum = -1;
 	s32 i;
 	s32 roomnum;
+#ifdef PLATFORM_N64
 	RoomNum roomnumsbyprop[200];
+#else
+	RoomNum *roomnumsbyprop = bgRoomNumsByPropBuffer(); // MOD: prop pool - one for each prop on screen
+#endif
 	struct prop **ptr;
 	struct drawslot *thing;
 	RoomNum *roomnumptr;
 	struct prop *prop;
 	s16 tmp;
 	RoomNum *room;
-	s16 roomorder[60];
-	RoomNum roomnums[60];
+	s16 roomorder[BG_DRAWSLOTS];
+	RoomNum roomnums[BG_DRAWSLOTS];
 
 #ifdef PLATFORM_N64
 	g_NumRoomsWithGlares = 0;
@@ -1042,6 +1095,9 @@ Gfx *bgRenderScene(Gfx *gdl)
 				|| stagenum == g_Stages[STAGEINDEX_EXTRACTION].id
 				|| stagenum == g_Stages[STAGEINDEX_MBR].id
 				|| stagenum == g_Stages[STAGEINDEX_TEST_OLD].id
+#ifdef PD_MODS
+				|| modaioIsSuburb(stagenum) // MOD: All in One - Suburb's sky (as Defection's)
+#endif
 				|| stagenum == g_Stages[STAGEINDEX_ATTACKSHIP].id)) {
 		gdl = envStopFog(gdl);
 		gdl = vi0000ab78(gdl);
@@ -1066,6 +1122,12 @@ Gfx *bgRenderScene(Gfx *gdl)
 			roomnum = 0x71;
 		}
 
+#ifdef PD_MODS
+		if (modaioIsSuburb(stagenum)) {
+			roomnum = 0x01; // MOD: All in One - Suburb's sky room
+		}
+#endif
+
 #ifndef PLATFORM_N64
 		// MOD: co-op effects - the star field in co-op/counter-op too
 		if ((PLAYERCOUNT() == 1 || !g_Vars.normmplayerisrunning)
@@ -1077,6 +1139,9 @@ Gfx *bgRenderScene(Gfx *gdl)
 					|| stagenum == STAGE_TEST_OLD
 					|| stagenum == STAGE_INFILTRATION
 					|| stagenum == STAGE_ESCAPE
+#ifdef PD_MODS
+					|| modaioIsSuburb(stagenum) // MOD: All in One - Suburb's stars
+#endif
 					|| stagenum == STAGE_ATTACKSHIP)) {
 			gdl = text0f153628(gdl);
 
@@ -1185,8 +1250,16 @@ Gfx *bgRenderScene(Gfx *gdl)
 	if (getVar80084040() && g_Vars.currentplayer->visionmode != VISIONMODE_XRAY) {
 		for (i = 0; i < g_BgNumDrawSlots; i++) {
 			roomnum = roomnums[i];
+#ifndef PLATFORM_N64
+			// MOD: decal scissor - within the room's box, as its surfaces were drawn
+			thing = &g_BgDrawSlots[roomnum];
+			gdl = bgScissorWithinViewportF(gdl, thing->box.xmin, thing->box.ymin, thing->box.xmax, thing->box.ymax);
+#endif
 			gdl = wallhitRenderBgHits(g_BgDrawSlots[roomnum].roomnum, gdl);
 		}
+#ifndef PLATFORM_N64
+		gdl = bgScissorToViewport(gdl);
+#endif
 	}
 
 	if (1);
@@ -1203,7 +1276,13 @@ Gfx *bgRenderScene(Gfx *gdl)
 		gdl = envStartFog(gdl, true);
 
 		if (debugIsBgRenderingEnabled() && getVar80084040()) {
+#ifndef PLATFORM_N64
+			gSPXluDepthEXT(gdl++, true); // MOD: level translucency depth
+#endif
 			gdl = bgRenderRoomXlu(gdl, thing->roomnum);
+#ifndef PLATFORM_N64
+			gSPXluDepthEXT(gdl++, false);
+#endif
 		}
 
 		gSPMatrix(gdl++, osVirtualToPhysical(camGetPerspectiveMtxL()), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_PROJECTION);
@@ -1706,6 +1785,7 @@ void bgBuildTables(s32 stagenum)
 		g_Rooms[i].vtxbatches = NULL;
 #ifndef PLATFORM_N64
 		g_Rooms[i].shinyxlumask = NULL; // MOD: shiny alpha fix
+		g_Rooms[i].octree = NULL; // MOD: octree culling
 #endif
 		g_Rooms[i].numlights = 0;
 		g_Rooms[i].lightindex = 0;
@@ -2238,6 +2318,28 @@ Gfx *bgScissorToViewport(Gfx *gdl)
 			g_Vars.currentplayer->viewleft + g_Vars.currentplayer->viewwidth,
 			g_Vars.currentplayer->viewtop + g_Vars.currentplayer->viewheight);
 }
+
+#ifndef PLATFORM_N64
+/**
+ * MOD: decal scissor - a room's decals are kept to where the room is drawn: its screen box (the
+ * portals it's seen through), as its own surfaces are. Drawn over the whole view, a decal of a
+ * room seen through a doorway was drawn beyond the doorway too, over what's there (and the
+ * level holds no depth for what's behind a portal's edges). drawn: false if the room isn't
+ * drawn this frame (nothing is set then)
+ */
+Gfx *bgScissorToRoomEXT(Gfx *gdl, s32 roomnum, bool *drawn)
+{
+	if (roomnum > 0 && roomnum < g_Vars.roomcount && g_BgDrawSlotsByRoom[roomnum].updatedframe == g_BgFrameCount) {
+		struct drawslot *slot = &g_BgDrawSlots[g_BgDrawSlotsByRoom[roomnum].slotnum];
+
+		*drawn = true;
+		return bgScissorWithinViewportF(gdl, slot->box.xmin, slot->box.ymin, slot->box.xmax, slot->box.ymax);
+	}
+
+	*drawn = false;
+	return gdl;
+}
+#endif
 
 Gfx *bgScissorWithinViewportF(Gfx *gdl, f32 viewleft, f32 viewtop, f32 viewright, f32 viewbottom)
 {
@@ -3088,9 +3190,24 @@ const char var7f1b7564[] = " Failed 2 - Crossed portal %d";
 const char var7f1b7584[] = " Failed 1 - Crossed portal %d";
 const char var7f1b75a4[] = " Passed";
 
+#ifndef PLATFORM_N64
+static void bgFreeRoomOctree(s32 roomnum); // MOD: octree culling
+s32 g_BgUnloadingUndrawn = false; // MOD: render thread - a room unloaded that was never drawn
+#endif
+
 void bgUnloadRoom(s32 roomnum)
 {
 	u32 size;
+
+#ifndef PLATFORM_N64
+	// MOD: render thread - a room out of view for a while (or, after a long hitch, any
+	// room not in this frame's view) is unloaded while the renderer can still be drawing
+	// the last frame, which may have it: done with that frame first, or its display lists
+	// were read from freed memory (a crash, "Unknown GBI opcode")
+	if (g_Rooms[roomnum].gfxdata && !g_BgUnloadingUndrawn) {
+		videoRenderSync();
+	}
+#endif
 
 	if (g_Rooms[roomnum].vtxbatches) {
 #ifdef PLATFORM_N64
@@ -3107,6 +3224,8 @@ void bgUnloadRoom(s32 roomnum)
 		sysMemFree(g_Rooms[roomnum].shinyxlumask);
 		g_Rooms[roomnum].shinyxlumask = NULL;
 	}
+
+	bgFreeRoomOctree(roomnum); // MOD: octree culling (built from the vtx batches just freed)
 #endif
 
 	if (g_Rooms[roomnum].gfxdatalen > 0) {
@@ -3239,6 +3358,471 @@ void bgTickRooms(void)
 	}
 }
 
+#ifndef PLATFORM_N64
+/**
+ * MOD: octree culling - by murkantor (Perfect Dark Kai). A big room (outdoors,
+ * or with many vertex batches) gets an octree of its vertex batches when it
+ * loads; each render pass drops the batches outside the room's portal-clipped
+ * screen box, so only what can show is sent to the renderer. A leaf with some
+ * batches culled is drawn from a filtered copy in the frame's memory (its state
+ * commands all kept); the room's own display lists and geometry are never
+ * changed, so collision (ragdolls, clipping checks) is unaffected.
+ * Video.OctreeCulling = 0 turns it off.
+ */
+#define BG_OCTREE_LEAF_THRESHOLD 8  // batches a node keeps before it's split
+#define BG_OCTREE_MAX_DEPTH      6
+#define BG_OCTREE_AUTOBATCHES    64 // a room with more batches than this is culled whatever its flags
+
+s32 g_BgOctreeCulling = true;
+
+struct bgoctreenode {
+	f32 bbmin[3];      // the subtree's bounding box (world)
+	f32 bbmax[3];
+	s32 children[8];   // -1: none
+	s32 firstbatch;    // into bgoctree.batchindices
+	s32 numbatches;    // the batches kept at this node itself
+};
+
+struct bgoctree {
+	struct bgoctreenode *nodes;
+	s32 *batchindices;
+	s32 numnodes;
+};
+
+struct bgoctreebuild {
+	struct bgoctreenode *nodes;
+	s32 numnodes;
+	s32 maxnodes;
+	s32 *batchnode; // each batch's node
+	struct vtxbatch *batches;
+};
+
+static u8 *g_BgCullVisible = NULL; // this pass's per-batch visibility (NULL: not culled)
+static s32 g_BgCullRoom = -1;
+
+static bool bgOctreeWanted(struct room *room)
+{
+	return g_BgOctreeCulling && room->numvtxbatches > 0
+		&& ((room->flags & ROOMFLAG_OUTDOORS) || room->numvtxbatches > BG_OCTREE_AUTOBATCHES);
+}
+
+static s32 bgOctreeNewNode(struct bgoctreebuild *b)
+{
+	struct bgoctreenode *node;
+	s32 i;
+
+	if (b->numnodes >= b->maxnodes) {
+		return -1;
+	}
+
+	node = &b->nodes[b->numnodes];
+	node->bbmin[0] = node->bbmin[1] = node->bbmin[2] = 1.0e30f;
+	node->bbmax[0] = node->bbmax[1] = node->bbmax[2] = -1.0e30f;
+
+	for (i = 0; i < 8; i++) {
+		node->children[i] = -1;
+	}
+
+	node->firstbatch = 0;
+	node->numbatches = 0;
+
+	return b->numnodes++;
+}
+
+static s32 bgOctreeOctantOf(struct vtxbatch *batch, f32 *gc)
+{
+	return ((batch->bbmin.x + batch->bbmax.x) * 0.5f >= gc[0] ? 1 : 0)
+		| ((batch->bbmin.y + batch->bbmax.y) * 0.5f >= gc[1] ? 2 : 0)
+		| ((batch->bbmin.z + batch->bbmax.z) * 0.5f >= gc[2] ? 4 : 0);
+}
+
+static void bgOctreeGrow(struct bgoctreenode *node, const f32 *bbmin, const f32 *bbmax)
+{
+	s32 i;
+
+	for (i = 0; i < 3; i++) {
+		if (bbmin[i] < node->bbmin[i]) node->bbmin[i] = bbmin[i];
+		if (bbmax[i] > node->bbmax[i]) node->bbmax[i] = bbmax[i];
+	}
+}
+
+// the batches stay at this node (a leaf, or what couldn't be split)
+static void bgOctreeKeep(struct bgoctreebuild *b, s32 me, s32 *cand, s32 m)
+{
+	s32 k;
+
+	for (k = 0; k < m; k++) {
+		b->batchnode[cand[k]] = me;
+		bgOctreeGrow(&b->nodes[me], b->batches[cand[k]].bbmin.f, b->batches[cand[k]].bbmax.f);
+	}
+
+	b->nodes[me].numbatches += m;
+}
+
+/**
+ * Splits the candidate batches into octants by their centre. Returns the node,
+ * or -1 when the node pool is used up (the caller keeps them: coarser culling,
+ * still correct). A node's box is the union of its whole subtree.
+ */
+static s32 bgOctreeBuildNode(struct bgoctreebuild *b, f32 *gmin, f32 *gmax, s32 *cand, s32 m, s32 depth)
+{
+	s32 me = bgOctreeNewNode(b);
+	s32 count[8] = {0};
+	s32 start[8];
+	s32 fill[8];
+	s32 nonempty = 0;
+	s32 *tmp = NULL;
+	f32 gc[3];
+	s32 k;
+	s32 o;
+
+	if (me < 0) {
+		return -1;
+	}
+
+	gc[0] = (gmin[0] + gmax[0]) * 0.5f;
+	gc[1] = (gmin[1] + gmax[1]) * 0.5f;
+	gc[2] = (gmin[2] + gmax[2]) * 0.5f;
+
+	if (m > BG_OCTREE_LEAF_THRESHOLD && depth < BG_OCTREE_MAX_DEPTH) {
+		for (k = 0; k < m; k++) {
+			count[bgOctreeOctantOf(&b->batches[cand[k]], gc)]++;
+		}
+
+		for (o = 0; o < 8; o++) {
+			nonempty += count[o] != 0;
+		}
+
+		// (all in one octant: splitting wouldn't separate them)
+		tmp = nonempty > 1 ? sysMemAlloc(m * sizeof(s32)) : NULL;
+	}
+
+	if (tmp == NULL) {
+		bgOctreeKeep(b, me, cand, m);
+		return me;
+	}
+
+	for (o = 0, k = 0; o < 8; o++) {
+		start[o] = fill[o] = k;
+		k += count[o];
+	}
+
+	for (k = 0; k < m; k++) {
+		o = bgOctreeOctantOf(&b->batches[cand[k]], gc);
+		tmp[fill[o]++] = cand[k];
+	}
+
+	for (o = 0; o < 8; o++) {
+		f32 cmin[3];
+		f32 cmax[3];
+		s32 child;
+
+		if (count[o] == 0) {
+			continue;
+		}
+
+		cmin[0] = (o & 1) ? gc[0] : gmin[0];
+		cmax[0] = (o & 1) ? gmax[0] : gc[0];
+		cmin[1] = (o & 2) ? gc[1] : gmin[1];
+		cmax[1] = (o & 2) ? gmax[1] : gc[1];
+		cmin[2] = (o & 4) ? gc[2] : gmin[2];
+		cmax[2] = (o & 4) ? gmax[2] : gc[2];
+
+		// (b->nodes is never reallocated: &b->nodes[me] stays valid)
+		child = bgOctreeBuildNode(b, cmin, cmax, &tmp[start[o]], count[o], depth + 1);
+
+		if (child < 0) {
+			bgOctreeKeep(b, me, &tmp[start[o]], count[o]);
+		} else {
+			b->nodes[me].children[o] = child;
+			bgOctreeGrow(&b->nodes[me], b->nodes[child].bbmin, b->nodes[child].bbmax);
+		}
+	}
+
+	sysMemFree(tmp);
+
+	return me;
+}
+
+static void bgBuildRoomOctree(s32 roomnum)
+{
+	struct room *room = &g_Rooms[roomnum];
+	struct bgoctreebuild build;
+	struct bgoctree *tree = NULL;
+	s32 n = room->numvtxbatches;
+	s32 *cand;
+	s32 i;
+
+	if (room->octree || room->vtxbatches == NULL || n <= 0) {
+		return;
+	}
+
+	build.numnodes = 0;
+	build.maxnodes = n * 2 + 32;
+	build.batches = room->vtxbatches;
+	build.nodes = sysMemAlloc(build.maxnodes * sizeof(struct bgoctreenode));
+	build.batchnode = sysMemAlloc(n * sizeof(s32));
+	cand = sysMemAlloc(n * sizeof(s32));
+
+	if (build.nodes && build.batchnode && cand) {
+		for (i = 0; i < n; i++) {
+			cand[i] = i;
+		}
+
+		// the root: the room's box (the batches' space)
+		bgOctreeBuildNode(&build, room->bbmin, room->bbmax, cand, n, 0);
+
+		tree = sysMemAlloc(sizeof(struct bgoctree));
+
+		if (tree) {
+			tree->numnodes = build.numnodes;
+			tree->nodes = sysMemAlloc(build.numnodes * sizeof(struct bgoctreenode));
+			tree->batchindices = sysMemAlloc(n * sizeof(s32));
+
+			s32 *fill = sysMemAlloc(build.numnodes * sizeof(s32));
+
+			if (tree->nodes && tree->batchindices && fill) {
+				s32 acc = 0;
+
+				memcpy(tree->nodes, build.nodes, build.numnodes * sizeof(struct bgoctreenode));
+
+				// each node's batches together
+				for (i = 0; i < build.numnodes; i++) {
+					tree->nodes[i].firstbatch = fill[i] = acc;
+					acc += tree->nodes[i].numbatches;
+				}
+
+				for (i = 0; i < n; i++) {
+					tree->batchindices[fill[build.batchnode[i]]++] = i;
+				}
+
+				room->octree = tree;
+			}
+
+			sysMemFree(fill);
+
+			if (room->octree == NULL) {
+				sysMemFree(tree->nodes);
+				sysMemFree(tree->batchindices);
+				sysMemFree(tree);
+			}
+		}
+	}
+
+	sysMemFree(build.nodes);
+	sysMemFree(build.batchnode);
+	sysMemFree(cand);
+}
+
+static void bgFreeRoomOctree(s32 roomnum)
+{
+	struct bgoctree *tree = g_Rooms[roomnum].octree;
+
+	if (tree) {
+		sysMemFree(tree->nodes);
+		sysMemFree(tree->batchindices);
+		sysMemFree(tree);
+		g_Rooms[roomnum].octree = NULL;
+	}
+}
+
+// a box is off the screen box when all 8 corners are past one of its sides (as bgIsBboxOverlapping's test)
+static bool bgOctreeBoxOnScreen(const f32 *bbmin, const f32 *bbmax, struct screenbox *screen)
+{
+	s32 numbehind = 0, numfar = 0, numleft = 0, numright = 0, numbelow = 0, numabove = 0;
+	struct coord corner;
+	struct coord pos;
+	s32 i;
+
+	for (i = 0; i < 8; i++) {
+		corner.x = (i & 1) ? bbmin[0] : bbmax[0];
+		corner.y = (i & 2) ? bbmin[1] : bbmax[1];
+		corner.z = (i & 4) ? bbmin[2] : bbmax[2];
+
+		if (bg3dPosTo2dPos(&corner, &pos) == 0) {
+			// behind the camera
+			if (g_BgSnake.zrange.far <= -pos.z) numfar++;
+			if (pos.x > screen->xmin) numleft++;
+			if (pos.x < screen->xmax) numright++;
+			if (pos.y > screen->ymin) numbelow++;
+			if (pos.y < screen->ymax) numabove++;
+			numbehind++;
+		} else {
+			if (g_BgSnake.zrange.far <= -pos.z) numfar++;
+			if (pos.x < screen->xmin) numleft++;
+			else if (pos.x > screen->xmax) numright++;
+			if (pos.y < screen->ymin) numbelow++;
+			else if (pos.y > screen->ymax) numabove++;
+		}
+	}
+
+	// MOD: octree culling - a box reaching behind the camera is kept: its corners behind
+	// project to mirrored, unbounded points, so the sides test could cut away a part
+	// near the camera (the floor or roof under and around the player)
+	if (numbehind > 0) {
+		return numbehind != 8 && numfar != 8;
+	}
+
+	return numfar != 8 && numleft != 8 && numright != 8 && numbelow != 8 && numabove != 8;
+}
+
+static void bgOctreeMarkNode(struct bgoctree *tree, s32 nodeidx, u8 *visible, struct screenbox *screen)
+{
+	struct bgoctreenode *node = &tree->nodes[nodeidx];
+	s32 i;
+
+	if (!bgOctreeBoxOnScreen(node->bbmin, node->bbmax, screen)) {
+		return; // the whole subtree
+	}
+
+	for (i = 0; i < node->numbatches; i++) {
+		visible[tree->batchindices[node->firstbatch + i]] = 1;
+	}
+
+	for (i = 0; i < 8; i++) {
+		if (node->children[i] >= 0) {
+			bgOctreeMarkNode(tree, node->children[i], visible, screen);
+		}
+	}
+}
+
+// the room's visible batches this pass, against its portal-clipped draw-slot box
+static void bgCullBeginPass(s32 roomnum)
+{
+	struct room *room = &g_Rooms[roomnum];
+	s32 n = room->numvtxbatches;
+	u8 *visible;
+
+	g_BgCullVisible = NULL;
+	g_BgCullRoom = -1;
+
+	if (!bgOctreeWanted(room)) {
+		return;
+	}
+
+	if (room->octree == NULL) {
+		bgBuildRoomOctree(roomnum);
+
+		if (room->octree == NULL) {
+			return;
+		}
+	}
+
+	if (gfxGetFreeVtx() < (u32) ALIGN16(n)) {
+		return;
+	}
+
+	visible = gfxAllocate(n);
+	memset(visible, 0, n);
+	bgOctreeMarkNode(room->octree, 0, visible, &bgGetRoomDrawSlot(roomnum)->box);
+
+	g_BgCullVisible = visible;
+	g_BgCullRoom = roomnum;
+}
+
+static void bgCullEndPass(void)
+{
+	g_BgCullVisible = NULL;
+	g_BgCullRoom = -1;
+}
+
+// a leaf's first batch: the k-th G_VTX in the leaf is vtxbatches[start + k], or -1
+static s32 bgFindLeafBatchStart(s32 roomnum, Gfx *gdl)
+{
+	struct vtxbatch *batches = g_Rooms[roomnum].vtxbatches;
+	s32 numbatches = g_Rooms[roomnum].numvtxbatches;
+	static s32 hintroom = -1; // (leaves come in order: the search goes on from the last one)
+	static s32 hintidx = 0;
+	s32 pass;
+	s32 i;
+
+	if (batches == NULL) {
+		return -1;
+	}
+
+	if (roomnum != hintroom || hintidx >= numbatches) {
+		hintroom = roomnum;
+		hintidx = 0;
+	}
+
+	for (pass = 0; pass < 2; pass++) {
+		for (i = pass ? 0 : hintidx; i < (pass ? hintidx : numbatches); i++) {
+			if (batches[i].gdl == gdl) {
+				hintidx = i;
+				return i;
+			}
+		}
+	}
+
+	return -1;
+}
+
+/**
+ * A room leaf without its culled batches' G_VTX/G_TRI* (every other command
+ * kept). All visible: the leaf itself; none: nothing; some: a filtered copy in
+ * the frame's memory (the leaf itself if there's no room for it).
+ */
+static Gfx *bgEmitLeafCulled(Gfx *gdl, s32 roomnum, Gfx *src)
+{
+	struct vtxbatch *batches = g_Rooms[roomnum].vtxbatches;
+	s32 numbatches = g_Rooms[roomnum].numvtxbatches;
+	s32 startidx = bgFindLeafBatchStart(roomnum, src);
+	s32 numvisible = 0;
+	s32 numinleaf = 0;
+	s32 numcmds;
+	s32 cursor;
+	bool culled = false;
+	Gfx *out;
+	s32 i;
+
+	if (startidx >= 0) {
+		for (i = 0, cursor = startidx; src[i].dma.cmd != G_ENDDL; i++) {
+			if (src[i].dma.cmd == G_VTX && cursor < numbatches && batches[cursor].gdl == src) {
+				numvisible += g_BgCullVisible[cursor++] != 0;
+				numinleaf++;
+			}
+		}
+
+		numcmds = i;
+
+		if (numvisible == 0 && numinleaf > 0) {
+			return gdl;
+		}
+	}
+
+	if (startidx < 0 || numvisible == numinleaf || gfxGetFreeVtx() < (u32) ((numcmds + 1) * sizeof(Gfx))) {
+		gSPDisplayList(gdl++, OS_PHYSICAL_TO_K0(src));
+		return gdl;
+	}
+
+	out = gfxAllocate((numcmds + 1) * sizeof(Gfx));
+	gSPDisplayList(gdl++, OS_PHYSICAL_TO_K0(out));
+
+	for (i = 0, cursor = startidx; src[i].dma.cmd != G_ENDDL; i++) {
+		u32 cmd = src[i].dma.cmd;
+
+		if (cmd == G_VTX) {
+			culled = true;
+
+			if (cursor < numbatches && batches[cursor].gdl == src) {
+				culled = !g_BgCullVisible[cursor++];
+			}
+		} else if (cmd != G_TRI1 && cmd != G_TRI4) {
+			*out++ = src[i]; // state: always kept
+			continue;
+		}
+
+		if (!culled) {
+			*out++ = src[i];
+		}
+	}
+
+	gSPEndDisplayList(out++);
+
+	return gdl;
+}
+#endif
+
 Gfx *bgRenderRoomPass(Gfx *gdl, s32 roomnum, struct roomblock *block, bool arg3)
 {
 	uintptr_t v0;
@@ -3273,6 +3857,11 @@ Gfx *bgRenderRoomPass(Gfx *gdl, s32 roomnum, struct roomblock *block, bool arg3)
 
 		gSPSegment(gdl++, SPSEGMENT_BG_COL, OS_PHYSICAL_TO_K0(v0));
 
+#ifndef PLATFORM_N64
+		if (g_BgCullVisible && g_BgCullRoom == roomnum) {
+			gdl = bgEmitLeafCulled(gdl, roomnum, block->gdl); // MOD: octree culling
+		} else
+#endif
 		gSPDisplayList(gdl++, OS_PHYSICAL_TO_K0(block->gdl));
 
 		if (arg3) {
@@ -3332,7 +3921,13 @@ Gfx *bgRenderRoomOpaque(Gfx *gdl, s32 roomnum)
 	gdl = roomApplyMtx(gdl, roomnum);
 
 	gdl = lightsSetForRoom(gdl, roomnum);
+#ifndef PLATFORM_N64
+	bgCullBeginPass(roomnum); // MOD: octree culling
+#endif
 	gdl = bgRenderRoomPass(gdl, roomnum, g_Rooms[roomnum].gfxdata->opablocks, true);
+#ifndef PLATFORM_N64
+	bgCullEndPass();
+#endif
 	gdl = lightsSetDefault(gdl);
 
 	g_Rooms[roomnum].loaded240 = 1;
@@ -3362,7 +3957,13 @@ Gfx *bgRenderRoomXlu(Gfx *gdl, s32 roomnum)
 		if (g_Rooms[roomnum].gfxdata);
 
 		gdl = roomApplyMtx(gdl, roomnum);
+#ifndef PLATFORM_N64
+		bgCullBeginPass(roomnum); // MOD: octree culling
+#endif
 		gdl = bgRenderRoomPass(gdl, roomnum, g_Rooms[roomnum].gfxdata->xlublocks, true);
+#ifndef PLATFORM_N64
+		bgCullEndPass();
+#endif
 
 		g_Rooms[roomnum].loaded240 = 1;
 	} else {
@@ -4850,6 +5451,17 @@ bool bgTestHitInVtxBatch(struct coord *arg0, struct coord *arg1, struct coord *a
 												hit = false;
 											}
 
+#ifdef PD_PHYSICS
+											// MOD: shots through light beams - a translucent surface the
+											// player walks through (a light beam with a surface of its own
+											// given to its texture: a data folder map's [surfaces]) doesn't
+											// stop shots either
+											if (hit && batch->type == VTXBATCHTYPE_XLU
+													&& ragdollShotPassesTri(iter, triref, &point1->x, &point2->x, &point3->x)) {
+												hit = false;
+											}
+#endif
+
 											if (hit) {
 												lowestsqdist = sqdist;
 
@@ -5832,12 +6444,12 @@ void bgTickPortalsXray(void)
 	g_BgNumDrawSlots = 0;
 	g_BgNumAttemptedDrawSlots = 0;
 
-	g_BgDrawSlots[60].roomnum = -1;
-	g_BgDrawSlots[60].draworder = 255;
-	g_BgDrawSlots[60].box.xmin = xmin;
-	g_BgDrawSlots[60].box.ymin = ymin;
-	g_BgDrawSlots[60].box.xmax = xmax;
-	g_BgDrawSlots[60].box.ymax = ymax;
+	g_BgDrawSlots[BG_DRAWSLOTS].roomnum = -1;
+	g_BgDrawSlots[BG_DRAWSLOTS].draworder = 255;
+	g_BgDrawSlots[BG_DRAWSLOTS].box.xmin = xmin;
+	g_BgDrawSlots[BG_DRAWSLOTS].box.ymin = ymin;
+	g_BgDrawSlots[BG_DRAWSLOTS].box.xmax = xmax;
+	g_BgDrawSlots[BG_DRAWSLOTS].box.ymax = ymax;
 
 	g_BgMaxDrawOrder = 0;
 	g_BgMinDrawOrder = 0x7fff;
@@ -5854,7 +6466,7 @@ void bgTickPortalsXray(void)
 			if (1);
 			if (1);
 
-			if (index < 60) {
+			if (index < BG_DRAWSLOTS) {
 				f32 x;
 				f32 y;
 				f32 z;
@@ -6275,16 +6887,16 @@ void bgTickPortals(void)
 		g_BgNumAttemptedDrawSlots = 0;
 		g_BgMaxDrawOrder = 0;
 		g_BgMinDrawOrder = 32767;
-		g_BgDrawSlots[60].roomnum = -1;
-		g_BgDrawSlots[60].draworder = 255;
+		g_BgDrawSlots[BG_DRAWSLOTS].roomnum = -1;
+		g_BgDrawSlots[BG_DRAWSLOTS].draworder = 255;
 		g_BgSnake.count = 0;
 		g_BgSnake.headindex = 0;
 		g_BgSnake.tailindex = 0;
 		g_BgRoomTestsDisabled = false;
-		g_BgDrawSlots[60].box.xmin = box.xmin;
-		g_BgDrawSlots[60].box.ymin = box.ymin;
-		g_BgDrawSlots[60].box.xmax = box.xmax;
-		g_BgDrawSlots[60].box.ymax = box.ymax;
+		g_BgDrawSlots[BG_DRAWSLOTS].box.xmin = box.xmin;
+		g_BgDrawSlots[BG_DRAWSLOTS].box.ymin = box.ymin;
+		g_BgDrawSlots[BG_DRAWSLOTS].box.xmax = box.xmax;
+		g_BgDrawSlots[BG_DRAWSLOTS].box.ymax = box.ymax;
 
 		bgCmdExecute(g_BgCommands);
 
@@ -6295,7 +6907,11 @@ void bgTickPortals(void)
 							&& ((g_StageIndex != STAGEINDEX_INFILTRATION && g_StageIndex != STAGEINDEX_RESCUE && g_StageIndex != STAGEINDEX_ESCAPE) || room != 0xf)
 							&& (g_StageIndex != STAGEINDEX_SKEDARRUINS || room != 0x02)
 							&& ((g_StageIndex != STAGEINDEX_DEFECTION && g_StageIndex != STAGEINDEX_EXTRACTION) || room != 0x01)
-							&& (g_StageIndex != STAGEINDEX_ATTACKSHIP || room != 0x71)) {
+							&& (g_StageIndex != STAGEINDEX_ATTACKSHIP || room != 0x71)
+#ifdef PD_MODS
+							&& (!modaioIsSuburb(g_Vars.stagenum) || room != 0x01) // MOD: All in One - Suburb's sky room
+#endif
+							) {
 						bgSetRoomOnscreen(room, 0, &box);
 					}
 				}
@@ -6309,6 +6925,7 @@ void bgTickPortals(void)
 				bgAddToSnake(g_CamRoom, g_CamRoom, 1, &box);
 
 				while (bgTryConsumeSnake());
+
 			}
 		}
 

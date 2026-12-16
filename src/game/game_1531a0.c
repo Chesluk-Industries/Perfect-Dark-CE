@@ -14,6 +14,23 @@
 #include "data.h"
 #include "types.h"
 #include "platform.h"
+#ifndef PLATFORM_N64
+#include "modjpn.h" // MOD: japanese text
+#include "modlang.h" // MOD: languages
+#include "modjpntext.h"
+#endif
+#ifdef PD_HDTEXT
+#include "hdtext.h" // MOD: hd text
+#define HDTEXT_HOOKS 1
+#endif
+
+// MOD: languages - the PAL version's text code (accented letters, one byte each) in the
+// NTSC build too, for the PAL ROM's languages (modlang.c); with the game's English the same
+#if VERSION >= VERSION_PAL_BETA || defined(MODLANG)
+#define TEXT_PALCODE 1
+#else
+#define TEXT_PALCODE 0
+#endif
 
 #define SPACE_WIDTH 5
 
@@ -146,6 +163,118 @@ u32 var8007fbc4 = 0xffffff00;
 s32 g_HudCenter = HUDCENTER_NONE;
 u32 g_HudAlignModeL = G_ASPECT_LEFT_EXT;
 u32 g_HudAlignModeR = G_ASPECT_RIGHT_EXT;
+
+#ifndef PLATFORM_N64
+#include "game/options.h"
+#include "video.h"
+
+// MOD: split-screen menu scissor - a menu x (4:3 units about the screen's middle, in pixels)
+// as a plain screen x
+bool g_MenuScissorPlain = false;
+s32 g_MenuAspectSide = 0;
+
+s32 menuScissorPlainX(s32 x)
+{
+	const f32 s = SCREEN_ASPECT / videoGetAspect();
+	const f32 w = viGetWidth();
+
+	if (!g_MenuScissorPlain) {
+		return x;
+	}
+
+	if (g_MenuAspectSide < 0) {
+		return x * s;
+	}
+
+	if (g_MenuAspectSide > 0) {
+		return w - (w - x) * s;
+	}
+
+	return w * 0.5f + (x - w * 0.5f) * s;
+}
+
+// MOD: split-screen menu aspect - which side of the screen a player's window is against (a window
+// as wide as the screen: the middle)
+s32 menuAspectSideForPlayer(s32 playernum)
+{
+	struct player *player = playernum >= 0 && playernum < MAX_PLAYERS ? g_Vars.players[playernum] : NULL;
+
+	if (player == NULL || PLAYERCOUNT() < 2 || player->viewwidth >= viGetWidth() - 1) {
+		return 0;
+	}
+
+	if (player->viewleft <= 1) {
+		return -1;
+	}
+
+	if (player->viewleft + player->viewwidth >= viGetWidth() - 1) {
+		return 1;
+	}
+
+	return 0;
+}
+
+u32 menuAspectMode(void)
+{
+	return g_MenuAspectSide < 0 ? G_ASPECT_LEFT_EXT : g_MenuAspectSide > 0 ? G_ASPECT_RIGHT_EXT : G_ASPECT_CENTER_EXT;
+}
+
+// A plain screen x (the screen width in the same units) in the menus' 4:3 units, for a window
+// against that side
+f32 menuAspectMapX(f32 x, f32 width, s32 side)
+{
+	const f32 k = videoGetAspect() / SCREEN_ASPECT;
+
+	if (side < 0) {
+		return x * k;
+	}
+
+	if (side > 0) {
+		return width - (width - x) * k;
+	}
+
+	return width * 0.5f + (x - width * 0.5f) * k;
+}
+
+// MOD: split-screen hud aspect - the aspect mode for HUD drawn against a player's window's left
+// or right edge, so it isn't stretched on a wide screen: as the single player HUD (HUD Centering)
+// at the screen's sides, kept beside the screen's middle when that edge is in the middle
+u32 hudAlignModeForPlayer(s32 playernum, bool right)
+{
+	struct player *player = playernum >= 0 && playernum < MAX_PLAYERS ? g_Vars.players[playernum] : NULL;
+	s32 edge;
+
+	if (player == NULL || PLAYERCOUNT() < 2) {
+		return right ? g_HudAlignModeR : g_HudAlignModeL;
+	}
+
+	edge = right ? player->viewleft + player->viewwidth : player->viewleft;
+
+	// windows side by side: HUD Centering isn't used there (4:3 or 16:9): always at the
+	// screen's edges, as None
+	if (edge <= 1) {
+		return hudSideSplit() ? G_ASPECT_LEFT_EXT : g_HudAlignModeL;
+	}
+
+	if (edge >= viGetWidth() - 1) {
+		return hudSideSplit() ? G_ASPECT_RIGHT_EXT : g_HudAlignModeR;
+	}
+
+	return G_ASPECT_CENTER_EXT;
+}
+
+u32 hudAlignModeForView(bool right)
+{
+	return hudAlignModeForPlayer(g_Vars.currentplayernum, right);
+}
+
+// Windows side by side (2 players vertical, 3 and 4 players), where the original HUD isn't
+// corrected for the screen's aspect
+bool hudSideSplit(void)
+{
+	return PLAYERCOUNT() >= 3 || (PLAYERCOUNT() == 2 && (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL || IS4MB()));
+}
+#endif
 #endif
 
 void textInit(void)
@@ -175,6 +304,13 @@ void text0f1531d0(s32 arg0)
 
 void text0f1531dc(bool arg0)
 {
+#ifdef MODLANG
+	// MOD: languages - Japanese with the JPN ROM: the JPN version's (modjpntext.c)
+	if (g_Jpn && modlangGetLanguage() == MODLANG_JP) {
+		text0f1531dcJpn(arg0);
+		return;
+	}
+#endif
 	if (arg0) {
 		var8007fad0 = 2;
 	} else {
@@ -188,6 +324,13 @@ void text0f1531dc(bool arg0)
 
 void textLoadFont(u8 *romstart, u8 *romend, struct font **fontptr, struct fontchar **charsptr, bool monospace)
 {
+#ifdef MODLANG
+	// MOD: languages - Japanese with the JPN ROM: the JPN version's (modjpntext.c)
+	if (g_Jpn && modlangGetLanguage() == MODLANG_JP) {
+		textLoadFontJpn(romstart, romend, fontptr, charsptr, monospace);
+		return;
+	}
+#endif
 	extern u8 EXT_SEG _fonthandelgothicsmSegmentRomStart;
 	extern u8 EXT_SEG _fonthandelgothicxsSegmentRomStart;
 	extern u8 EXT_SEG _fonthandelgothicmdSegmentRomStart;
@@ -198,7 +341,7 @@ void textLoadFont(u8 *romstart, u8 *romend, struct font **fontptr, struct fontch
 	struct font *font;
 	struct fontchar *chars;
 
-#if VERSION >= VERSION_PAL_BETA
+#if VERSION >= VERSION_PAL_BETA || defined(MODLANG)
 	s32 numchars = 94;
 
 #if PAL
@@ -207,6 +350,14 @@ void textLoadFont(u8 *romstart, u8 *romend, struct font **fontptr, struct fontch
 			|| romstart == REF_SEG _fonthandelgothicxsSegmentRomStart
 			|| romstart == REF_SEG _fonthandelgothicmdSegmentRomStart) {
 		numchars = 135;
+	}
+#endif
+#ifdef MODLANG
+	// MOD: languages - the PAL ROM's font instead (the accented letters), for its languages
+	const s32 palnumchars = modlangSwapFont(&romstart, &romend);
+
+	if (palnumchars) {
+		numchars = palnumchars;
 	}
 #endif
 #define NUMCHARS() numchars
@@ -264,10 +415,47 @@ void textLoadFont(u8 *romstart, u8 *romend, struct font **fontptr, struct fontch
 		(*charsptr)['|' - 0x21].baseline++;
 	}
 #endif
+#ifdef MODLANG
+	if (palnumchars) {
+		(*charsptr)['|' - 0x21].baseline++; // MOD: languages - as the PAL version (the line height)
+	}
+#endif
 }
+
+#ifdef MODLANG
+/**
+ * MOD: languages - the fonts loaded again after the language changed: the PAL ROM's
+ * with the accented letters, or the game's (modlangSetLanguage)
+ */
+void textReloadFonts(void)
+{
+	extern u8 EXT_SEG _fonthandelgothicsmSegmentRomStart, EXT_SEG _fonthandelgothicsmSegmentRomEnd;
+	extern u8 EXT_SEG _fonthandelgothicxsSegmentRomStart, EXT_SEG _fonthandelgothicxsSegmentRomEnd;
+	extern u8 EXT_SEG _fonthandelgothicmdSegmentRomStart, EXT_SEG _fonthandelgothicmdSegmentRomEnd;
+
+	if (g_FontHandelGothicXs) {
+		textLoadFont(REF_SEG _fonthandelgothicxsSegmentRomStart, REF_SEG _fonthandelgothicxsSegmentRomEnd, &g_FontHandelGothicXs, &g_CharsHandelGothicXs, false);
+	}
+
+	if (g_FontHandelGothicSm) {
+		textLoadFont(REF_SEG _fonthandelgothicsmSegmentRomStart, REF_SEG _fonthandelgothicsmSegmentRomEnd, &g_FontHandelGothicSm, &g_CharsHandelGothicSm, false);
+	}
+
+	if (g_FontHandelGothicMd) {
+		textLoadFont(REF_SEG _fonthandelgothicmdSegmentRomStart, REF_SEG _fonthandelgothicmdSegmentRomEnd, &g_FontHandelGothicMd, &g_CharsHandelGothicMd, false);
+	}
+}
+#endif
 
 void textReset(void)
 {
+#ifdef MODLANG
+	// MOD: languages - Japanese with the JPN ROM: the JPN version's (modjpntext.c)
+	if (g_Jpn && modlangGetLanguage() == MODLANG_JP) {
+		textResetJpn();
+		return;
+	}
+#endif
 	extern u8 EXT_SEG _fontbankgothicSegmentRomStart,     EXT_SEG _fontbankgothicSegmentRomEnd;
 	extern u8 EXT_SEG _fontzurichSegmentRomStart,         EXT_SEG _fontzurichSegmentRomEnd;
 	extern u8 EXT_SEG _fonttahomaSegmentRomStart,         EXT_SEG _fonttahomaSegmentRomEnd;
@@ -378,6 +566,12 @@ void textReset(void)
 
 Gfx *text0f153628(Gfx *gdl)
 {
+#ifdef MODLANG
+	// MOD: languages - Japanese with the JPN ROM: the JPN version's (modjpntext.c)
+	if (g_Jpn && modlangGetLanguage() == MODLANG_JP) {
+		return text0f153628Jpn(gdl);
+	}
+#endif
 	gDPPipeSync(gdl++);
 	gDPSetCycleType(gdl++, G_CYC_1CYCLE);
 	gDPSetColorDither(gdl++, G_CD_DISABLE);
@@ -459,6 +653,12 @@ Gfx *text0f1538e4(Gfx *gdl, s32 *x1, s32 *y1, s32 *x2, s32 *y2)
 #if VERSION >= VERSION_NTSC_1_0
 Gfx *text0f153990(Gfx *gdl, s32 left, s32 top, s32 width, s32 height)
 {
+#ifdef MODLANG
+	// MOD: languages - Japanese with the JPN ROM: the JPN version's (modjpntext.c)
+	if (g_Jpn && modlangGetLanguage() == MODLANG_JP) {
+		return text0f153990Jpn(gdl, left, top, width, height);
+	}
+#endif
 	gdl = textSetPrimColour(gdl, 0x00000000);
 
 #if VERSION >= VERSION_JPN_FINAL
@@ -858,7 +1058,7 @@ Gfx *text0f154ecc(Gfx *gdl, u32 arg1, u32 arg2)
 	return gdl;
 }
 
-#if VERSION >= VERSION_PAL_BETA
+#if TEXT_PALCODE
 void textMapCodeUnitToChar2(u8 *c)
 {
 	switch (*c) {
@@ -1274,9 +1474,16 @@ void textMapCodeUnitToChar(char **text, struct fontchar **arg1, struct fontchar 
 	}
 }
 #endif
-#elif VERSION >= VERSION_PAL_BETA
+#elif TEXT_PALCODE
 void textMapCodeUnitToChar(char **text, struct fontchar **arg1, struct fontchar **arg2, struct fontchar *chars, u8 *prevchar)
 {
+#ifdef MODLANG
+	// MOD: languages - Japanese with the JPN ROM: the JPN version's (modjpntext.c)
+	if (g_Jpn && modlangGetLanguage() == MODLANG_JP) {
+		textMapCodeUnitToCharJpn(text, arg1, arg2, chars, prevchar);
+		return;
+	}
+#endif
 	u8 c;
 	u8 index;
 
@@ -1298,7 +1505,11 @@ void textMapCodeUnitToChar(char **text, struct fontchar **arg1, struct fontchar 
 	index = 0;
 	c = **text;
 
+#ifdef MODLANG
+	if (modlangHasAccents(chars)) { // MOD: languages - with the PAL ROM's fonts (else the letter without its accent)
+#else
 	if (chars == g_CharsHandelGothicSm || chars == g_CharsHandelGothicMd || chars == g_CharsHandelGothicXs) {
+#endif
 		switch (c) {
 		case 0xc4: index = 0x5e; break;
 		case 0xc1: index = 0x66; break;
@@ -1371,9 +1582,23 @@ void textMapCodeUnitToChar(char **text, struct fontchar **arg1, struct fontchar 
 }
 #endif
 
+#ifdef HDTEXT_HOOKS
+// MOD: hd text - the stretched letters' font (text0f1552d4's chars) while it draws them, and
+// whether the last one was the font file's (its texture state changed)
+static struct fontchar *g_TextScaledChars = NULL;
+static s32 g_TextScaledHd = false;
+static u8 g_TextScaledCode = 0; // the code unit of the letter being drawn
+#endif
+
 Gfx *text0f154f38(Gfx *gdl, s32 *arg1, struct fontchar *curchar, struct fontchar *prevchar,
 		struct font *font, f32 widthscale, f32 heightscale, f32 x, f32 y)
 {
+#ifdef MODLANG
+	// MOD: languages - Japanese with the JPN ROM: the JPN version's (modjpntext.c)
+	if (g_Jpn && modlangGetLanguage() == MODLANG_JP) {
+		return text0f154f38Jpn(gdl, arg1, curchar, prevchar, font, widthscale, heightscale, x, y);
+	}
+#endif
 	s32 tmp1;
 	s32 tmp2;
 	s16 sp3e;
@@ -1389,6 +1614,34 @@ Gfx *text0f154f38(Gfx *gdl, s32 *arg1, struct fontchar *curchar, struct fontchar
 
 	tmp2 = font->kerning[prevchar->kerningindex * 13 + curchar->kerningindex] + var8007fac4;
 	*arg1 = *arg1 - tmp2 + 1;
+
+#ifdef HDTEXT_HOOKS
+	// MOD: hd text - the stretched letters (the credits) from the font file too
+	if (g_TextScaledChars) {
+		Gfx *hd = hdtextDrawScaledGlyph(gdl, g_TextScaledChars, font, g_TextScaledCode, curchar,
+				*arg1, x, y, widthscale, heightscale);
+
+		if (hd) {
+			g_TextScaledHd = true;
+			*arg1 += curchar->width;
+			return hd;
+		}
+
+		if (g_TextScaledHd) {
+			// back to the game's letters' texture state (text0f1552d4's, text0f153628's filter)
+			g_TextScaledHd = false;
+			gDPPipeSync(gdl++);
+			gDPSetTextureLUT(gdl++, G_TT_IA16);
+			gDPSetTextureImage(gdl++, G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, osVirtualToPhysical(var8007fb3c));
+			gDPLoadSync(gdl++);
+			gDPLoadTLUTCmd(gdl++, 6, 15);
+			gDPSetTile(gdl++, G_IM_FMT_CI, G_IM_SIZ_4b, 1, 0x0000, G_TX_RENDERTILE, 0, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOLOD, G_TX_NOMIRROR | G_TX_WRAP, G_TX_NOMASK, G_TX_NOLOD);
+			gDPSetTileSize(gdl++, G_TX_RENDERTILE, 0, 0, 0x007c, 0x007c);
+			gDPSetTextureFilter(gdl++, var8007fad8 ? G_TF_AVERAGE : TEX_FILTER_2D);
+			gDPPipeSync(gdl++);
+		}
+	}
+#endif
 
 #if VERSION >= VERSION_JPN_FINAL
 	if (curchar->pixeldata == NULL) {
@@ -1477,6 +1730,12 @@ Gfx *text0f154f38(Gfx *gdl, s32 *arg1, struct fontchar *curchar, struct fontchar
 Gfx *text0f1552d4(Gfx *gdl, f32 x, f32 y, f32 widthscale, f32 heightscale,
 		char *text, struct fontchar *chars, struct font *font, u32 colour, s32 hdir, s32 vdir)
 {
+#ifdef MODLANG
+	// MOD: languages - Japanese with the JPN ROM: the JPN version's (modjpntext.c)
+	if (g_Jpn && modlangGetLanguage() == MODLANG_JP) {
+		return text0f1552d4Jpn(gdl, x, y, widthscale, heightscale, text, chars, font, colour, hdir, vdir);
+	}
+#endif
 	s32 totalheight;
 	u8 prevchar;
 	s32 textwidth;
@@ -1528,7 +1787,12 @@ Gfx *text0f1552d4(Gfx *gdl, f32 x, f32 y, f32 widthscale, f32 heightscale,
 	gDPSetPrimColorViaWord(gdl++, 0, 0, colour);
 	gDPPipeSync(gdl++);
 
-#if VERSION >= VERSION_PAL_BETA
+#ifdef HDTEXT_HOOKS
+	g_TextScaledChars = chars; // MOD: hd text - its letters from the font file
+	g_TextScaledHd = false;
+#endif
+
+#if TEXT_PALCODE
 	if (text != NULL) {
 		while (*text != '\0') {
 			if (*text == ' ') {
@@ -1554,6 +1818,9 @@ Gfx *text0f1552d4(Gfx *gdl, f32 x, f32 y, f32 widthscale, f32 heightscale,
 				struct fontchar *sp84;
 				struct fontchar *sp80;
 
+#ifdef HDTEXT_HOOKS
+				g_TextScaledCode = (u8) *text;
+#endif
 				textMapCodeUnitToChar(&text, &sp84, &sp80, chars, &prevchar);
 				gdl = text0f154f38(gdl, &relx, sp84, sp80, font, widthscale, heightscale, fx, fy);
 			}
@@ -1578,6 +1845,9 @@ Gfx *text0f1552d4(Gfx *gdl, f32 x, f32 y, f32 widthscale, f32 heightscale,
 					relx = 0;
 				}
 			} else if (*text < 0x80) {
+#ifdef HDTEXT_HOOKS
+				g_TextScaledCode = (u8) *text;
+#endif
 				gdl = text0f154f38(gdl, &relx, &chars[*text - 0x21], &chars[prevchar - 0x21], font,
 						widthscale, heightscale, fx, fy);
 				prevchar = *text;
@@ -1606,12 +1876,72 @@ Gfx *text0f1552d4(Gfx *gdl, f32 x, f32 y, f32 widthscale, f32 heightscale,
 	}
 #endif
 
+#ifdef HDTEXT_HOOKS
+	g_TextScaledChars = NULL;
+
+	if (g_TextScaledHd) {
+		// (the caller's next text: the game's texture state as text0f153628 left it)
+		g_TextScaledHd = false;
+		gDPPipeSync(gdl++);
+		gDPSetTextureFilter(gdl++, var8007fad8 ? G_TF_AVERAGE : TEX_FILTER_2D);
+	}
+#endif
+
 	return gdl;
 }
+
+#ifdef HDTEXT_HOOKS
+// MOD: hd text - text0f15568c's letter from the font file where the game draws its own (cut to
+// the box where the game cuts its letter: savedy, height), with the text cursor over it. False:
+// not drawn (the game's letter is), *gdl still had the blend set up
+static bool textDrawHdGlyph(Gfx **gdlptr, struct fontchar *curchar, s32 *x, s32 *y, s32 sp90, s32 savedy, s32 height, s32 xscale, s32 arg10)
+{
+	Gfx *gdl = *gdlptr;
+	const bool whole = savedy <= curchar->baseline + sp90 && curchar->baseline + sp90 + curchar->height <= savedy + height;
+	Gfx *hd;
+
+	if (g_Blend.types) {
+		gdl = text0f154ecc(gdl, *x / g_ScaleX, *y + arg10);
+	}
+
+	hd = hdtextDrawGlyph(gdl, curchar, *x, sp90, var8007fadc, var8007fae0,
+			whole ? HDTEXT_NOCLIP_TOP : savedy, whole ? HDTEXT_NOCLIP_BOTTOM : savedy + height, false);
+
+	if (!hd) {
+		*gdlptr = gdl;
+		return false;
+	}
+
+	if (var8007fb9c && !g_TextRotated90) {
+		// the text cursor, as text0f15568c draws it
+		s32 i;
+
+		text0f153b6c(*y + arg10);
+
+		for (i = 0; i <= 3; i += 3) {
+			if (var8007fba0 - i >= *x / g_ScaleX && *x / g_ScaleX + curchar->width * var8007fad0 >= var8007fba0 - i) {
+				var800a4634 = menugfxDrawPlane(var800a4634, var8007fba0, curchar->baseline + sp90,
+						var8007fba0, curchar->baseline + sp90 + curchar->height,
+						g_Blend.colour04, g_Blend.colour04, MENUPLANE_00);
+			}
+		}
+	}
+
+	*x += curchar->width * xscale;
+	*gdlptr = hd;
+	return true;
+}
+#endif
 
 Gfx *text0f15568c(Gfx *gdl, s32 *x, s32 *y, struct fontchar *curchar, struct fontchar *prevchar,
 		struct font *font, s32 savedx, s32 savedy, s32 width, s32 height, s32 arg10)
 {
+#ifdef MODLANG
+	// MOD: languages - Japanese with the JPN ROM: the JPN version's (modjpntext.c)
+	if (g_Jpn && modlangGetLanguage() == MODLANG_JP) {
+		return text0f15568cJpn(gdl, x, y, curchar, prevchar, font, savedx, savedy, width, height, arg10);
+	}
+#endif
 #if VERSION >= VERSION_JPN_FINAL
 	s32 tmp;
 	s32 sp90;
@@ -1635,6 +1965,18 @@ Gfx *text0f15568c(Gfx *gdl, s32 *x, s32 *y, struct fontchar *curchar, struct fon
 				&& savedy + height >= curchar->baseline + sp90
 				&& *x >= savedx
 				&& curchar->baseline + sp90 + curchar->height >= savedy) {
+#ifdef HDTEXT_HOOKS
+			// MOD: hd text - the letter from the font file where the game draws its own (below),
+			// cut to the box where the game cuts its letter; Japanese characters from the
+			// Japanese font
+			// (turned a quarter, the side labels: only where the game draws the whole letter)
+			if ((!g_TextRotated90 || (savedy <= curchar->baseline + sp90 && curchar->baseline + sp90 + curchar->height <= savedy + height))
+					&& yscale == 1 && *x + xscale * curchar->width <= savedx + width) {
+				if (textDrawHdGlyph(&gdl, curchar, x, y, sp90, savedy, height, xscale, arg10)) {
+					return gdl;
+				}
+			}
+#endif
 			if (curchar->pixeldata == NULL) {
 				curchar->pixeldata = (void *)langGetJpnCharPixels(curchar->index - 0x80);
 			}
@@ -1758,6 +2100,10 @@ Gfx *text0f15568c(Gfx *gdl, s32 *x, s32 *y, struct fontchar *curchar, struct fon
 
 #if VERSION >= VERSION_PAL_BETA
 	savedy -= 2;
+#elif defined(MODLANG)
+	if (modlangUsesPalFonts()) {
+		savedy -= 2; // MOD: languages - room above for the PAL fonts' accents, as the PAL version (else "Ú" went astray)
+	}
 #endif
 
 	if (g_TextRotated90) {
@@ -1774,6 +2120,17 @@ Gfx *text0f15568c(Gfx *gdl, s32 *x, s32 *y, struct fontchar *curchar, struct fon
 				&& savedy + height >= curchar->baseline + sp90
 				&& *x >= savedx
 				&& curchar->baseline + sp90 + curchar->height >= savedy) {
+#ifdef HDTEXT_HOOKS
+			// MOD: hd text - the letter from the font file where the game draws its own (below),
+			// cut to the box where the game cuts its letter
+			// (turned a quarter, the side labels: only where the game draws the whole letter)
+			if ((!g_TextRotated90 || (savedy <= curchar->baseline + sp90 && curchar->baseline + sp90 + curchar->height <= savedy + height))
+					&& *x + xscale * curchar->width <= savedx + width) {
+				if (textDrawHdGlyph(&gdl, curchar, x, y, sp90, savedy, height, xscale, arg10)) {
+					return gdl;
+				}
+			}
+#endif
 			gDPSetTextureImage(gdl++, G_IM_FMT_CI, G_IM_SIZ_16b, 1, curchar->pixeldata);
 			gDPLoadSync(gdl++);
 			gDPLoadBlock(gdl++, G_TX_LOADTILE, 0, 0, ((curchar->height * 8 + 17) >> 1) - 1, 2048);
@@ -1888,6 +2245,15 @@ void text0f156030(u32 colour)
 Gfx *textRenderProjected(Gfx *gdl, s32 *x, s32 *y, char *text, struct fontchar *chars, struct font *font,
 		s32 colour, s32 width, s32 height, s32 arg9, s32 lineheight)
 {
+#ifdef MODLANG
+	// MOD: languages - Japanese with the JPN ROM: the JPN version's (modjpntext.c)
+	if (g_Jpn && modlangGetLanguage() == MODLANG_JP) {
+		return textRenderProjectedJpn(gdl, x, y, text, chars, font, colour, width, height, arg9, lineheight);
+	}
+#endif
+#ifndef PLATFORM_N64
+	text = modjpnText(text); // MOD: japanese text - the port's own text, in Japanese in the JPN version
+#endif
 	s32 savedx;
 	s32 savedy;
 	u8 prevchar;
@@ -1942,9 +2308,15 @@ Gfx *textRenderProjected(Gfx *gdl, s32 *x, s32 *y, char *text, struct fontchar *
 
 		var8007fbd8 = 0;
 
+#ifdef HDTEXT_HOOKS
+		hdtextSetBorderPass(1); // MOD: hd text - the four copies drawn as one outline
+#endif
 		newx = *x / g_ScaleX + 1;
 		newy = *y - 1;
 		gdl = textRenderProjected(gdl, &newx, &newy, text, chars, font, tmpcolour, width, height, arg9, lineheight);
+#ifdef HDTEXT_HOOKS
+		hdtextSetBorderPass(2);
+#endif
 
 		newx = *x / g_ScaleX + 1;
 		newy = *y + 1;
@@ -1957,6 +2329,9 @@ Gfx *textRenderProjected(Gfx *gdl, s32 *x, s32 *y, char *text, struct fontchar *
 		newx = *x / g_ScaleX - 1;
 		newy = *y + 1;
 		gdl = textRenderProjected(gdl, &newx, &newy, text, chars, font, tmpcolour, width, height, arg9, lineheight);
+#ifdef HDTEXT_HOOKS
+		hdtextSetBorderPass(0);
+#endif
 
 		var8007fbd8 = 1;
 
@@ -1975,7 +2350,13 @@ Gfx *textRenderProjected(Gfx *gdl, s32 *x, s32 *y, char *text, struct fontchar *
 			tmpcolour = sbrd;
 		}
 
+#ifdef HDTEXT_HOOKS
+		hdtextSetGlowPass(true); // MOD: hd text - laid out as the text drawn over it
+#endif
 		gdl = textRender(gdl, &newx, &newy, text, chars, font, colour2, tmpcolour, width, height, arg9, lineheight);
+#ifdef HDTEXT_HOOKS
+		hdtextSetGlowPass(false);
+#endif
 #endif
 	}
 
@@ -2033,7 +2414,11 @@ Gfx *textRenderProjected(Gfx *gdl, s32 *x, s32 *y, char *text, struct fontchar *
 	g_Blend.colour04 = colour;
 	g_Blend.colour44 = colour;
 
-#if VERSION >= VERSION_PAL_BETA
+#ifdef HDTEXT_HOOKS
+	hdtextBeginString(text, chars, font, spb0, VERSION >= VERSION_JPN_FINAL); // MOD: hd text
+#endif
+
+#if TEXT_PALCODE
 	if (text != NULL) {
 		while (*text != '\0') {
 			if (*text == ' ') {
@@ -2054,6 +2439,9 @@ Gfx *textRenderProjected(Gfx *gdl, s32 *x, s32 *y, char *text, struct fontchar *
 				struct fontchar *sp78;
 				struct fontchar *sp74;
 
+#ifdef HDTEXT_HOOKS
+				hdtextSetCursor(text); // MOD: hd text
+#endif
 				textMapCodeUnitToChar(&text, &sp78, &sp74, chars, &prevchar);
 
 				gdl = text0f15568c(gdl, x, y, sp78, sp74, font, savedx, savedy, width, height, arg9);
@@ -2106,6 +2494,10 @@ Gfx *textRenderProjected(Gfx *gdl, s32 *x, s32 *y, char *text, struct fontchar *
 	}
 #endif
 
+#ifdef HDTEXT_HOOKS
+	hdtextEndString(); // MOD: hd text
+#endif
+
 	if (g_TextRotated90) {
 		*y = *y / g_ScaleX;
 	} else {
@@ -2139,6 +2531,12 @@ Gfx *text0f1566cc(Gfx *gdl, u32 arg1, u32 arg2)
 Gfx *textRenderChar(Gfx *gdl, s32 *x, s32 *y, struct fontchar *char1, struct fontchar *char2,
 		struct font *font, s32 arg6, s32 arg7, s32 arg8, s32 arg9, s32 arg10)
 {
+#ifdef MODLANG
+	// MOD: languages - Japanese with the JPN ROM: the JPN version's (modjpntext.c)
+	if (g_Jpn && modlangGetLanguage() == MODLANG_JP) {
+		return textRenderCharJpn(gdl, x, y, char1, char2, font, arg6, arg7, arg8, arg9, arg10);
+	}
+#endif
 	s32 tmp;
 	s32 sp38;
 
@@ -2161,6 +2559,27 @@ Gfx *textRenderChar(Gfx *gdl, s32 *x, s32 *y, struct fontchar *char1, struct fon
 #else
 		if (g_Blend.types) {
 			gdl = text0f1566cc(gdl, *x / g_ScaleX, *y + arg10);
+		}
+#endif
+
+#ifdef HDTEXT_HOOKS
+		// MOD: hd text - the letter from the font file where the game draws its own
+		// (text0f156a24), cut to the box where the game cuts its letter
+		{
+			const s32 bx = *x - var8007fad0;
+			const s32 by = sp38 - 1;
+			const s32 by1 = arg7 - 1;
+
+			if (!g_TextRotated90 && arg6 + arg8 >= char1->width + bx + 2) {
+				const bool whole = by + char1->baseline >= by1 && by1 + arg9 >= by + char1->baseline + char1->height + 2;
+				Gfx *hd = hdtextDrawGlyph(gdl, char1, *x, sp38, 0, 0,
+						whole ? HDTEXT_NOCLIP_TOP : by1, whole ? HDTEXT_NOCLIP_BOTTOM : by1 + arg9, true);
+
+				if (hd) {
+					*x += char1->width * var8007fad0;
+					return hd;
+				}
+			}
 		}
 #endif
 
@@ -2242,9 +2661,18 @@ Gfx *textRender(Gfx *gdl, s32 *x, s32 *y, char *text,
 		struct fontchar *chars, struct font *font, u32 arg6, u32 colour,
 		s32 width, s32 height, u32 arg10, s32 lineheight)
 {
+#ifdef MODLANG
+	// MOD: languages - Japanese with the JPN ROM: the JPN version's (modjpntext.c)
+	if (g_Jpn && modlangGetLanguage() == MODLANG_JP) {
+		return textRenderJpn(gdl, x, y, text, chars, font, arg6, colour, width, height, arg10, lineheight);
+	}
+#endif
+#ifndef PLATFORM_N64
+	text = modjpnText(text); // MOD: japanese text - the port's own text, in Japanese in the JPN version
+#endif
 	s32 savedx;
 	s32 savedy;
-#if VERSION >= VERSION_PAL_BETA
+#if TEXT_PALCODE
 	u8 prevchar;
 #else
 	s32 prevchar;
@@ -2304,7 +2732,11 @@ Gfx *textRender(Gfx *gdl, s32 *x, s32 *y, char *text,
 	g_Blend.colour04 = arg6;
 	g_Blend.colour44 = arg6;
 
-#if VERSION >= VERSION_PAL_BETA
+#ifdef HDTEXT_HOOKS
+	hdtextBeginString(text, chars, font, var8007fad0, VERSION >= VERSION_JPN_FINAL); // MOD: hd text
+#endif
+
+#if TEXT_PALCODE
 	while (*text != '\0') {
 		if (*text == ' ') {
 			*x += var8007fad0 * 5;
@@ -2319,6 +2751,9 @@ Gfx *textRender(Gfx *gdl, s32 *x, s32 *y, char *text,
 			struct fontchar *sp78;
 			struct fontchar *sp74;
 
+#ifdef HDTEXT_HOOKS
+			hdtextSetCursor(text); // MOD: hd text
+#endif
 			textMapCodeUnitToChar(&text, &sp78, &sp74, chars, &prevchar);
 
 			gdl = textRenderChar(gdl, x, y, sp78, sp74,
@@ -2362,6 +2797,10 @@ Gfx *textRender(Gfx *gdl, s32 *x, s32 *y, char *text,
 			text += 2;
 		}
 	}
+#endif
+
+#ifdef HDTEXT_HOOKS
+	hdtextEndString(); // MOD: hd text
 #endif
 
 	gDPPipeSync(gdl++);
@@ -2541,6 +2980,16 @@ glabel textMeasure
 // Mismatch: Regalloc
 void textMeasure(s32 *textheight, s32 *textwidth, char *text, struct fontchar *font1, struct font *font2, s32 lineheight)
 {
+#ifdef MODLANG
+	// MOD: languages - Japanese with the JPN ROM: the JPN version's (modjpntext.c)
+	if (g_Jpn && modlangGetLanguage() == MODLANG_JP) {
+		textMeasureJpn(textheight, textwidth, text, font1, font2, lineheight);
+		return;
+	}
+#endif
+#ifndef PLATFORM_N64
+	text = modjpnText(text); // MOD: japanese text - the port's own text, in Japanese in the JPN version
+#endif
 	char prevchar;
 	char thischar;
 	s32 longest;
@@ -2619,7 +3068,7 @@ void textMeasure(s32 *textheight, s32 *textwidth, char *text, struct fontchar *f
 				}
 
 				*textwidth = *textwidth + sp54->width - tmp;
-#elif VERSION >= VERSION_PAL_BETA
+#elif TEXT_PALCODE
 				struct fontchar *sp50;
 				struct fontchar *sp4c;
 
@@ -3012,6 +3461,16 @@ glabel textWrap
 #else
 void textWrap(s32 wrapwidth, char *src, char *dst, struct fontchar *chars, struct font *font)
 {
+#ifdef MODLANG
+	// MOD: languages - Japanese with the JPN ROM: the JPN version's (modjpntext.c)
+	if (g_Jpn && modlangGetLanguage() == MODLANG_JP) {
+		textWrapJpn(wrapwidth, src, dst, chars, font);
+		return;
+	}
+#endif
+#ifndef PLATFORM_N64
+	src = modjpnText(src); // MOD: japanese text - the port's own text, in Japanese in the JPN version
+#endif
 #if VERSION >= VERSION_JPN_FINAL
 	// JPN mismatch: Regalloc for sp94
 	s32 curlinewidth = 0; // b4
@@ -3239,7 +3698,7 @@ void textWrap(s32 wrapwidth, char *src, char *dst, struct fontchar *chars, struc
 			src++;
 			wordlen++;
 
-#if VERSION >= VERSION_PAL_FINAL
+#if VERSION >= VERSION_PAL_FINAL || defined(MODLANG)
 			if (g_Jpn)
 #endif
 			{

@@ -22,6 +22,11 @@
 #include "lib/str.h"
 #include "data.h"
 #include "types.h"
+#ifndef PLATFORM_N64
+#include "extsaves.h" // MOD: extended saves
+#endif
+#include "mempak.h" // MOD: mempaks
+#include "input.h" // MOD: mempaks - rumble
 #include "string.h"
 
 /**
@@ -397,6 +402,12 @@ bool mempakIsOkay(s8 device)
 
 s32 pakGetFileIdsByType(s8 device, u32 filetype, u32 *fileids)
 {
+#ifndef PLATFORM_N64
+	if (device == SAVEDEVICE_EXTENDED) {
+		return extsavesGetFileIds(filetype, fileids); // MOD: extended saves
+	}
+#endif
+
 	return _pakGetFileIdsByType(device, filetype, fileids);
 }
 
@@ -407,16 +418,34 @@ s32 pak0f1167d8(s8 device)
 
 s32 pakReadBodyAtGuid(s8 device, s32 fileid, u8 *body, s32 arg3)
 {
+#ifndef PLATFORM_N64
+	if (device == SAVEDEVICE_EXTENDED) {
+		return extsavesRead(fileid, body, arg3); // MOD: extended saves
+	}
+#endif
+
 	return _pakReadBodyAtGuid(device, fileid, body, arg3);
 }
 
 s32 pakSaveAtGuid(s8 device, s32 fileid, s32 filetype, u8 *body, s32 *outfileid, u8 *olddata)
 {
+#ifndef PLATFORM_N64
+	if (device == SAVEDEVICE_EXTENDED) {
+		return extsavesWrite(fileid, filetype, body, outfileid); // MOD: extended saves
+	}
+#endif
+
 	return _pakSaveAtGuid(device, fileid, filetype, body, outfileid, olddata);
 }
 
 bool pakDeleteFile(s8 device, s32 fileid)
 {
+#ifndef PLATFORM_N64
+	if (device == SAVEDEVICE_EXTENDED) {
+		return extsavesDelete(fileid); // MOD: extended saves
+	}
+#endif
+
 	return _pakDeleteFile(device, fileid);
 }
 
@@ -442,6 +471,12 @@ s32 pakGetType(s8 device)
 
 s32 pakGetSerial(s8 device)
 {
+#ifndef PLATFORM_N64
+	if (device == SAVEDEVICE_EXTENDED) {
+		return EXTENDED_SERIAL; // MOD: extended saves
+	}
+#endif
+
 	return _pakGetSerial(device);
 }
 
@@ -5348,6 +5383,16 @@ void pak0f11d9c4(s8 device, u8 *arg1, u8 *arg2, u32 arg3)
 #if VERSION >= VERSION_NTSC_1_0
 void pakRumble(s32 device, f32 numsecs, s32 onduration, s32 offduration)
 {
+#ifndef PLATFORM_N64
+	// MOD: mempaks - a Controller Pak image in a controller that can rumble: it still rumbles
+	// (the N64 can't have both, the port can)
+	if (g_Paks[device].state == PAKSTATE_READY && g_Paks[device].type == PAKTYPE_MEMORY
+			&& mempakIsMounted(device) && inputRumbleSupported(device)) {
+		inputRumble(device, 1.0f, numsecs);
+		return;
+	}
+#endif
+
 	if (g_Paks[device].state == PAKSTATE_READY
 			&& g_Paks[device].type == PAKTYPE_RUMBLE
 			&& g_Paks[device].rumblestate != RUMBLESTATE_DISABLED_STOPPING
@@ -5961,6 +6006,12 @@ s8 pakFindBySerial(s32 findserial)
 {
 	s8 device = -1;
 	s32 i;
+
+#ifndef PLATFORM_N64
+	if (findserial == EXTENDED_SERIAL) {
+		return SAVEDEVICE_EXTENDED; // MOD: extended saves
+	}
+#endif
 
 	for (i = 0; i < ARRAYCOUNT(g_Paks); i++) {
 		if (mempakIsReady(i)) {

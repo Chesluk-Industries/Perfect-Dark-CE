@@ -18,8 +18,10 @@ void vtxstoreReset(void)
 	for (i = 0; i < ARRAYCOUNT(g_VtxstoreTypes); i++) {
 #ifndef PLATFORM_N64
 		// MOD: co-op effects - co-op/counter-op get the solo budgets: corpses
-		// don't vanish early
-		if (PLAYERCOUNT() >= 2 && g_Vars.normmplayerisrunning) {
+		// don't vanish early. MOD: split-screen decals - and so does the Combat
+		// Simulator's split screen: its small budget ran out after a few shot
+		// characters, and then no more bodies were bloodied (chrBruise)
+		if (false) {
 #else
 		if (PLAYERCOUNT() >= 2) {
 #endif

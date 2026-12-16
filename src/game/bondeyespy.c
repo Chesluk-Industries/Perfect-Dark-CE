@@ -22,13 +22,20 @@
 #include "lib/mtx.h"
 #include "lib/anim.h"
 #include "lib/collision.h"
+#include "lib/model.h" // MOD: spy lift fix
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modloader.h"
+#include "system.h"
+#endif
 #ifndef PLATFORM_N64
 #include "input.h"
 #endif
 
 u8 g_EyespyPickup = false;
+
+
 u8 g_EyespyHit = EYESPYHIT_NONE;
 u8 g_EyespyPrevHit = EYESPYHIT_NONE;
 u8 var80070ecc = 0;
@@ -622,9 +629,24 @@ bool eyespyTryLaunch(void)
 		g_EyespyMinHeight = 80;
 	}
 
+#ifdef PD_MODS
+	// MOD: mods - a custom level can set the CamSpy's lowest height (a hack's code change)
+	if (modloaderGetCamspyMinHeight() > 0) {
+		g_EyespyMinHeight = modloaderGetCamspyMinHeight();
+		sysLogPrintf(LOG_NOTE, "MODS: CamSpy's lowest height %.0f", g_EyespyMinHeight);
+	}
+#endif
+
 	g_Vars.currentplayer->eyespy->oldground = g_Vars.currentplayer->vv_ground;
 	chr->ground = g_Vars.currentplayer->eyespy->oldground;
 	chr->manground = g_Vars.currentplayer->eyespy->oldground;
+#ifndef PLATFORM_N64
+	// MOD: spy launch height - the smoothed ground the chr code keeps (sumground) still had
+	// where the spy last was: on the first tick its ground was eased back towards that, so
+	// launched below where it was put away (Air Base: picked up at the top of the lift, then
+	// launched downstairs) it rose up into the floor above and fell out of the level
+	chr->sumground = chr->manground * (PAL ? 8.4175090789795f : 9.999998f);
+#endif
 
 	g_Vars.currentplayer->eyespy->height = g_EyespyMinHeight;
 	g_Vars.currentplayer->eyespy->theta = g_Vars.currentplayer->vv_theta + 180;
@@ -718,6 +740,21 @@ bool eyespyTryLaunch(void)
 			&g_Vars.currentplayer->eyespy->prop->pos, g_Vars.currentplayer->eyespy->prop->rooms);
 
 	chr0f0220ac(chr);
+
+#ifndef PLATFORM_N64
+	// MOD: spy lift fix - its model taken along to where it's launched: put away in a lift
+	// (carried down with it while hidden), its model's root and ground stayed where the lift
+	// left them, apart from the spy itself
+	if (chr->model) {
+		modelSetRootPosition(chr->model, &g_Vars.currentplayer->eyespy->prop->pos);
+
+		if ((chr->model->definition->rootnode->type & 0xff) == MODELNODETYPE_CHRINFO) {
+			union modelrwdata *rwdata = modelGetNodeRwData(chr->model, chr->model->definition->rootnode);
+			rwdata->chrinfo.ground = chr->ground;
+		}
+	}
+#endif
+
 
 	return launched;
 }

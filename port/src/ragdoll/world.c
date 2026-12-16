@@ -7,8 +7,11 @@
 #include "rd_internal.h"
 #include "lib/snd.h"
 #include "game/file.h"
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 #include "gravity.h" // MOD: gravity
+#endif
+#ifdef PD_MODS
+#include "modaio.h" // MOD: ragdoll screams - the mod's Skedar and Dr. Caroll
 #endif
 
 #ifdef PD_PHYSICS
@@ -103,6 +106,52 @@ static RoomNum *rdRoomsNear(struct ragdoll *rd, const f32 *pos)
 }
 
 /**
+ * A blood splat's starting point on the body's side of the walls. A part
+ * pushed into or through a wall (a body thrown hard against it) would start
+ * the game's splat ray behind the wall: the blood went on the wall's far
+ * side, drawn with the room behind it, so it showed through the wall from
+ * a distance and was gone up close, once that room was out of view. Pulled
+ * back to just before the wall, the splat lands on the near side. (Not for
+ * a cut piece far from the body: it has rooms of its own.)
+ */
+void rdSplatStartNearSide(struct ragdoll *rd, struct coord *pos)
+{
+	struct coord from = rd->prop->pos;
+	f32 at[3];
+
+	rdCoordToVec(pos, at);
+
+	if (rd->prop->rooms[0] < 0 || rdRoomsNear(rd, at) != rd->prop->rooms) {
+		return;
+	}
+
+	if (cdExamLos08(&from, rd->prop->rooms, pos, CDTYPE_BG, GEOFLAG_WALL) == CDRESULT_COLLISION) {
+		struct coord hit;
+		f32 dx, dy, dz, len;
+
+		cdGetPos(&hit, __LINE__, __FILE__);
+
+		dx = from.x - hit.x;
+		dy = from.y - hit.y;
+		dz = from.z - hit.z;
+		len = sqrtf(dx * dx + dy * dy + dz * dz);
+
+		if (len > 0.01f) {
+			const f32 back = (len < 10.0f ? len * 0.5f : 5.0f) / len;
+
+			pos->x = hit.x + dx * back;
+			pos->y = hit.y + dy * back;
+			pos->z = hit.z + dz * back;
+		} else {
+			*pos = from;
+		}
+
+		sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d's blood splat started behind a wall: moved back to (%.0f %.0f %.0f)",
+				RD_RDCHRNUM(rd), pos->x, pos->y, pos->z);
+	}
+}
+
+/**
  * The surface a body hits: as well as the thud, the sound of the surface
  * (the game's running footsteps on it: snow crunches, metal clanks, water
  * splashes) and, landing hard in water, a splash.
@@ -164,6 +213,8 @@ void ragdollBodyHitsActor(struct ragdollprop *rp, pdphysPropImpact *pi)
 	s32 hitpart;
 	f32 shield;
 	s32 race;
+	bool unarmed;
+	bool moving;
 
 	if (rd == NULL || rd->chr == chr) {
 		return;
@@ -205,7 +256,9 @@ void ragdollBodyHitsActor(struct ragdollprop *rp, pdphysPropImpact *pi)
 
 	// Where it hit him decides the flinch; it came from where the body was
 	rel = (pi->pos[1] - chr->manground) / (chr->height > 30.0f ? chr->height : 160.0f);
-	hitpart = rel > 0.85f ? HITPART_HEAD : rel > 0.45f ? HITPART_TORSO : rel > 0.3f ? HITPART_PELVIS
+	hitpart = rel > 0.85f ? HITPART_HEAD
+		: rel > 0.55f && rngRandom() % 3 == 0 ? ((rngRandom() & 1) ? HITPART_LBICEP : HITPART_RBICEP)
+		: rel > 0.45f ? HITPART_TORSO : rel > 0.3f ? HITPART_PELVIS
 		: (rngRandom() & 1) ? HITPART_LTHIGH : HITPART_RTHIGH;
 
 	from.x = chr->prop->pos.x - pi->dir[0] * 100.0f;
@@ -214,12 +267,37 @@ void ragdollBodyHitsActor(struct ragdollprop *rp, pdphysPropImpact *pi)
 
 	shield = chrGetShield(chr);
 
+	// MOD: body hits on scripted civilians. An unarmed chr (the Defection
+	// executive, the Villa hostage) is moved by his level script, which
+	// waits for the walk or run to end. A stagger ends it early (he logged on
+	// from wherever he was, she stood still and vanished as if she'd got
+	// away), and his "shot" list restarts the script (the phone call again).
+	// So he only flinches and keeps going, and his script isn't touched.
+	unarmed = chr->weapons_held[0] == NULL && chr->weapons_held[1] == NULL;
+	moving = chr->actiontype == ACT_GOPOS || chr->actiontype == ACT_RUNPOS || chr->actiontype == ACT_PATROL;
+
 	if (shield > 0) {
 		// A shield takes it, as it does shots, and the chr isn't staggered
 		// (a scripted walk like Cassandra's in Extraction would stop for good)
 		shieldhitCreate(chr->prop, shield, NULL, NULL, NULL, 0, 0);
+	} else if (unarmed && moving) {
+		chrFlinchBody(chr);
 	} else {
+		// MOD: body hits don't limp - the stagger for where he was hit, arm or leg included,
+		// but not the wound he carries after it: the first hit's part (chr->hitpart, set by
+		// chrBeginArgh) makes him walk and run holding that arm or limping on that leg from
+		// then on. Only shots do that, as in the game
+		const s32 prevhitpart = chr->hitpart;
+
 		chrBeginArgh(chr, chrGetAngleToPos(chr, &from), hitpart);
+		chr->hitpart = prevhitpart;
+	}
+
+	if (shield <= 0 && !unarmed) {
+		// Hit, his AI reacts as to any hit (its "shot" list, as chrDamage has it). Left to
+		// itself, a script waiting for him to stop walking took the stagger for the walk's
+		// end: Defection's programmer logged on at his terminal from wherever he was
+		chr->chrflags |= CHRCFLAG_TRIGGERSHOTLIST;
 	}
 
 	// Someone threw it: an enemy of the player's is on alert (as if he
@@ -230,7 +308,7 @@ void ragdollBodyHitsActor(struct ragdollprop *rp, pdphysPropImpact *pi)
 	}
 
 	sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d's body hit chr %d at %.0f u/s: %s (hit part %d)",
-			RD_RDCHRNUM(rd), chr->chrnum, pi->ownspeed, shield > 0 ? "shield took it" : "staggered", hitpart);
+			RD_RDCHRNUM(rd), chr->chrnum, pi->ownspeed, shield > 0 ? "shield took it" : unarmed && moving ? "flinched (scripted move kept)" : "staggered", hitpart);
 }
 
 /**
@@ -489,6 +567,47 @@ void ragdollScreamTick(void)
 	}
 }
 
+/**
+ * MOD: ragdoll screams - not a human: other races, the Maians (human by race,
+ * known by their heads and bodies), the Skedar, Dr. Caroll and the robots,
+ * and the All in One mod's playable Skedar and Dr. Caroll. They fall silently.
+ */
+static bool rdChrIsNonHuman(struct chrdata *chr)
+{
+	if (CHRRACE(chr) != RACE_HUMAN) {
+		return true;
+	}
+
+	switch (chr->headnum) {
+	case HEAD_THEKING:
+	case HEAD_ELVIS:
+	case HEAD_MAIAN_S:
+	case HEAD_ELVIS_GOGS:
+		return true;
+	}
+
+	switch (chr->bodynum) {
+	case BODY_ELVIS1:
+	case BODY_ELVISWAISTCOAT:
+	case BODY_MAIAN_SOLDIER:
+	case BODY_SKEDAR:
+	case BODY_MINISKEDAR:
+	case BODY_SKEDARKING:
+	case BODY_DRCAROLL:
+	case BODY_EYESPY:
+	case BODY_CHICROB:
+		return true;
+	}
+
+#ifdef PD_MODS
+	if (modaioIsChrCarroll(chr->bodynum, chr->headnum) || modaioIsChrSkedar(chr->bodynum, chr->headnum)) {
+		return true;
+	}
+#endif
+
+	return false;
+}
+
 static void ragdollScream(struct ragdoll *rd)
 {
 	// The game's own cries for a fall over a railing (chrTickDie's specialdie
@@ -500,6 +619,12 @@ static void ragdollScream(struct ragdoll *rd)
 	s32 sound = -1;
 
 	rd->scream60 = rd->age60 > 0 ? rd->age60 : 1;
+
+	// MOD: ragdoll screams - non-humans fall silently
+	if (rdChrIsNonHuman(chr)) {
+		sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d falls silently (%.1f s in the air): not human", RD_RDCHRNUM(rd), rd->screamair);
+		return;
+	}
 
 	// Women: Cassandra's screams as she dies in Attack Ship, an MP3. The
 	// game plays one MP3 at a time, so not over a voice line (no scream)
@@ -544,9 +669,6 @@ static void ragdollScream(struct ragdoll *rd)
 			g_RdScreamMp3Rom = fileGetRomAddress(ref.id);
 			ragdollScreamTick(); // refused at the start (another MP3 took the stream)
 		}
-	} else {
-		// Maians, Skedar: their own death cry
-		chrChoke(chr, CHOKETYPE_NONE);
 	}
 }
 
@@ -569,7 +691,6 @@ void ragdollCheckScream(struct ragdoll *rd, f32 dt)
 	rd->screamprevset = true;
 	speed = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) / dt;
 
-#ifdef PD_GRAVITY
 	// MOD: gravity - below the original gravity bodies float slowly through
 	// the air: no screaming
 	if (gravityScale() < 1.0f) {
@@ -577,7 +698,6 @@ void ragdollCheckScream(struct ragdoll *rd, f32 dt)
 		return;
 	}
 
-#endif
 	// Who screams: not the player, nor a body that came to rest more than
 	// 2 s before it was sent flying (unless knocked out), nor one without a
 	// head; not while it's following its death animation (the air time only
@@ -686,7 +806,8 @@ void ragdollCheckThud(struct ragdoll *rd)
 
 	// A knocked-out guard hitting something very hard (a long fall, thrown
 	// into a wall) dies
-	if (impact >= RD_KO_KILLSPEED && rd->knockedout && rd->age60 > 2 && !rd->grabbed) {
+	if (impact >= RD_KO_KILLSPEED && rd->knockedout && rd->age60 > 2 && !rd->grabbed
+			&& g_RagdollKnockoutFallKills) { // MOD: knockout fall kills - can be turned off
 		ragdollKillKnockedOut(rd, impact);
 	}
 
@@ -714,6 +835,9 @@ void ragdollCheckThud(struct ragdoll *rd)
 					-1, 0, 0, PSTYPE_NONE, &pos, -1, rdRoomsNear(rd, at), -1, -1, -1, -1);
 		}
 
+		// MOD: ragdoll blood - a wounded part leaves a mark on what it hits (blood.c)
+		ragdollBloodOnImpact(rd, part < rd->numparts ? part : -1, impact, rd->thudpart >= 0 ? normalys[rd->thudpart] : 1.0f);
+
 		// Landing on a floor: what it's made of
 		if (rd->thudpart >= 0 && normalys[rd->thudpart] >= 0.7f) {
 			ragdollSurfaceImpact(rd, &pos, impact);
@@ -727,6 +851,8 @@ void ragdollCheckThud(struct ragdoll *rd)
 		if (impact >= RD_IMPACT_SPLATSPEED && rd->impactsplats < RD_IMPACT_MAXSPLATS && !rd->chr->noblood
 				&& CHRRACE(rd->chr) != RACE_ROBOT && CHRRACE(rd->chr) != RACE_DRCAROLL && rd->prop->rooms[0] >= 0) {
 			struct shotdata sd;
+
+			rdSplatStartNearSide(rd, &pos); // (not from behind the wall it hit)
 
 			memset(&sd, 0, sizeof(sd));
 			sd.gunpos3d = pos;
@@ -743,14 +869,6 @@ void ragdollCheckThud(struct ragdoll *rd)
 	}
 }
 
-/**
- * Per tick: step the simulation and pull the new poses back into the game.
- */
-// Far from the camera: some per-tick work can be done less often
-/**
- * Bodies float in water (MOD: ragdoll physics). The water surface comes from
- * the drawn water the collision leaves out (clipcheck.c).
- */
 /**
  * How much a body grips the floor it's on: snow, carpet and mud hold it,
  * metal and polished floors let it slide further.
@@ -780,9 +898,12 @@ void ragdollUpdateFriction(struct ragdoll *rd)
 	}
 }
 
+/**
+ * Bodies float in water (MOD: ragdoll physics). The water surface comes from
+ * the drawn water the collision leaves out (clipcheck.c).
+ */
 void ragdollCheckWater(struct ragdoll *rd)
 {
-#ifdef PD_CLIPCHECK
 	f32 *pelvis = rd->world[0].m[3];
 	f32 y;
 	bool in = rd->prop != NULL && clipcheckWaterLevel(rd->prop->rooms, pelvis[0], pelvis[2], pelvis[1] - 30.0f, pelvis[1] + 600.0f, &y);
@@ -796,7 +917,6 @@ void ragdollCheckWater(struct ragdoll *rd)
 		rd->watery = in ? y : 0.0f;
 		pdphysRagdollSetWater(rd->handle, in, rd->watery);
 	}
-#endif
 }
 
 #endif // PD_PHYSICS

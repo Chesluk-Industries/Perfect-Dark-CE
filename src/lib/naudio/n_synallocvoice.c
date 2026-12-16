@@ -70,12 +70,33 @@ s32 _allocatePVoice(N_PVoice **pvoice, s16 priority)
 	ALLink *dl;
 	N_PVoice *pv;
 	s32 stolen = 0;
+#ifndef PLATFORM_N64
+	// MOD: sound limiter - Strong: no more voices than the N64's in use (the rest stolen, below)
+	extern s32 g_SndVoiceLimit;
+	bool full = false;
+
+	if (g_SndVoiceLimit > 0) {
+		s32 inuse = 0;
+
+		for (dl = n_syn->pAllocList.next; dl != 0; dl = dl->next) {
+			inuse++;
+		}
+
+		for (dl = n_syn->pLameList.next; dl != 0; dl = dl->next) {
+			inuse++;
+		}
+
+		full = inuse >= g_SndVoiceLimit;
+	}
+#else
+	const bool full = false;
+#endif
 
 	if ((dl = n_syn->pLameList.next) != 0) { /* check the lame list first */
 		*pvoice = (N_PVoice *)dl;
 		alUnlink(dl);
 		alLink(dl, &n_syn->pAllocList);
-	} else if ((dl = n_syn->pFreeList.next) != 0) { /* from the free list */
+	} else if (!full && (dl = n_syn->pFreeList.next) != 0) { /* from the free list */
 		*pvoice = (N_PVoice *) dl;
 		alUnlink(dl);
 		alLink(dl, &n_syn->pAllocList);

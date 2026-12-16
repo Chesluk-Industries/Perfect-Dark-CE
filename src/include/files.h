@@ -2021,3 +2021,10 @@
 #else
 #define NUM_FILES 2013
 #endif
+
+// MOD: mods - room after the game's files for files added by mods
+#ifdef PD_MODS
+#define NUM_FILES_TOTAL (NUM_FILES + 512) // up to 4 per custom level
+#else
+#define NUM_FILES_TOTAL NUM_FILES
+#endif

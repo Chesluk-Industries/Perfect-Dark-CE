@@ -9,6 +9,9 @@
 #include "lib/main.h"
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modweapons.h" // MOD: mods - another game's armour: its colour in the shield bar
+#endif
 
 struct marker {
 	f32 x1;
@@ -176,6 +179,7 @@ Gfx *healthbarDraw(Gfx *gdl, struct chrdata *chr, s32 offyarg, f32 heightfracarg
 	static s32 len2 = 47;  // x pos of the left side of armour
 	static s32 len3 = 40;  // x pos of the right side of trauma (left side is 0)
 	static u32 shieldcol = 0x10500090;
+	u32 barshieldcol = shieldcol; // MOD: mods - (another game's armour: its own)
 	static u32 armourcol = 0x00c00060;
 	static u32 traumacol = 0xff000060;
 	static u32 bgcol = 0x00000080;
@@ -245,6 +249,17 @@ Gfx *healthbarDraw(Gfx *gdl, struct chrdata *chr, s32 offyarg, f32 heightfracarg
 
 	armourfrac = armourfrac > 0 ? armourfrac : 0;
 	traumafrac = traumafrac > 0 ? traumafrac : 0;
+
+#ifdef PD_MODS
+	// MOD: mods - another game's body armour worn: the shield bar in its game's colour
+	// (GoldenEye X's blue), the game's for a shield
+	{
+		struct chrdata *wearer = chr ? chr : (g_Vars.currentplayer->prop ? g_Vars.currentplayer->prop->chr : NULL);
+		const u32 armourbar = modweaponsArmourBarColour(wearer);
+
+		barshieldcol = armourbar ? armourbar : shieldcol;
+	}
+#endif
 
 	for (i = 0; i < 12; i++) {
 		shieldmarkerindexes[i] = i < 10 ? i : -1;
@@ -438,9 +453,9 @@ Gfx *healthbarDraw(Gfx *gdl, struct chrdata *chr, s32 offyarg, f32 heightfracarg
 		marker = &shieldmarkers[index];
 
 		if (shielddir != 0) {
-			colour = healthbarChooseColour(bgcol, shieldcol, shieldfillexcfade, shieldfillincfade, marker->frac);
+			colour = healthbarChooseColour(bgcol, barshieldcol, shieldfillexcfade, shieldfillincfade, marker->frac);
 		} else {
-			colour = healthbarChooseColour(shieldcol, bgcol, shieldfillexcfade, shieldfillincfade, marker->frac);
+			colour = healthbarChooseColour(barshieldcol, bgcol, shieldfillexcfade, shieldfillincfade, marker->frac);
 		}
 
 		shieldvertices->x = (s32)marker->x1 + offx;

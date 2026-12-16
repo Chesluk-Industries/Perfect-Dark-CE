@@ -198,6 +198,15 @@
 #define G_CLEAR_DEPTH_EXT            0x44
 #define G_SETSUBPIXELOFFSET_EXT      0x45
 #define G_DECALCLAMP_EXT             0x49 // MOD: decal edge clamp - only for wallhits (bullet holes, blood, scorch marks)
+#define G_XLUDEPTH_EXT               0x4a // MOD: level translucency depth - the solid texels of the level's translucent surfaces write depth
+#define G_PROPMASK_EXT               0x4b // MOD: object decals - an object's own pixels marked, its decals kept to them
+#ifdef PD_HDTEXT
+#define G_HDTEXTRECT_EXT             0x4c // MOD: hd text - a letter drawn one texel a pixel (port/src/hdtext.c)
+#endif
+
+#define G_PROPMASK_OFF  0
+#define G_PROPMASK_MARK 1 // what's drawn now is the object (its pixels marked)
+#define G_PROPMASK_USE  2 // what's drawn now is its decals (only on its pixels)
 
 /* G_EXTRAGEOMETRYMODE flags */
 
@@ -209,6 +218,8 @@
 #define G_ASPECT_MODE_EXT        (G_ASPECT_CENTER_EXT | G_ASPECT_WIDE_EXT)
 #define G_NO_CLIPPING_EXT        0x00000100
 #define G_MODULATE_EXT           0x00000200 // this should really go into OTHERMODE_H, but for some reason I can't get it to work
+#define G_NEARLAYER_EXT          0x00000400 // MOD: body awareness - drawn in front of the level (keeps its own depth order)
+#define G_NO_CULLING_EXT         0x00000800 // MOD: two-sided casings - both faces drawn, whatever the display lists' culling
 
 /* Extra texture filtering mode */
 
@@ -286,6 +297,36 @@
     _g2->words.w1 = _SHIFTL((s1), 16, 16) | _SHIFTL((t1), 0, 16);               \
 }
 
+#ifdef PD_HDTEXT
+// MOD: hd text - a letter, a w x h texture drawn one texel a screen pixel. Its word starts at
+// (ax, ay) (eighths of the game's units) and is gw eighths wide in the game's letters; the
+// letter is fx sixteenths of a pixel into the font file's word, fw sixteenths wide, letter
+// index of count. The word is fitted to the game's, the pen and the baseline put on whole
+// pixels, the texture's top left (ox, oy) pixels from them; only its rows between the rows
+// ct and cb (eighths) drawn; gap: pixels more between the letters. rot: turned a quarter
+// clockwise (the menus' side labels): the pen goes down the screen from ax, the baseline is the
+// column ay, the w x h texture already turned (its right edge oy pixels left of the baseline,
+// its top ox pixels below the pen). Six commands
+#define gSPHdTextRectangleEXT(pkt, tile, rot, ax, ay, ox, oy, w, h, ct, cb, gw, fx, fw, index, count, gap) \
+{                                                                                      \
+    Gfx *_g0 = (Gfx*)(pkt), *_g1 = (Gfx*)(pkt), *_g2 = (Gfx*)(pkt), *_g3 = (Gfx*)(pkt);  \
+    Gfx *_g4 = (Gfx*)(pkt), *_g5 = (Gfx*)(pkt);                                          \
+                                                                                       \
+    _g0->words.w0 = _SHIFTL(G_HDTEXTRECT_EXT, 24, 8) | _SHIFTL((tile), 0, 3) | _SHIFTL((rot), 3, 1); \
+    _g0->words.w1 = _SHIFTL((index), 16, 16) | _SHIFTL((count), 0, 16);                \
+    _g1->words.w0 = (u32)(s32)(ax);                                                    \
+    _g1->words.w1 = (u32)(s32)(ay);                                                    \
+    _g2->words.w0 = _SHIFTL((ox), 16, 16) | _SHIFTL((oy), 0, 16);                      \
+    _g2->words.w1 = _SHIFTL((w), 16, 16) | _SHIFTL((h), 0, 16);                        \
+    _g3->words.w0 = (u32)(s32)(ct);                                                    \
+    _g3->words.w1 = (u32)(s32)(cb);                                                    \
+    _g4->words.w0 = (u32)(s32)(gw);                                                    \
+    _g4->words.w1 = (u32)(s32)(gap);                                                   \
+    _g5->words.w0 = (u32)(s32)(fx);                                                    \
+    _g5->words.w1 = (u32)(s32)(fw);                                                    \
+}
+#endif
+
 #define gSPExtraGeometryModeEXT(pkt, c, s)                                              \
 {                                                                                       \
     Gfx* _g = (Gfx*)(pkt);                                                              \
@@ -316,6 +357,25 @@
 // MOD: decal edge clamp - the decals drawn between on and off are clamped
 // to their surface's edges (Video.DecalClamp); the level's own decals (baked
 // shadows) aren't
+// MOD: level translucency depth - around the level's translucent surfaces (gfx_opengl.cpp)
+#define gSPXluDepthEXT(pkt, on)                                              \
+{                                                                            \
+    Gfx *_g = (Gfx*)(pkt);                                                   \
+                                                                             \
+    _g->words.w0 = _SHIFTL(G_XLUDEPTH_EXT, 24, 8) | ((on) ? 1 : 0);          \
+    _g->words.w1 = 0;                                                        \
+}
+
+// MOD: object decals - bullet holes and blood on objects (doors, crates) are whole squares: past
+// the object's edges they were left in the air or on what's behind (gfx_opengl.cpp)
+#define gSPPropMaskEXT(pkt, mode)                                            \
+{                                                                            \
+    Gfx *_g = (Gfx*)(pkt);                                                   \
+                                                                             \
+    _g->words.w0 = _SHIFTL(G_PROPMASK_EXT, 24, 8) | ((mode) & 3);            \
+    _g->words.w1 = 0;                                                        \
+}
+
 #define gSPDecalClampEXT(pkt, on)                                            \
 {                                                                            \
     Gfx *_g = (Gfx*)(pkt);                                                   \

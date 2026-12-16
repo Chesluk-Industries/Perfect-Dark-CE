@@ -15,6 +15,9 @@
 #include "lib/mtx.h"
 #include "data.h"
 #include "gbiex.h"
+#ifndef PLATFORM_N64
+#include "namebanner.h" // MOD: name banner
+#endif
 #include "types.h"
 
 u32 g_RadarX;
@@ -286,7 +289,7 @@ Gfx *radarRender(Gfx *gdl)
 
 	if (playercount == 2) {
 		if (IS4MB() || optionsGetScreenSplit() == SCREENSPLIT_VERTICAL) {
-			if (playernum == 0) {
+			if (playernum == 0 || HUD_SPLIT_INNER) { // (MOD: split-screen hud aspect)
 				g_RadarX += 16;
 			}
 
@@ -297,7 +300,7 @@ Gfx *radarRender(Gfx *gdl)
 			g_RadarX -= 7;
 		}
 	} else if (playercount >= 3) {
-		if ((playernum & 1) == 0) {
+		if ((playernum & 1) == 0 || HUD_SPLIT_INNER) { // (MOD: split-screen hud aspect)
 			g_RadarX += 7;
 		} else {
 			g_RadarX -= 7;
@@ -309,16 +312,17 @@ Gfx *radarRender(Gfx *gdl)
 	if (playercount == 2) {
 		if (IS4MB()) {
 			g_RadarY -= 6;
-		} else if (optionsGetScreenSplit() != SCREENSPLIT_VERTICAL && playernum == 1) {
+		} else if (optionsGetScreenSplit() != SCREENSPLIT_VERTICAL && (playernum == 1 || HUD_SPLIT_INNER)) { // (MOD: split-screen hud aspect)
 			g_RadarY -= 8;
 		}
 #ifndef PLATFORM_N64
 		if (optionsGetScreenSplit() == SCREENSPLIT_HORIZONTAL) {
+			g_RadarY += 4; // MOD: split-screen radar - a little lower (it was close to the window's top)
 			gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, g_HudAlignModeR);
 		}
 #endif
 	} else if (playercount >= 3) {
-		if (playernum >= 2) {
+		if (playernum >= 2 || HUD_SPLIT_INNER) { // (MOD: split-screen hud aspect)
 			g_RadarY -= 8;
 		} else {
 			g_RadarY -= 2;
@@ -332,6 +336,13 @@ Gfx *radarRender(Gfx *gdl)
 		gDPSetSubpixelOffsetEXT(gdl++, -2, 2);
 #endif
 	}
+
+#ifndef PLATFORM_N64
+	if (hudSideSplit()) {
+		gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, hudAlignModeForView(true)); // MOD: split-screen hud aspect
+		g_RadarY += nameBannerRadarPush(); // MOD: name banner - below it, in the window's corner
+	}
+#endif
 
 	gdl = radarRenderBackground(gdl, tconfig, g_RadarX, g_RadarY, 0x10);
 	gdl = func0f153134(gdl);

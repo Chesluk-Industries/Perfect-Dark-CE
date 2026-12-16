@@ -55,6 +55,10 @@
 #include "game/splat.h"
 #include "game/mpstats.h"
 #include "bss.h"
+#ifdef PD_MODS
+#include "modloader.h"
+#include "system.h"
+#endif
 #include "lib/ailist.h"
 #include "lib/collision.h"
 #include "lib/joy.h"
@@ -70,6 +74,12 @@
 #include "lib/lib_317f0.h"
 #include "data.h"
 #include "types.h"
+#ifndef PLATFORM_N64
+#include "mpextras.h" // MOD: combat simulator extras
+#endif
+#ifdef PD_MODS
+#include "modaio.h" // MOD: All in One
+#endif
 #ifndef PLATFORM_N64
 #include "namebanner.h" // MOD: name banner
 #include "bodyview.h" // MOD: body awareness
@@ -122,7 +132,7 @@ f32 g_CutsceneCurTotalFrame60f;
 s32 g_CutsceneTweenDuration60;
 f32 g_CutsceneTweenFrac; // 0 when bars across the top and bottom, 1 when fullscreen
 u32 var8009de34;
-s16 g_SpawnPoints[24];
+s16 g_SpawnPoints[MAX_SPAWNPOINTS];
 s32 g_NumSpawnPoints;
 
 struct vimode g_ViModes[] = {
@@ -225,9 +235,9 @@ s32 g_NumDeathAnimations = 0;
  */
 f32 playerChooseSpawnLocation(f32 chrradius, struct coord *dstpos, RoomNum *dstrooms, struct prop *prop, s16 *pads, s32 numpads)
 {
-	u8 verybadpads[24];
-	u8 badpads[24];
-	f32 padsqdists[24];
+	u8 verybadpads[MAX_SPAWNPOINTS];
+	u8 badpads[MAX_SPAWNPOINTS];
+	f32 padsqdists[MAX_SPAWNPOINTS];
 
 	u8 stack1[0x10];
 	f32 xdiff;
@@ -255,6 +265,12 @@ f32 playerChooseSpawnLocation(f32 chrradius, struct coord *dstpos, RoomNum *dstr
 	RoomNum neighbours[21]; // prevent bgRoomGetNeighbours from writing out of bounds
 #else
 	RoomNum neighbours[20];
+#endif
+
+#ifdef PD_MODS
+	if (numpads > MAX_SPAWNPOINTS) {
+		numpads = MAX_SPAWNPOINTS; // MOD: mods - no more than the arrays hold
+	}
 #endif
 
 	// Iterate all spawn pads and populate the category arrays
@@ -473,7 +489,15 @@ f32 playerChooseSpawnLocation(f32 chrradius, struct coord *dstpos, RoomNum *dstr
 		dstangle = slangles[p];
 	} else {
 		// No shortlisted pads, so pick a random one from the full selection
+#ifndef PLATFORM_N64
+		// MOD: 32 simulants - by murkantor (Perfect Dark Kai): with lots of simulants every pad
+		// can look taken: go round them in turn, or several land on the same one
+		static u32 nextpad = 0;
+
+		padUnpack(pads[nextpad++ % (u32)numpads], PADFIELD_POS | PADFIELD_LOOK | PADFIELD_ROOM, &pad);
+#else
 		padUnpack(pads[rngRandom() % numpads], PADFIELD_POS | PADFIELD_LOOK | PADFIELD_ROOM, &pad);
+#endif
 
 		dstrooms[0] = pad.room;
 		dstrooms[1] = -1;
@@ -607,6 +631,14 @@ void playerStartNewLife(void)
 
 	invGiveSingleWeapon(WEAPON_UNARMED);
 
+#ifndef PLATFORM_N64
+	// MOD: co-op cheat goggles - a co-op player starting a new life gets Perfect Darkness's
+	// night vision again (as at the level's start, playerreset.c)
+	if (g_Vars.coopplayernum >= 0 && cheatIsActive(CHEAT_PERFECTDARKNESS)) {
+		invGiveSingleWeapon(WEAPON_NIGHTVISION);
+	}
+#endif
+
 	if (cmd) {
 		if (cmd);
 		if (cmd);
@@ -676,6 +708,13 @@ void playerStartNewLife(void)
 	playerSpawn();
 
 	if (g_Vars.normmplayerisrunning) {
+#ifdef PD_PHYSICS
+		// MOD: combat simulator ragdolls - the new life fades in as ever (its old body, which
+		// didn't fade, is a corpse chr of its own now)
+		if (g_Vars.currentplayer->prop->chr) {
+			g_Vars.currentplayer->prop->chr->fadealpha = 0;
+		}
+#endif
 		playerStartChrFade(120, 1);
 	} else {
 		playerStartChrFade(0, 1);
@@ -910,6 +949,13 @@ bool playerSpawnAnti(struct chrdata *hostchr, bool force)
 		if (hostchr->bodynum == BODY_SKEDAR) {
 			g_Vars.antiheadnum = HEAD_MRBLONDE;
 			g_Vars.antibodynum = BODY_MRBLONDE;
+#ifdef PD_MODS
+			// MOD: All in One - PD Plus's playable Skedar
+			if (modaioAntiSkedarBody() >= 0) {
+				g_Vars.antibodynum = modaioAntiSkedarBody();
+				sysLogPrintf(LOG_NOTE, "AIO: counter-op: the Skedar host's counter-operative is a Skedar (body 0x%x)", g_Vars.antibodynum);
+			}
+#endif
 		} else {
 			g_Vars.antiheadnum = hostchr->headnum;
 			g_Vars.antibodynum = hostchr->bodynum;
@@ -1127,20 +1173,17 @@ void playerSpawn(void)
 				invGiveSingleWeapon(WEAPON_NIGHTVISION);
 			}
 
-			if (g_Vars.normmplayerisrunning
-					&& (g_MpSetup.options & MPOPTION_SPAWNWITHWEAPON)
-					&& g_MpSetup.weapons[0] != MPWEAPON_NONE
-					&& g_MpSetup.weapons[0] != MPWEAPON_DISABLED
-					&& g_MpSetup.weapons[0] != MPWEAPON_SHIELD) {
-				struct mpweapon *mpweapon = &g_MpWeapons[g_MpSetup.weapons[0]];
+			// MOD: combat simulator extras - Start Shielded, and Start Armed's first weapon
+			mpextrasGiveStartShield(g_Vars.currentplayer->prop->chr);
+
+			const s32 startweapon = g_Vars.normmplayerisrunning && (g_MpSetup.options & MPOPTION_SPAWNWITHWEAPON) ? mpextrasStartWeapon() : -1;
+
+			if (startweapon >= 0) {
+				struct mpweapon *mpweapon = &g_MpWeapons[startweapon];
 				invGiveSingleWeapon(mpweapon->weaponnum);
-				const s32 ammotype = (g_MpSetup.weapons[0] == MPWEAPON_COMBATBOOST) ? AMMOTYPE_BOOST : mpweapon->priammotype;
+				const s32 ammotype = (startweapon == MPWEAPON_COMBATBOOST) ? AMMOTYPE_BOOST : mpweapon->priammotype;
 				if (ammotype) {
-					s32 startammo = mpweapon->priammoqty / 2;
-					if (startammo == 0) {
-						startammo = 1;
-					}
-					bgunSetAmmoQuantity(ammotype, startammo);
+					bgunSetAmmoQuantity(ammotype, mpextrasStartAmmo(startweapon));
 				}
 				bgunEquipWeapon2(HAND_LEFT, WEAPON_NONE);
 				bgunEquipWeapon2(HAND_RIGHT, mpweapon->weaponnum);
@@ -1313,6 +1356,32 @@ void playerChooseBodyAndHead(s32 *bodynum, s32 *headnum, s32 *arg2)
 		*headnum = solo ? HEAD_MAIAN_S : HEAD_MAIAN_S;
 		break;
 	}
+
+#ifdef PD_MODS
+	// MOD: custom level heads - a custom level whose ROM patch gave Joanna a head of its own puts
+	// it in one of her head files and has its own code pick that one (code a patch's levels run
+	// without here): Horseshoe Valley's is in the wetsuit head's file, worn with the trenchcoat.
+	// So: her outfit's head left as it is by the patch, another of hers changed by it, that one
+	if (solo && modloaderGetActiveStage() >= 0) {
+		static const s16 joheads[] = { HEAD_DARK_COMBAT, HEAD_DARK_FROCK, HEAD_DARKAQUA, HEAD_DARK_SNOW };
+		bool joanna = false;
+		s32 i;
+
+		for (i = 0; i < ARRAYCOUNT(joheads); i++) {
+			joanna = joanna || *headnum == joheads[i];
+		}
+
+		if (joanna && !modloaderLevelChangesFile(g_HeadsAndBodies[*headnum].filenum)) {
+			for (i = 0; i < ARRAYCOUNT(joheads); i++) {
+				if (joheads[i] != *headnum && modloaderLevelChangesFile(g_HeadsAndBodies[joheads[i]].filenum)) {
+					sysLogPrintf(LOG_NOTE, "MODS: Joanna wears the level's own head (head %d in place of %d)", joheads[i], *headnum);
+					*headnum = joheads[i];
+					break;
+				}
+			}
+		}
+	}
+#endif
 }
 
 /**
@@ -1371,6 +1440,9 @@ void playerTickChrBody(void)
 			0xff, 0xff, 0xff, 0x00, // nextcol
 			0x0fff,                 // floorcol
 			0,                      // tiles
+#ifndef PLATFORM_N64
+			0,                      // ownerhi (MOD: 32 simulants)
+#endif
 			WEAPON_FALCON2,         // weaponnum
 			0,                      // unk5d
 			0,                      // unk5e
@@ -1447,6 +1519,11 @@ void playerTickChrBody(void)
 #ifdef PLATFORM_64BIT
 			offset1 += 0x200;
 #endif
+#ifdef PD_MODS
+			if (modaioCharsExtended()) {
+				offset1 += 0x200; // MOD: All in One - its bigger characters (512 words)
+			}
+#endif
 			offset1 = ALIGN64(offset1);
 
 			weaponobj = (struct weaponobj *)(allocation + offset1);
@@ -1492,6 +1569,15 @@ void playerTickChrBody(void)
 
 #ifdef PLATFORM_64BIT
 			model->rwdatalen += 128;
+#endif
+
+#ifdef PD_MODS
+			if (modaioCharsExtended()) {
+				// MOD: All in One - as much as its body and head need (room for 512 words)
+				s32 len = bodymodeldef->rwdatalen + (headmodeldef ? headmodeldef->rwdatalen : 0);
+
+				model->rwdatalen = len > 512 ? 512 : len < model->rwdatalen ? model->rwdatalen : len;
+			}
 #endif
 
 			texGetPoolLeftPos(&texpool);
@@ -1569,6 +1655,16 @@ void playerTickChrBody(void)
 			g_Vars.currentplayer->vv_headheight += 13;
 		}
 
+#ifdef PD_MODS
+		if (modaioIsActive()) {
+			// MOD: All in One - as tall as its Jaws and Mr. X
+			s32 maxheight = g_HeadsAndBodies[g_Aio_BODY_MRX].height + g_HeadsAndBodies[g_Aio_HEAD_MRX].height;
+
+			if (g_Vars.currentplayer->vv_headheight > maxheight) {
+				g_Vars.currentplayer->vv_headheight = maxheight;
+			}
+		} else
+#endif
 		if (g_Vars.currentplayer->vv_headheight > g_HeadsAndBodies[BODY_MRBLONDE].height + g_HeadsAndBodies[HEAD_MRBLONDE].height) {
 			g_Vars.currentplayer->vv_headheight = g_HeadsAndBodies[BODY_MRBLONDE].height + g_HeadsAndBodies[HEAD_MRBLONDE].height;
 		}
@@ -1941,6 +2037,34 @@ void playerStartCutscene2(void)
 	g_CutsceneTweenDuration60 = -1;
 	g_InCutscene = 1;
 
+#ifndef PLATFORM_N64
+	{
+		// MOD: cutscene body pose - the player's body starts the cutscene untwisted: turning on
+		// the spot just before it left the turn's waist twist (angleoffset) and the aim's
+		// bends (torso, shoulders: kept from play with Body Awareness or in co-op) on it, and
+		// the cutscene's animation played on a twisted body
+		s32 i;
+
+		for (i = 0; i < PLAYERCOUNT(); i++) {
+			struct player *player = g_Vars.players[i];
+
+			if (player == NULL) {
+				continue;
+			}
+
+			player->angleoffset = 0.0f;
+
+			if (player->prop && player->prop->chr) {
+				struct chrdata *chr = player->prop->chr;
+
+				chr->aimuplshoulder = chr->aimuprshoulder = chr->aimupback = chr->aimsideback = 0.0f;
+				chr->aimendlshoulder = chr->aimendrshoulder = chr->aimendback = chr->aimendsideback = 0.0f;
+				chr->aimendcount = 0;
+			}
+		}
+	}
+#endif
+
 	paksStop(true);
 	g_Vars.in_cutscene = g_Vars.tickmode == TICKMODE_CUTSCENE && g_CutsceneCurAnimFrame60 < animGetNumFrames(g_CutsceneAnimNum) - 1;
 	g_Vars.cutsceneskip60ths = 0;
@@ -1991,6 +2115,38 @@ void playerReorientForCutsceneStop(s32 tweenduration60)
 
 	theta = atan2f(-rotmtx.m[2][0], -rotmtx.m[2][2]);
 	theta = (M_BADTAU - theta) * 57.304901123047f;
+
+#ifdef PD_MODS
+	// MOD: mods - a custom level's intro can say where the player faces at the end
+	// (else, with its camera held still, the way that camera looks)
+	{
+		f32 face[3], cpos[3], ctgt[3], cfov;
+		f32 dx = 0.0f, dz = 0.0f;
+
+		if (modloaderGetCutsceneFacing(face)) {
+			dx = face[0] - g_Vars.bond->prop->pos.x;
+			dz = face[2] - g_Vars.bond->prop->pos.z;
+		} else if (modloaderGetCutsceneCamera(cpos, ctgt, &cfov)) {
+			dx = ctgt[0] - cpos[0];
+			dz = ctgt[2] - cpos[2];
+		}
+
+		if (dx != 0.0f || dz != 0.0f) {
+			theta = (M_BADTAU - atan2f(dx, dz)) * 57.304901123047f;
+
+			while (theta >= 360.0f) {
+				theta -= 360.0f;
+			}
+
+			while (theta < 0.0f) {
+				theta += 360.0f;
+			}
+
+			sysLogPrintf(LOG_NOTE, "MODS: cutscene hands over facing %.0f degrees", theta);
+		}
+	}
+#endif
+
 	g_Vars.bond->vv_theta = theta;
 
 	chrSetLookAngle(g_Vars.bond->prop->chr, (360 - theta) * 0.017450513318181f);
@@ -2023,7 +2179,13 @@ void playerTickCutscene(bool arg0)
 	f32 sp54[4];
 
 	if (arg0) {
+#ifndef PLATFORM_N64
+		// MOD: cutscene skip - only a fresh press skips: a button or stick held from
+		// before the cutscene (or held past the start cooldown) doesn't, nor does letting go
+		buttons = joyGetButtonsPressedThisFrame(contpadnum, 0xffffffff);
+#else
 		buttons = joyGetButtons(contpadnum, 0xffffffff);
+#endif
 	} else {
 		buttons = 0;
 	}
@@ -2095,6 +2257,54 @@ void playerTickCutscene(bool arg0)
 	fovy = animGetCameraValue(1, g_CutsceneAnimNum, frameslot);
 	g_CutsceneBlurFrac = animGetCameraValue(2, g_CutsceneAnimNum, frameslot);
 	g_CutsceneTweenFrac = 0;
+
+#ifdef PD_MODS
+	// MOD: mods - a custom level's intro can hold the camera still, looking at a point
+	// (the animation still sets how long the shot lasts)
+	{
+		f32 cpos[3], ctgt[3], cfov;
+
+		if (modloaderGetCutsceneCamera(cpos, ctgt, &cfov)) {
+			f32 lx = ctgt[0] - cpos[0], ly = ctgt[1] - cpos[1], lz = ctgt[2] - cpos[2];
+			f32 len = sqrtf(lx * lx + ly * ly + lz * lz);
+
+			if (len > 0.001f) {
+				f32 d;
+
+				pos.x = cpos[0];
+				pos.y = cpos[1];
+				pos.z = cpos[2];
+
+				look.x = lx / len;
+				look.y = ly / len;
+				look.z = lz / len;
+
+				// up: world up, square to the look direction
+				d = look.y;
+				up.x = -d * look.x;
+				up.y = 1.0f - d * look.y;
+				up.z = -d * look.z;
+				len = sqrtf(up.x * up.x + up.y * up.y + up.z * up.z);
+
+				if (len > 0.001f) {
+					up.x /= len;
+					up.y /= len;
+					up.z /= len;
+				} else {
+					up.x = 0.0f;
+					up.y = 0.0f;
+					up.z = 1.0f;
+				}
+
+				if (cfov > 0.0f) {
+					fovy = cfov;
+				}
+
+				g_CutsceneBlurFrac = 0.0f;
+			}
+		}
+	}
+#endif
 
 	if (g_CutsceneTweenDuration60 > 0 && endframe - g_CutsceneCurAnimFrame60 <= g_CutsceneTweenDuration60) {
 		// Cutscene is almost done
@@ -3045,6 +3255,12 @@ s16 playerGetViewportLeft(void)
 	return left;
 }
 
+#ifndef PLATFORM_N64
+// MOD: cutscene subtitles - pd.ini only: 1 = the game's own framing (the picture moved up,
+// subtitles in the tall bar below it)
+s32 g_CutsceneSubtitleBar = 0;
+#endif
+
 s16 playerGetViewportHeight(void)
 {
 	s16 height;
@@ -3129,7 +3345,14 @@ s16 playerGetViewportTop(void)
 		}
 	} else {
 		if (optionsGetEffectiveScreenSize() == SCREENSIZE_WIDE) {
+#ifndef PLATFORM_N64
+			// MOD: cutscene subtitles - the picture stays where it is with them off (they're
+			// drawn over its bottom: hudmsgCalculatePosition), it isn't moved up for them,
+			// unless pd.ini's Game.CutsceneSubtitleBar asks for the game's bar below it
+			if (g_CutsceneSubtitleBar && g_InCutscene && optionsGetCutsceneSubtitles() && g_Vars.stagenum != STAGE_CITRAINING) {
+#else
 			if (g_InCutscene && optionsGetCutsceneSubtitles() && g_Vars.stagenum != STAGE_CITRAINING) {
+#endif
 				if (g_CutsceneTweenDuration60 >= 1) {
 					f32 a = g_ViModes[g_ViRes].fulltop;
 					f32 b = g_ViModes[g_ViRes].widetop;
@@ -3145,8 +3368,15 @@ s16 playerGetViewportTop(void)
 		} else if (optionsGetEffectiveScreenSize() == SCREENSIZE_CINEMA) {
 			top = g_ViModes[g_ViRes].cinematop;
 		} else {
+#ifndef PLATFORM_N64
+			// MOD: cutscene subtitles - the picture letterboxed as with them off (centered),
+			// not moved up for them: they're drawn over its bottom (hudmsgCalculatePosition)
+			if (g_InCutscene && !var8009dfc0
+					&& (!g_CutsceneSubtitleBar || !optionsGetCutsceneSubtitles() || g_Vars.stagenum == STAGE_CITRAINING)) {
+#else
 			if (g_InCutscene && !var8009dfc0
 					&& (!optionsGetCutsceneSubtitles() || g_Vars.stagenum == STAGE_CITRAINING)) {
+#endif
 				if (g_CutsceneTweenDuration60 >= 1) {
 					f32 a = g_ViModes[g_ViRes].widetop;
 					f32 b = g_ViModes[g_ViRes].fulltop;
@@ -4843,6 +5073,11 @@ Gfx *playerRenderHud(Gfx *gdl)
 			if (g_Vars.currentplayer->deathanimfinished == false) {
 				g_Vars.currentplayer->deathanimfinished = true;
 				playerAdjustFade(60, 0, 0, 0, 1);
+#ifdef PD_PHYSICS
+				// MOD: combat simulator ragdolls - a body that stays as a corpse doesn't fade
+				// away for the others (only one that's going: Vanilla, or no room for it)
+				if (!ragdollMpBodyStays(g_Vars.currentplayer->prop->chr))
+#endif
 				playerStartChrFade(120, 0);
 			}
 
@@ -4966,7 +5201,12 @@ Gfx *playerRenderHud(Gfx *gdl)
 							numdeaths += g_Vars.playerstats[i].kills[playernum];
 						}
 
-						if (g_BossFile.locktype == MPLOCKTYPE_CHALLENGE) {
+						if (g_BossFile.locktype == MPLOCKTYPE_CHALLENGE
+#ifndef PLATFORM_N64
+								// MOD: auto-respawn - the Challenges' countdown (Combat Options)
+								|| (g_MpSetup.options & MPOPTION_AUTORESPAWN)
+#endif
+								) {
 							if (g_Vars.currentplayer->deadtimer < 0) {
 								g_Vars.currentplayer->deadtimer = TICKS(600);
 							}
@@ -4985,6 +5225,14 @@ Gfx *playerRenderHud(Gfx *gdl)
 								&& g_NumReasonsToEndMpMatch == 0) {
 							canrestart = true;
 						}
+
+#ifndef PLATFORM_N64
+						// MOD: combat simulator extras - by murkantor (Perfect Dark Kai): no respawn
+						// when out of lives
+						if (canrestart && !mpextrasCanRespawn(chr)) {
+							canrestart = false;
+						}
+#endif
 
 						if (canrestart) {
 							g_Vars.currentplayer->dostartnewlife = true;
@@ -5016,6 +5264,8 @@ Gfx *playerRenderHud(Gfx *gdl)
 #ifndef PLATFORM_N64
 		// MOD: name banner - the player's name above the pickup messages (off by default)
 		gdl = nameBannerRender(gdl);
+		gdl = mpextrasRenderHud(gdl); // MOD: combat simulator extras - lives
+		gdl = hudmsgRenderKillFeed(gdl); // MOD: kill feed
 #endif
 
 		gdl = playerDrawStoredFade(gdl);
@@ -5649,8 +5899,26 @@ s32 playerTickThirdPerson(struct prop *prop)
 			chr->aimendsideback = shootroty;
 			chr->aimendcount = 10;
 
-			chrSetFiring(chr, HAND_RIGHT, player->hands[HAND_RIGHT].flashon);
-			chrSetFiring(chr, HAND_LEFT, player->hands[HAND_LEFT].flashon);
+#ifndef PLATFORM_N64
+			// MOD: body awareness - the body it gives a solo or co-op player holds real guns: their
+			// gunfire would also light the room (roomFlashLighting), which the player's own
+			// shots never did (blinding with night vision)
+			g_GunfireNoRoomFlash = !g_Vars.mplayerisrunning && bodyViewOwnsBody();
+#endif
+#ifndef PLATFORM_N64
+			// MOD: left-handed - the body's hands are the other way round
+			if (bgunPlayerIsLeftHanded(playernum)) {
+				chrSetFiring(chr, HAND_LEFT, player->hands[HAND_RIGHT].flashon);
+				chrSetFiring(chr, HAND_RIGHT, player->hands[HAND_LEFT].flashon);
+			} else
+#endif
+			{
+				chrSetFiring(chr, HAND_RIGHT, player->hands[HAND_RIGHT].flashon);
+				chrSetFiring(chr, HAND_LEFT, player->hands[HAND_LEFT].flashon);
+			}
+#ifndef PLATFORM_N64
+			g_GunfireNoRoomFlash = false;
+#endif
 		}
 
 		sp80.x = prop->pos.x;
@@ -5692,7 +5960,15 @@ s32 playerTickThirdPerson(struct prop *prop)
 
 		if ((chr->hidden & CHRHFLAG_00000800) == 0) {
 			for (i = 0; i < 2; i++) {
+#ifndef PLATFORM_N64
+				// MOD: left-handed - the body holds the player's right hand's gun in its left hand:
+				// its muzzle there (the tracers seen from outside came from eye height instead)
+				s32 chrhand = bgunPlayerIsLeftHanded(playernum) ? 1 - i : i;
+
+				if (chrGetGunPos(chr, chrhand, &player->chrmuzzlelastpos[i])) {
+#else
 				if (chrGetGunPos(chr, i, &player->chrmuzzlelastpos[i])) {
+#endif
 					player->chrmuzzlelast[i] = g_Vars.lvframenum;
 				} else if (player->chrmuzzlelast[i] < g_Vars.lvframenum - 1) {
 					player->chrmuzzlelastpos[i].x = player->hands[i].muzzlepos.x;
@@ -5972,7 +6248,16 @@ void playerChooseThirdPersonAnimation(struct chrdata *chr, s32 crouchpos, f32 sp
 
 	if (reconfigure) {
 		if (chr->model->anim->animnum2 == 0) {
-			modelSetAnimation(chr->model, animnum, false, startframe >= 0 ? startframe : 0, speed, 16);
+			bool flip = false;
+
+#ifndef PLATFORM_N64
+			// MOD: left-handed - a left-handed player's body mirrored, as a left-handed guard's
+			if (chr->prop && chr->prop->type == PROPTYPE_PLAYER) {
+				flip = bgunPlayerIsLeftHanded(playermgrGetPlayerNumByProp(chr->prop));
+			}
+#endif
+
+			modelSetAnimation(chr->model, animnum, flip, startframe >= 0 ? startframe : 0, speed, 16);
 
 			if (startframe >= 0) {
 				modelSetAnimLooping(chr->model, startframe, 16);

@@ -6,7 +6,11 @@
 
 extern struct noisesettings invnoisesettings_silent;
 extern struct invaimsettings invaimsettings_default;
+#ifdef PD_MODS
+extern struct weapon *g_Weapons[0x80]; // MOD: mods - and another game's weapons (modweapons.h WEAPON_MODMAX)
+#else
 extern struct weapon *g_Weapons[WEAPON_SUICIDEPILL + 1];
+#endif
 
 void invReset(void);
 void invInit(s32 numdoubles);

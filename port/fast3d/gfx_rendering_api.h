@@ -56,6 +56,11 @@ struct GfxRenderingAPI {
     void (*set_mipmap_filter)(enum MipmapFilteringMode mode);
 	void (*set_anisotropy_level)(int);
 	int (*get_max_anisotropy_level)(void);
+	// MOD: texture batching - a tile's textures on up to texture_slots() units at once, a
+	// shader picking one by the vertex's slot number (1: one unit a tile, as before)
+	int (*texture_slots)(void);
+	void (*set_texture_slot)(int tile, int slot);
+	int (*shader_texture_slots)(struct ShaderProgram* prg);
 };
 
 #endif

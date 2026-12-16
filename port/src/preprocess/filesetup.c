@@ -186,6 +186,7 @@ static void convertDefaultObj(struct defaultobj* dstobj, struct n64_defaultobj* 
 	PD_CONV_ARRAY(dstobj->nextcol, srcobj->nextcol);
 	PD_CONV_VAL(dstobj->floorcol, srcobj->floorcol);
 	PD_CONV_VAL(dstobj->geocount, srcobj->geocount);
+	dstobj->ownerhi = 0; // MOD: 32 simulants - no owner past 15 (types.h)
 }
 
 static u32 convertProps(u8* dst, u8* src)

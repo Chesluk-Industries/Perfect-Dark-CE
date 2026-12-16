@@ -1047,6 +1047,14 @@ void musicTickEvents(void)
 }
 #endif
 
+#ifdef PD_MODS
+extern bool g_MpTrackSwitchDue; // MOD: mp track switching (mplayer.c)
+bool mpMusicSwitchRoll(void);
+#define MPMUSICDUE() mpMusicSwitchRoll()
+#else
+#define MPMUSICDUE() (g_MusicLife60 < g_MusicAge60)
+#endif
+
 void musicTick(void)
 {
 	s32 i;
@@ -1065,20 +1073,26 @@ void musicTick(void)
 				musicEndDeath();
 
 				// The death is complete. Are we due to start a new track?
-				if (g_MpEnableMusicSwitching && g_Vars.normmplayerisrunning && g_MusicLife60 < g_MusicAge60) {
+				if (g_MpEnableMusicSwitching && g_Vars.normmplayerisrunning && MPMUSICDUE()) {
 					g_MusicAge60 = 0;
+#ifdef PD_MODS
+					g_MpTrackSwitchDue = true; // MOD: mp track switching - the next one now
+#endif
 					musicQueueStopEvent(TRACKTYPE_MENU);
 					musicQueueStopEvent(TRACKTYPE_DEATH);
 					musicQueueStopEvent(TRACKTYPE_PRIMARY);
 					musicQueueStartEvent(TRACKTYPE_PRIMARY, stageGetPrimaryTrack(g_MusicStageNum), 0, musicGetVolume());
 				}
 			}
-		} else if (g_MpEnableMusicSwitching && g_Vars.normmplayerisrunning && g_MusicLife60 < g_MusicAge60) {
+		} else if (g_MpEnableMusicSwitching && g_Vars.normmplayerisrunning && MPMUSICDUE()) {
 			// Due to start a new track. Fade out the old one,
 			// then start a 2 second timer before starting the new one.
 			g_MusicAge60 = 0;
 			musicQueueFadeEvent(TRACKTYPE_PRIMARY, 2, true);
 			g_MusicSilenceTimer60 = TICKS(120);
+#ifdef PD_MODS
+			g_MpTrackSwitchDue = true; // MOD: mp track switching - the next one after the silence
+#endif
 		}
 
 		if (g_MpEnableMusicSwitching && g_Vars.normmplayerisrunning) {

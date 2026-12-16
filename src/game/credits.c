@@ -1462,9 +1462,9 @@ Gfx *creditsDrawSlide(Gfx *gdl)
 #if VERSION >= VERSION_JPN_FINAL
 		textMeasure(&textheights[index + 0], &textwidths[index + 0], texts[index + 0], chars[index + 0], fonts[index + 0], -1);
 		textMeasure(&textheights[index + 1], &textwidths[index + 1], texts[index + 1], chars[index + 1], fonts[index + 1], -1);
-#else
-		textMeasure(&textheights[index + 0], &textwidths[index + 0], texts[index + 0], chars[index + 0], fonts[index + 0], 0);
-		textMeasure(&textheights[index + 1], &textwidths[index + 1], texts[index + 1], chars[index + 1], fonts[index + 1], 0);
+#else // (JPNSEL: MOD: languages - Japanese: the JPN version's)
+		textMeasure(&textheights[index + 0], &textwidths[index + 0], texts[index + 0], chars[index + 0], fonts[index + 0], JPNSEL(-1, 0));
+		textMeasure(&textheights[index + 1], &textwidths[index + 1], texts[index + 1], chars[index + 1], fonts[index + 1], JPNSEL(-1, 0));
 #endif
 
 		// Choose first position

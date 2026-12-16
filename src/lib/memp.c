@@ -7,6 +7,9 @@
 #include "data.h"
 #include "types.h"
 #include "system.h"
+#ifndef PLATFORM_N64
+#include "video.h" // MOD: render thread
+#endif
 
 /**
  * memp - memory pool allocation system.
@@ -327,6 +330,10 @@ void *mempAllocFromPackedWord(u32 word)
  */
 void mempResetPool(u8 pool)
 {
+#ifndef PLATFORM_N64
+	videoRenderSync(); // MOD: render thread - done drawing from it first
+#endif
+
 	if (pool == MEMPOOL_STAGE) {
 		g_MempOnboardPools[MEMPOOL_STAGE].start = g_MempOnboardPools[MEMPOOL_PERMANENT].leftpos;
 		g_MempOnboardPools[MEMPOOL_PERMANENT].rightpos = g_MempOnboardPools[MEMPOOL_PERMANENT].leftpos;
@@ -349,6 +356,10 @@ void mempResetPool(u8 pool)
  */
 void mempDisablePool(u8 pool)
 {
+#ifndef PLATFORM_N64
+	videoRenderSync(); // MOD: render thread - done drawing from it first
+#endif
+
 	g_MempOnboardPools[pool].leftpos = 0;
 	g_MempExpansionPools[pool].leftpos = 0;
 	g_MempOnboardPools[pool].rightpos = g_MempOnboardPools[pool].end;

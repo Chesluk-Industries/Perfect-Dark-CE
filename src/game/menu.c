@@ -15,6 +15,7 @@
 #include "game/menugfx.h"
 #include "game/menuitem.h"
 #include "game/menu.h"
+#include "game/playermgr.h" // MOD: pause options
 #include "game/filelist.h"
 #include "game/filemgr.h"
 #include "game/credits.h"
@@ -54,6 +55,9 @@
 #include "platform.h"
 #ifndef PLATFORM_N64
 #include "system.h" // MOD: menu capacity - sysLogPrintf
+#ifndef PLATFORM_N64
+#include "modjpn.h" // MOD: japanese text
+#endif
 #endif
 #define BLUR_OFS 10
 #else
@@ -97,7 +101,10 @@ struct menudialogdef g_PakRepairFailedMenuDialog;
 struct menudialogdef g_PakRepairSuccessMenuDialog;
 
 #if VERSION >= VERSION_JPN_FINAL
-const struct menucolourpalette g_MenuColours[] = {
+#ifdef PLATFORM_N64
+const
+#endif
+struct menucolourpalette g_MenuColours[] = {
 	{ 0x20202000, 0x20202000, 0x20202000, 0x4f4f4f00, 0x00000000, 0x00000000, 0x4f4f4f00, 0x4f4f4f00, 0x4f4f4f00, 0x4f4f4f00, 0x00000000, 0x00000000, 0x4f4f4f00, 0x00000000, 0x00000000 },
 	{ 0x0060bf7f, 0x0000507f, 0x00f0ff7f, 0xffffffff, 0x00002f9f, 0x00006f7f, 0x00ffffff, 0x007f7fff, 0xffffffff, 0x8fffffff, 0x000044ff, 0x000030ff, 0x7f7fffff, 0xffffffff, 0x6644ff7f },
 	{ 0xbf00007f, 0x5000007f, 0xff00007f, 0xffff00ff, 0x2f00009f, 0x6f00007f, 0xff9070ff, 0x7f0000ff, 0xffff00ff, 0xffa090ff, 0x440000ff, 0x003000ff, 0xffff00ff, 0xffffffff, 0xff44447f },
@@ -106,7 +113,10 @@ const struct menucolourpalette g_MenuColours[] = {
 	{ 0xaaaaaaff, 0xaaaaaa7f, 0xaaaaaaff, 0xffffffff, 0xffffff9f, 0xffffffff, 0xffffffff, 0xffffffff, 0xff8888ff, 0xffffffff, 0x00000000, 0xffffff5f, 0xffffffff, 0xffffff7f, 0xffffffff },
 };
 #else
-const struct menucolourpalette g_MenuColours[] = {
+#ifdef PLATFORM_N64
+const
+#endif
+struct menucolourpalette g_MenuColours[] = { // (MOD: languages - not const on PC: menuUseJpnColours)
 	{ 0x20202000, 0x20202000, 0x20202000, 0x4f4f4f00, 0x00000000, 0x00000000, 0x4f4f4f00, 0x4f4f4f00, 0x4f4f4f00, 0x4f4f4f00, 0x00000000, 0x00000000, 0x4f4f4f00, 0x00000000, 0x00000000 },
 	{ 0x0060bf7f, 0x0000507f, 0x00f0ff7f, 0xffffffff, 0x00002f7f, 0x00006f7f, 0x00ffffff, 0x007f7fff, 0xffffffff, 0x8fffffff, 0x000044ff, 0x000030ff, 0x7f7fffff, 0xffffffff, 0x6644ff7f },
 	{ 0xbf00007f, 0x5000007f, 0xff00007f, 0xffff00ff, 0x2f00007f, 0x6f00007f, 0xff7050ff, 0x7f0000ff, 0xffff00ff, 0xff9070ff, 0x440000ff, 0x003000ff, 0xffff00ff, 0xffffffff, 0xff44447f },
@@ -114,6 +124,21 @@ const struct menucolourpalette g_MenuColours[] = {
 	{ 0xffffffff, 0xffffff7f, 0xffffffff, 0xffffffff, 0xffffff7f, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0xffffffff, 0x00000000, 0xffffff5f, 0xffffffff, 0xffffff7f, 0xffffffff },
 	{ 0xaaaaaaff, 0xaaaaaa7f, 0xaaaaaaff, 0xffffffff, 0xffffff2f, 0xffffffff, 0xffffffff, 0xffffffff, 0xff8888ff, 0xffffffff, 0x00000000, 0xffffff5f, 0xffffffff, 0xffffff7f, 0xffffffff },
 };
+#endif
+
+#ifdef JPNLAYOUT
+// MOD: languages - Japanese: the JPN version's menu colours (its dialogs' backgrounds less
+// see-through, its red dialogs' items lighter)
+void menuUseJpnColours(void)
+{
+	g_MenuColours[1].dialog_bodybg = 0x00002f9f;
+	g_MenuColours[2].dialog_bodybg = 0x2f00009f;
+	g_MenuColours[2].item_unfocused = 0xff9070ff;
+	g_MenuColours[2].checkbox_checked_unfocused = 0xffa090ff;
+	g_MenuColours[3].dialog_bodybg = 0x002f009f;
+	g_MenuColours[4].dialog_bodybg = 0xffffff9f;
+	g_MenuColours[5].dialog_bodybg = 0xffffff9f;
+}
 #endif
 
 const struct menucolourpalette g_MenuWave1Colours[] = {
@@ -145,6 +170,7 @@ s32 g_MpPlayerNum = 0;
 s32 g_MenuMouseControl = true;
 s32 g_MenuUsingMouse = false;
 s32 g_MenuKeyboardPlayer = -1;
+s32 g_MenuWaitRelease = 0; // MOD: controller detection - menu buttons ignored until let go (frames left)
 s32 g_AllowMouseHeld = true;
 s32 g_MouseDimmedMode = false;
 s32 g_MouseEndDeferredSlider = false;
@@ -366,6 +392,9 @@ Gfx *menuRenderBanner(Gfx *gdl, s32 x1, s32 y1, s32 x2, s32 y2, bool big, s32 ms
 	textMeasure(&waitheight, &waitwidth, langGet(L_MPMENU_495), chars, font, 0);
 
 #if VERSION >= VERSION_NTSC_1_0 && VERSION < VERSION_JPN_FINAL
+#ifdef JPNLAYOUT
+	if (!g_Jpn) // MOD: languages - Japanese: the JPN version's: no "TM"
+#endif
 	if (msgs[msgnum] == L_MPMENU_491) { // "Checking Controller Pak"
 		// Add space for "TM"
 		textwidth += 7;
@@ -420,6 +449,9 @@ Gfx *menuRenderBanner(Gfx *gdl, s32 x1, s32 y1, s32 x2, s32 y2, bool big, s32 ms
 			chars, font, 0xbfbfffff, viGetWidth(), viGetWidth(), 0, 0);
 
 #if VERSION >= VERSION_NTSC_1_0 && VERSION < VERSION_JPN_FINAL
+#ifdef JPNLAYOUT
+	if (!g_Jpn) // MOD: languages - Japanese: the JPN version's: no "TM"
+#endif
 	if (msgs[msgnum] == L_MPMENU_491) { // "Checking Controller Pak"
 		// Render "TM"
 		y = texttop - 1;
@@ -560,7 +592,7 @@ void menuGetItemBlocksRequired(struct menuitem *item, s32 *numwords)
 	case MENUITEMTYPE_18:
 		*numwords = 1;
 		break;
-#if VERSION < VERSION_PAL_BETA
+#if VERSION < VERSION_PAL_BETA && defined(PLATFORM_N64)
 	case MENUITEMTYPE_SCROLLABLE:
 #endif
 	case MENUITEMTYPE_MARQUEE:
@@ -568,8 +600,8 @@ void menuGetItemBlocksRequired(struct menuitem *item, s32 *numwords)
 		*numwords = 2;
 		break;
 	case MENUITEMTYPE_LIST:
-#if VERSION >= VERSION_PAL_BETA
-	case MENUITEMTYPE_SCROLLABLE:
+#if VERSION >= VERSION_PAL_BETA || !defined(PLATFORM_N64)
+	case MENUITEMTYPE_SCROLLABLE: // MOD: languages - its language field on PC (types.h): a third word, as PAL's
 #endif
 		*numwords = 3;
 		break;
@@ -586,6 +618,29 @@ void menuGetItemBlocksRequired(struct menuitem *item, s32 *numwords)
 		break;
 	}
 }
+
+
+#ifdef PD_MODS
+/**
+ * MOD: menu fit - a two-row slider (the Combat Simulator's setup, split menus) as wide as its
+ * label: with nothing wider in its dialog ("Items...") its label was cut ("Power-Up Respawn Tim")
+ */
+static void menuitemSliderFitLabel(struct menuitem *item, s16 *width)
+{
+	if (item->flags & MENUITEMFLAG_LITERAL_TEXT) {
+		s32 lh = 0, lw = 0;
+		char *label = menuResolveParam2Text(item);
+
+		if (label) {
+			textMeasure(&lh, &lw, modjpnText(label), g_CharsHandelGothicSm, g_FontHandelGothicSm, 0); // (as drawn: in the language)
+
+			if (lw + 20 > *width) {
+				*width = lw + 20;
+			}
+		}
+	}
+}
+#endif
 
 void menuCalculateItemSize(struct menuitem *item, s16 *width, s16 *height, struct menudialog *dialog)
 {
@@ -620,6 +675,12 @@ void menuCalculateItemSize(struct menuitem *item, s16 *width, s16 *height, struc
 #else
 		*height = 150;
 		*width = 230;
+#endif
+#ifdef JPNLAYOUT
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			*height = 190;
+			*width = 240;
+		}
 #endif
 		break;
 	case MENUITEMTYPE_18:
@@ -662,7 +723,7 @@ void menuCalculateItemSize(struct menuitem *item, s16 *width, s16 *height, struc
 #if VERSION >= VERSION_JPN_FINAL
 		*height = item->param3 > 0 ? item->param3 : 112;
 #else
-		*height = item->param3 > 0 ? item->param3 : 121;
+		*height = item->param3 > 0 ? item->param3 : JPNSEL(112, 121); // (JPNSEL: MOD: languages)
 #endif
 		break;
 	case MENUITEMTYPE_DROPDOWN:
@@ -680,7 +741,7 @@ void menuCalculateItemSize(struct menuitem *item, s16 *width, s16 *height, struc
 			}
 
 			*width = textwidth + 20;
-			*height = VERSION == VERSION_JPN_FINAL ? 14 : 12;
+			*height = JPNSEL(14, 12);
 
 			if (item->handler) {
 				handlerdata2.dropdown.value = 0;
@@ -698,6 +759,14 @@ void menuCalculateItemSize(struct menuitem *item, s16 *width, s16 *height, struc
 #else
 				*width += textwidth + 10;
 #endif
+
+#ifndef PLATFORM_N64
+				// MOD: menu fit - on two lines: the value under the label (split screen)
+				if (item->handler(MENUOP_GETTWOLINES, item, &handlerdata2)) {
+					*width = MAX(*width - textwidth - 10, textwidth + 40);
+					*height *= 2;
+				}
+#endif
 			}
 		}
 		break;
@@ -709,18 +778,40 @@ void menuCalculateItemSize(struct menuitem *item, s16 *width, s16 *height, struc
 		if (dialog && dialog->unk6e) {
 			*width = 120;
 			*height = 22;
+#ifdef PD_MODS
+			menuitemSliderFitLabel(item, width); // MOD: menu fit
+#endif
 			return;
 		}
 
 		*width = 150;
-		*height = VERSION == VERSION_JPN_FINAL ? 14 : 12;
+		*height = JPNSEL(14, 12);
 
 		if (item->flags & MENUITEMFLAG_SLIDER_ALTSIZE) {
 			*height = 22;
 			*width = 120;
+#ifdef PD_MODS
+			menuitemSliderFitLabel(item, width); // MOD: menu fit
+#endif
 		} else if (item->flags & MENUITEMFLAG_SLIDER_WIDE) {
 			*width = 200;
-			*height = VERSION == VERSION_JPN_FINAL ? 14 : 12;
+			*height = JPNSEL(14, 12);
+#ifdef PD_MODS
+			// MOD: mods - the port's menus' longer slider labels: room for the label before the
+			// bar (the value is drawn over the bar's right end), else they overlapped
+			if (item->flags & MENUITEMFLAG_LITERAL_TEXT) {
+				s32 lh = 0, lw = 0;
+				char *label = menuResolveParam2Text(item);
+
+				if (label) {
+					textMeasure(&lh, &lw, label, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
+
+					if (lw + 10 + 12 + 82 + 30 > *width) {
+						*width = lw + 10 + 12 + 82 + 30;
+					}
+				}
+			}
+#endif
 		}
 		break;
 	case MENUITEMTYPE_CHECKBOX:
@@ -740,7 +831,7 @@ void menuCalculateItemSize(struct menuitem *item, s16 *width, s16 *height, struc
 			textMeasure(&textheight, &textwidth, text, chars, font, 0);
 			*width = (s16)textwidth + 34;
 		}
-		*height = VERSION == VERSION_JPN_FINAL ? 14 : 12;
+		*height = JPNSEL(14, 12);
 		break;
 	case MENUITEMTYPE_MODEL:
 		*width = item->param2;
@@ -751,13 +842,18 @@ void menuCalculateItemSize(struct menuitem *item, s16 *width, s16 *height, struc
 		if (item->param2) {
 			*width = item->param2;
 		}
-		*height = VERSION == VERSION_JPN_FINAL ? 2 : 5;
+		*height = JPNSEL(2, 5);
 		break;
 	case MENUITEMTYPE_MARQUEE:
 		*width = 1;
 #if VERSION == VERSION_JPN_FINAL
 		*height = LINEHEIGHT;
 #else
+#ifdef JPNLAYOUT
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			*height = LINEHEIGHT;
+		} else
+#endif
 		if (item->flags & MENUITEMFLAG_SMALLFONT) {
 			*height = LINEHEIGHT;
 		} else {
@@ -804,6 +900,11 @@ void menuCalculateItemSize(struct menuitem *item, s16 *width, s16 *height, struc
 			if (item->flags & MENUITEMFLAG_SMALLFONT) {
 				*height -= 2;
 			}
+#ifdef JPNLAYOUT
+			if (g_Jpn) {
+				*height = textheight; // MOD: languages - Japanese: the JPN version's
+			}
+#endif
 #endif
 
 			if ((item->flags & (MENUITEMFLAG_LABEL_HASRIGHTTEXT | MENUITEMFLAG_BIGFONT)) == 0) {
@@ -866,6 +967,19 @@ void menuCalculateItemSize(struct menuitem *item, s16 *width, s16 *height, struc
 			*width = 120;
 		}
 #else
+#ifdef JPNLAYOUT
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			if (item->param == 0) {
+				*height = 9 + numobjectives * 24;
+			} else if (item->param == 1) {
+				*height = 9 + numobjectives * 16;
+			} else if (item->param == 2) {
+				*height = 9 + numobjectives * 36;
+				*height -= 5;
+				*width = 120;
+			}
+		} else
+#endif
 		if (item->param == 0) {
 			*height = 9 + numobjectives * 18;
 		} else if (item->param == 1) {
@@ -1106,6 +1220,15 @@ void dialogCalculateContentSize(struct menudialogdef *dialogdef, struct menudial
 		contentheight += 2;
 	}
 #else
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		contentheight += 15;
+
+		if ((dialog->definition->flags & MENUDIALOGFLAG_1000) == 0) {
+			contentheight += 2;
+		}
+	} else
+#endif
 	contentheight += 12;
 #endif
 
@@ -1560,7 +1683,12 @@ void menuPushDialog(struct menudialogdef *dialogdef)
 	if (dialogdef) {
 		menuUnsetModel(&g_Menus[g_MpPlayerNum].menumodel);
 
+#ifdef PLATFORM_N64
 		if (g_Menus[g_MpPlayerNum].depth < 6 && g_Menus[g_MpPlayerNum].numdialogs < ARRAYCOUNT(g_Menus[0].dialogs)) {
+#else
+		// MOD: deeper menus - as deep as there are layers (the Combat Simulator's key binding was 7)
+		if (g_Menus[g_MpPlayerNum].depth < (s32) ARRAYCOUNT(g_Menus[0].layers) && g_Menus[g_MpPlayerNum].numdialogs < ARRAYCOUNT(g_Menus[0].dialogs)) {
+#endif
 			struct menulayer *layer = &g_Menus[g_MpPlayerNum].layers[g_Menus[g_MpPlayerNum].depth];
 			struct menudialogdef *sibling;
 			struct menudialog *dialog;
@@ -1901,12 +2029,22 @@ Gfx *menuRenderModel(Gfx *gdl, struct menumodel *menumodel, s32 modeltype)
 
 			if (menumodel->loaddelay == 0) {
 				if (MENUMODELPARAMS_GET_FILENUM(menumodel->newparams) == 0xffff || MENUMODELPARAMS_HAS_MASTER_HEADBODY(menumodel->newparams)) {
+#ifdef PD_MODS
+					// MOD: All in One - a multiplayer body number from 128 sets the top bit too: those have no file number
+					if (MENUMODELPARAMS_HAS_MASTER_HEADBODY(menumodel->newparams) && MENUMODELPARAMS_GET_FILENUM(menumodel->newparams) != 0xffff) {
+#else
 					if (MENUMODELPARAMS_HAS_MASTER_HEADBODY(menumodel->newparams)) {
+#endif
 						headnum = MENUMODELPARAMS_GET_MASTER_HEADNUM(menumodel->newparams);
 						bodynum = MENUMODELPARAMS_GET_MASTER_BODYNUM(menumodel->newparams);
 					} else {
 						s32 mpheadnum = MENUMODELPARAMS_GET_MP_HEADNUM(menumodel->newparams);
 						s32 mpbodynum = MENUMODELPARAMS_GET_MP_BODYNUM(menumodel->newparams);
+#ifdef PD_MODS
+						if (mpbodynum >= mpGetNumBodies() && mpbodynum != 0xfe) {
+							mpbodynum = 0; // MOD: All in One - a body number from the other list
+						}
+#endif
 						bodynum = mpGetBodyId(mpbodynum);
 
 						if (mpheadnum < mpGetNumHeads2()) {
@@ -1961,7 +2099,9 @@ Gfx *menuRenderModel(Gfx *gdl, struct menumodel *menumodel, s32 modeltype)
 					modelInit(&menumodel->bodymodel, menumodel->bodymodeldef, menumodel->rwdata, true);
 					animInit(&menumodel->bodyanim);
 
-#ifdef PLATFORM_64BIT
+#if defined(PD_MODS)
+					menumodel->bodymodel.rwdatalen = ARRAYCOUNT(menumodel->rwdata); // MOD: All in One
+#elif defined(PLATFORM_64BIT)
 					menumodel->bodymodel.rwdatalen = 256 + 128;
 #else
 					menumodel->bodymodel.rwdatalen = 256;
@@ -1988,8 +2128,10 @@ Gfx *menuRenderModel(Gfx *gdl, struct menumodel *menumodel, s32 modeltype)
 					modelInit(&menumodel->bodymodel, menumodel->bodymodeldef, menumodel->rwdata, true);
 					animInit(&menumodel->bodyanim);
 
-#ifdef PLATFORM_64BIT
-					menumodel->bodymodel.rwdatalen = 256+128;
+#if defined(PD_MODS)
+					menumodel->bodymodel.rwdatalen = ARRAYCOUNT(menumodel->rwdata); // MOD: All in One
+#elif defined(PLATFORM_64BIT)
+					menumodel->bodymodel.rwdatalen = 256 + 128;
 #else
 					menumodel->bodymodel.rwdatalen = 256;
 #endif
@@ -2555,6 +2697,8 @@ Gfx *menuApplyScissor(Gfx *gdl)
 #if VERSION >= VERSION_NTSC_1_0
 	g_ScissorX1 = g_MenuScissorX1 * g_ScaleX;
 	g_ScissorX2 = g_MenuScissorX2 * g_ScaleX;
+	g_ScissorX1 = menuScissorPlainX(g_ScissorX1); // MOD: split-screen menu scissor
+	g_ScissorX2 = menuScissorPlainX(g_ScissorX2);
 	g_ScissorY1 = g_MenuScissorY1;
 	g_ScissorY2 = g_MenuScissorY2;
 
@@ -2598,7 +2742,11 @@ Gfx *menuApplyScissor(Gfx *gdl)
 		g_ScissorY2 = g_ScissorY1;
 	}
 
+	MENU_SCISSOR_PLAIN_BEGIN();
+
 	gDPSetScissor(gdl++, G_SC_NON_INTERLACE, g_ScissorX1, g_ScissorY1, g_ScissorX2, g_ScissorY2);
+
+	MENU_SCISSOR_PLAIN_END();
 #else
 	gDPSetScissor(gdl++, G_SC_NON_INTERLACE,
 			g_MenuScissorX1 * g_ScaleX, g_MenuScissorY1,
@@ -2854,6 +3002,14 @@ Gfx *dialogRender(Gfx *gdl, struct menudialog *dialog, struct menu *menu, bool l
 		s32 viewright = (viGetViewLeft() + viGetViewWidth()) / g_ScaleX;
 		s32 viewbottom = viGetViewTop() + viGetViewHeight();
 
+#ifndef PLATFORM_N64
+		// MOD: split-screen menu scissor - the window's edges in the menus' 4:3 units
+		if (g_MenuScissorPlain) {
+			viewleft = menuAspectMapX(viewleft, viGetWidth() / g_ScaleX, g_MenuAspectSide);
+			viewright = menuAspectMapX(viewright, viGetWidth() / g_ScaleX, g_MenuAspectSide);
+		}
+#endif
+
 		g_MenuScissorX1 = dialogleft + 2;
 		g_MenuScissorX2 = dialogright - 2;
 		g_MenuScissorY1 = dialogtop + LINEHEIGHT;
@@ -2953,6 +3109,14 @@ Gfx *dialogRender(Gfx *gdl, struct menudialog *dialog, struct menu *menu, bool l
 					if (sumwidth < v0) {
 						colwidth = (colwidth + v0) - sumwidth;
 					}
+#ifdef PD_MODS
+					// MOD: mods - a dialog narrower than its items (the port's long labels, in a
+					// split screen's menus): the column fits the dialog, so the checkboxes, values
+					// and slider bars at the items' right ends stay in it (they were cut off)
+					else if (sumwidth > v0 && colwidth - (sumwidth - v0) >= 60) {
+						colwidth -= sumwidth - v0;
+					}
+#endif
 				}
 
 				for (j = 0; j < menu->cols[colindex].numrows; j++) {
@@ -3124,11 +3288,15 @@ Gfx *dialogRender(Gfx *gdl, struct menudialog *dialog, struct menu *menu, bool l
 				gdl = text0f153838(gdl);
 			}
 
+			MENU_SCISSOR_PLAIN_BEGIN(); // (MOD: split-screen menu scissor - the window itself)
 			gDPSetScissor(gdl++, G_SC_NON_INTERLACE, viGetViewLeft(), viGetViewTop(),
 					viGetViewLeft() + viGetViewWidth(), viGetViewTop() + viGetViewHeight());
+			MENU_SCISSOR_PLAIN_END();
 		} else {
+			MENU_SCISSOR_PLAIN_BEGIN();
 			gDPSetScissor(gdl++, G_SC_NON_INTERLACE, viGetViewLeft(), viGetViewTop(),
 					viGetViewLeft() + viGetViewWidth(), viGetViewTop() + viGetViewHeight());
+			MENU_SCISSOR_PLAIN_END();
 		}
 
 		// Render left/right chevrons and sibling dialog titles
@@ -3198,7 +3366,7 @@ Gfx *dialogRender(Gfx *gdl, struct menudialog *dialog, struct menu *menu, bool l
 #if VERSION == VERSION_JPN_FINAL
 				x = dialogright + 13;
 #else
-				x = dialogright + 7;
+				x = dialogright + JPNSEL(13, 7); // (JPNSEL: MOD: languages)
 #endif
 				y = (dialogtop + dialogbottom) / 2 + 3;
 
@@ -3251,6 +3419,107 @@ void menuGetContPads(s8 *contpadnum1, s8 *contpadnum2)
 }
 
 u32 g_MpNumJoined = 1;
+
+#ifndef PLATFORM_N64
+/**
+ * MOD: menu cleanup - one player's menu on the whole screen for a while in the Combat Simulator's
+ * setup (More Options' "Physics...": Extended > Physics, too big for a part of the screen). The
+ * other players' menus wait (not drawn, not ticked, no joining) until the player's back where
+ * they were (the depth of their menu then) or the setup's over.
+ */
+s32 g_MenuSoloPlayer = -1;
+static s32 g_MenuSoloDepth = 0;
+
+void menuSetSoloPlayer(s32 playernum)
+{
+	if (playernum >= 0 && playernum < MAX_PLAYERS) {
+		g_MenuSoloPlayer = playernum;
+		g_MenuSoloDepth = g_Menus[playernum].depth;
+		sysLogPrintf(LOG_NOTE, "MENU: player %d's menu full screen (depth %d, %d joined)", playernum, g_MenuSoloDepth, g_MpNumJoined);
+	} else if (g_MenuSoloPlayer >= 0) {
+		sysLogPrintf(LOG_NOTE, "MENU: player %d's menu back with the others'", g_MenuSoloPlayer);
+		g_MenuSoloPlayer = -1;
+	}
+}
+
+// MOD: pause options - the Combat Simulator's pause: player 1's Options on the whole screen, with
+// the match paused (unpaused again on the way back if it wasn't before)
+static bool g_MenuSoloPaused = false;
+
+void menuSetSoloPlayerPaused(s32 mpplayernum)
+{
+	if (g_MenuData.root == MENUROOT_MPPAUSE && !mpIsPaused()) {
+		mpSetPaused(MPPAUSEMODE_PAUSED);
+		g_MenuSoloPaused = true;
+	}
+
+	menuSetSoloPlayer(mpplayernum);
+}
+
+bool menuSoloPlayerFullScreen(void)
+{
+	return g_MenuSoloPlayer >= 0 && g_MenuData.root == MENUROOT_MPPAUSE;
+}
+
+void menuUpdateSoloPlayer(void)
+{
+	if (g_MenuSoloPlayer >= 0
+			&& ((g_MenuData.root != MENUROOT_MPSETUP && g_MenuData.root != MENUROOT_MPPAUSE)
+				|| g_Menus[g_MenuSoloPlayer].depth <= g_MenuSoloDepth)) {
+		menuSetSoloPlayer(-1);
+
+		if (g_MenuSoloPaused) {
+			g_MenuSoloPaused = false;
+
+			if (mpIsPaused() && g_MenuData.root == MENUROOT_MPPAUSE) {
+				mpSetPaused(MPPAUSEMODE_UNPAUSED);
+			}
+		}
+	}
+}
+
+// After every window's drawn (lv.c): the menu of the player who has the whole screen, over all
+// of them, as if their window were the screen
+Gfx *menuRenderSoloFullScreen(Gfx *gdl)
+{
+	struct player *player;
+	s32 prevplayernum = g_Vars.currentplayernum;
+	s32 playernum = -1;
+	s32 i;
+
+	if (!menuSoloPlayerFullScreen()) {
+		return gdl;
+	}
+
+	for (i = 0; i < PLAYERCOUNT(); i++) {
+		if (g_Vars.playerstats[i].mpindex == g_MenuSoloPlayer) {
+			playernum = i;
+		}
+	}
+
+	if (playernum < 0 || !g_Vars.players[playernum]->menuisactive) {
+		return gdl;
+	}
+
+	setCurrentPlayerNum(playernum);
+	player = g_Vars.currentplayer;
+
+	viSetViewPosition(0, 0);
+	viSetViewSize(viGetWidth(), viGetHeight());
+	gDPSetScissor(gdl++, G_SC_NON_INTERLACE, 0, 0, viGetWidth(), viGetHeight());
+
+	gdl = menuRender(gdl);
+
+	viSetViewPosition(player->viewleft, player->viewtop);
+	viSetViewSize(player->viewwidth, player->viewheight);
+	setCurrentPlayerNum(prevplayernum);
+	viSetViewPosition(g_Vars.currentplayer->viewleft, g_Vars.currentplayer->viewtop);
+	viSetViewSize(g_Vars.currentplayer->viewwidth, g_Vars.currentplayer->viewheight);
+	gDPSetScissor(gdl++, G_SC_NON_INTERLACE, 0, 0, viGetWidth(), viGetHeight());
+
+	return gdl;
+}
+#endif
 
 /**
  * Choose which direction a new dialog should swipe from in the combat simulator
@@ -3329,7 +3598,7 @@ void func0f0f7594(s32 arg0, s32 *vdir, s32 *hdir)
  * padding. There are some trickier calculations for MP setup where the players
  * are sharing a viewport.
  */
-#if VERSION >= VERSION_JPN_FINAL
+#if VERSION >= VERSION_JPN_FINAL || defined(JPNLAYOUT) // MOD: languages - (the dialog: Japanese)
 void menuFindAvailableSize(s32 *leftptr, s32 *topptr, s32 *rightptr, s32 *bottomptr, struct menudialog *dialog)
 #else
 void menuFindAvailableSize(s32 *leftptr, s32 *topptr, s32 *rightptr, s32 *bottomptr)
@@ -3341,17 +3610,18 @@ void menuFindAvailableSize(s32 *leftptr, s32 *topptr, s32 *rightptr, s32 *bottom
 	s32 bottom = viGetViewTop() + viGetViewHeight() - 4;
 	s32 playernum;
 	u32 stack1;
-#if VERSION >= VERSION_JPN_FINAL
+#if VERSION >= VERSION_JPN_FINAL || defined(JPNLAYOUT)
 	bool v1 = false;
 #endif
 	u32 stack2;
 
-#if VERSION >= VERSION_JPN_FINAL
+#if VERSION >= VERSION_JPN_FINAL || defined(JPNLAYOUT)
 	if (currentPlayerIsMenuOpenInSoloOrMp()) {
 		v1 = true;
 	}
 
-	if (dialog) {
+	// MOD: languages - Japanese: the JPN version's (the control style dialogs use the room)
+	if (dialog && JPNSEL(true, false)) {
 		if (dialog->definition == &g_CiControlStylePlayer2MenuDialog
 				|| dialog->definition == &g_CiControlStyleMenuDialog
 				|| dialog->definition == &g_SoloMissionControlStyleMenuDialog) {
@@ -3384,6 +3654,17 @@ void menuFindAvailableSize(s32 *leftptr, s32 *topptr, s32 *rightptr, s32 *bottom
 	case MENUROOT_MPSETUP:
 	case MENUROOT_4MBMAINMENU:
 		playernum = g_Menus[g_MpPlayerNum].playernum;
+
+#ifndef PLATFORM_N64
+		// MOD: menu cleanup - one player's menu on the whole screen for a while
+		if (g_MenuSoloPlayer >= 0 && g_MpPlayerNum == g_MenuSoloPlayer) {
+			*leftptr = left;
+			*rightptr = right;
+			*topptr = top;
+			*bottomptr = bottom;
+			return;
+		}
+#endif
 
 		// Make room for the "Press START" labels
 		if (g_MenuData.playerjoinalpha[0] > 0 || g_MenuData.playerjoinalpha[1] > 0) {
@@ -3458,6 +3739,17 @@ void menuFindAvailableSize(s32 *leftptr, s32 *topptr, s32 *rightptr, s32 *bottom
 	case MENUROOT_MPENDSCREEN:
 	case MENUROOT_PICKTARGET:
 	case MENUROOT_4MBFILEMGR:
+#ifndef PLATFORM_N64
+		// MOD: pause options - player 1's Options on the whole screen (as the screen's, not the
+		// window being drawn or ticked when this is asked, as 1 player's)
+		if (g_MenuData.root == MENUROOT_MPPAUSE && g_MenuSoloPlayer >= 0 && g_MpPlayerNum == g_MenuSoloPlayer) {
+			*leftptr = 20;
+			*rightptr = viGetWidth() / g_ScaleX - 20;
+			*topptr = 4;
+			*bottomptr = viGetHeight() - 4;
+			break;
+		}
+#endif
 		*leftptr = g_Vars.players[g_Menus[g_MpPlayerNum].playernum]->viewleft / g_ScaleX;
 		*topptr = g_Vars.players[g_Menus[g_MpPlayerNum].playernum]->viewtop;
 		*rightptr = (g_Vars.players[g_Menus[g_MpPlayerNum].playernum]->viewleft + g_Vars.players[g_Menus[g_MpPlayerNum].playernum]->viewwidth) / g_ScaleX;
@@ -3483,6 +3775,21 @@ void menuFindAvailableSize(s32 *leftptr, s32 *topptr, s32 *rightptr, s32 *bottom
 				*rightptr -= 22;
 			}
 		}
+
+#ifndef PLATFORM_N64
+		// MOD: split-screen menu centring - menus are drawn in 4:3 units kept in the middle of
+		// a wider screen (G_ASPECT_CENTER_EXT), so a view beside the middle is further out in
+		// those units: map its edges, else the dialog drifts toward the screen's middle. The
+		// N64's 22 units kept clear at the screen's outer edge (the TV's overscan) are left out,
+		// which put the dialog off its window's middle
+		if (PLAYERCOUNT() >= 2 && g_Vars.players[g_Menus[g_MpPlayerNum].playernum]->viewwidth < viGetWidth()) {
+			struct player *p = g_Vars.players[g_Menus[g_MpPlayerNum].playernum];
+			const s32 side = menuAspectSideForPlayer(g_Menus[g_MpPlayerNum].playernum); // (MOD: split-screen menu aspect)
+
+			*leftptr = menuAspectMapX(p->viewleft / g_ScaleX, viGetWidth() / g_ScaleX, side);
+			*rightptr = menuAspectMapX((p->viewleft + p->viewwidth) / g_ScaleX, viGetWidth() / g_ScaleX, side);
+		}
+#endif
 		break;
 	default:
 		*leftptr = left;
@@ -3504,7 +3811,7 @@ void dialogCalculatePosition(struct menudialog *dialog)
 	s32 vdir;
 	s32 hdir;
 
-#if VERSION >= VERSION_JPN_FINAL
+#if VERSION >= VERSION_JPN_FINAL || defined(JPNLAYOUT)
 	menuFindAvailableSize(&xmin, &ymin, &xmax, &ymax, dialog);
 #else
 	menuFindAvailableSize(&xmin, &ymin, &xmax, &ymax);
@@ -3665,6 +3972,13 @@ void menuPushRootDialog(struct menudialogdef *dialogdef, s32 root)
 {
 	g_Menus[g_MpPlayerNum].numdialogs = 0;
 	g_Menus[g_MpPlayerNum].depth = 0;
+#ifndef PLATFORM_N64
+	// MOD: menu capacity - a new root menu starts with the menu's rows empty too, as its dialogs
+	// are (a root pushed over an open one kept counting on from it)
+	g_Menus[g_MpPlayerNum].rowend = 0;
+	g_Menus[g_MpPlayerNum].colend = 0;
+	g_Menus[g_MpPlayerNum].blockend = 0;
+#endif
 
 	g_MenuData.unk5d5_01 = false;
 	g_MenuData.unk5d5_04 = false;
@@ -3853,7 +4167,7 @@ Gfx *menuRenderDialogs(Gfx *gdl)
 				s32 xmax;
 				s32 ymax;
 
-#if VERSION >= VERSION_JPN_FINAL
+#if VERSION >= VERSION_JPN_FINAL || defined(JPNLAYOUT)
 				menuFindAvailableSize(&xmin, &ymin, &xmax, &ymax, NULL);
 #else
 				menuFindAvailableSize(&xmin, &ymin, &xmax, &ymax);
@@ -4499,8 +4813,10 @@ void dialogTick(struct menudialog *dialog, struct menuinputs *inputs, u32 tickfl
 
 				if (mpIsPlayerLockedOut(g_MpPlayerNum) && (item->flags & MENUITEMFLAG_LOCKABLEMINOR)) {
 					inputsptr = &spd8;
+#ifdef PLATFORM_N64 // MOD: weapon slots - changeable with any set: a change makes it "Custom" (setup.c)
 				} else if ((item->flags & MENUITEMFLAG_MPWEAPONSLOT) && mpGetWeaponSet() != func0f189088()) {
 					inputsptr = &spd8;
+#endif
 				} else if (g_MenuData.root == MENUROOT_12) {
 					inputsptr = &spd8;
 				}
@@ -4602,7 +4918,9 @@ void dialogTick(struct menudialog *dialog, struct menuinputs *inputs, u32 tickfl
 		if ((dialog->focuseditem->flags & MENUITEMFLAG_00010000) == 0) {
 #ifndef PLATFORM_N64
 			if (g_MenuUsingMouse && !dialog->dimmed) {
-				dstscroll = dialog->dstscroll - inputs->mousescroll * LINEHEIGHT;
+				// (the wheel scrolls the current dialog only: every dialog of the menu gets the
+				// inputs, so one under it scrolled too and was out of place once back to it)
+				dstscroll = dialog->dstscroll - ((tickflags & MENUTICKFLAG_DIALOGISCURRENT) ? inputs->mousescroll * LINEHEIGHT : 0);
 			} else
 #endif
 			{
@@ -4629,7 +4947,9 @@ void dialogTick(struct menudialog *dialog, struct menuinputs *inputs, u32 tickfl
 		s32 adjustment = inputs->yaxis * g_Vars.diffframe60 / 20 - inputs->updownheld * g_Vars.diffframe60;
 #endif
 #ifndef PLATFORM_N64
-		adjustment -= inputs->mousescroll * (LINEHEIGHT + 1);
+		if (tickflags & MENUTICKFLAG_DIALOGISCURRENT) {
+			adjustment -= inputs->mousescroll * (LINEHEIGHT + 1); // (the current dialog only)
+		}
 #endif
 		dialog->dstscroll += adjustment;
 
@@ -4799,6 +5119,9 @@ void menuProcessInput(void)
 #endif
 
 	if (g_Menus[g_MpPlayerNum].curdialog) {
+#ifndef PLATFORM_N64
+		bool waitheld = false;
+#endif
 		stickx = 0;
 		sticky = 0;
 		starttap = false;
@@ -4848,6 +5171,19 @@ void menuProcessInput(void)
 			s8 thisrsticky = joyGetRStickY(contpadnums[i]);
 			u32 buttons = joyGetButtons(contpadnums[i], 0xffffffff);
 			u32 buttonsnow = joyGetButtonsPressedThisFrame(contpadnums[i], 0xffffffff);
+
+#ifndef PLATFORM_N64
+			// MOD: controller detection - the press that picked the controller isn't the next
+			// menu's: its buttons count once they've been let go
+			if (g_MenuWaitRelease > 0) {
+				if (buttons) {
+					waitheld = true;
+				}
+
+				buttons = 0;
+				buttonsnow = 0;
+			}
+#endif
 
 			if (buttonsnow & A_BUTTON) {
 				inputs.select = 1;
@@ -4933,6 +5269,13 @@ void menuProcessInput(void)
 			}
 
 		}
+
+#ifndef PLATFORM_N64
+		if (g_MenuWaitRelease > 0) {
+			// (and a stuck button stops counting after a few seconds)
+			g_MenuWaitRelease = waitheld ? g_MenuWaitRelease - 1 : 0;
+		}
+#endif
 
 		// Prevent select and going back on the same frame
 		if (inputs.select) {
@@ -5270,7 +5613,13 @@ void menuProcessInput(void)
 				if (g_Menus[g_MpPlayerNum].curdialog->definition);
 
 				if (g_Vars.mpsetupmenu != MPSETUPMENU_GENERAL
-						&& g_Menus[g_MpPlayerNum].curdialog->definition != &g_MpReadyMenuDialog) {
+						&& g_Menus[g_MpPlayerNum].curdialog->definition != &g_MpReadyMenuDialog
+#ifndef PLATFORM_N64
+						// MOD: menu cleanup - not from a menu covering the whole screen (Physics...):
+						// readied there, the others' menus stayed waiting behind it
+						&& g_MenuSoloPlayer < 0
+#endif
+						) {
 					menuPushDialog(&g_MpReadyMenuDialog);
 				} else if (g_Menus[g_MpPlayerNum].curdialog->definition == &g_MpQuickTeamGameSetupMenuDialog) {
 					func0f17f428();
@@ -5453,7 +5802,9 @@ Gfx *menuRender(Gfx *gdl)
 	}
 
 #ifndef PLATFORM_N64
-	gSPSetExtraGeometryModeEXT(gdl++, G_ASPECT_CENTER_EXT);
+	g_MenuScissorPlain = PLAYERCOUNT() >= 2; // MOD: split-screen menu scissor
+	g_MenuAspectSide = menuSoloPlayerFullScreen() ? 0 : menuAspectSideForPlayer(g_Vars.currentplayernum); // MOD: split-screen menu aspect
+	gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, menuAspectMode());
 #endif
 
 	// Calculate hudpiece things then render it
@@ -5558,7 +5909,7 @@ Gfx *menuRender(Gfx *gdl)
 #endif
 		gdl = playerRenderHealthBar(gdl);
 #ifndef PLATFORM_N64
-		gSPSetExtraGeometryModeEXT(gdl++, G_ASPECT_CENTER_EXT);
+		gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, menuAspectMode());
 #endif
 		gdl = func0f0d479c(gdl);
 	}
@@ -5573,7 +5924,18 @@ Gfx *menuRender(Gfx *gdl)
 		} else {
 			s32 i;
 
+#ifndef PLATFORM_N64
+			menuUpdateSoloPlayer();
+#endif
+
 			for (i = 0; i < MAX_PLAYERS; i++) {
+#ifndef PLATFORM_N64
+				// MOD: menu cleanup - just the one player's menu while it has the whole screen
+				if (g_MenuSoloPlayer >= 0 && i != g_MenuSoloPlayer) {
+					continue;
+				}
+#endif
+
 				g_MpPlayerNum = i;
 				gdl = menuRenderDialogs(gdl);
 			}
@@ -5639,12 +6001,18 @@ Gfx *menuRender(Gfx *gdl)
 					sprintf(text, "%s%s", langGet(L_MPMENU_482), langGet(L_MPMENU_483));
 				}
 
+#ifndef PLATFORM_N64
+				if (g_MenuSoloPlayer >= 0) {
+					renderit = false; // MOD: menu cleanup - one player's menu on the whole screen
+				}
+#endif
+
 				if (renderit) {
 					textMeasure(&textheight, &textwidth, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
 
 					// Check which controllers are connected
 					// and update the alpha of the label
-					if (((g_MpSetup.chrslots | ~joyGetConnectedControllers()) & (1 << i)) == 0) {
+					if (((g_MpSetup.chrslots | ~joyGetConnectedControllers()) & MPCHRSLOT(i)) == 0) {
 #if VERSION >= VERSION_PAL_BETA
 						tmp1 = g_Vars.diffframe60freal * 3;
 #else
@@ -5702,7 +6070,7 @@ Gfx *menuRender(Gfx *gdl)
 							colour = 0xffffffff;
 #else
 							strcpy(text, langGet(L_MISC_461));
-							colour = g_MenuData.playerjoinalpha[i] | 0xd00020ff;
+							colour = JPNSEL(0xffffffff, g_MenuData.playerjoinalpha[i] | 0xd00020ff); // (JPNSEL: MOD: languages)
 #endif
 						} else {
 							// "Press START!"
@@ -5773,6 +6141,8 @@ Gfx *menuRender(Gfx *gdl)
 
 #ifndef PLATFORM_N64
 	gSPClearExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT);
+	g_MenuScissorPlain = false;
+	g_MenuAspectSide = 0;
 #endif
 
 	gdl = func0f0d49c8(gdl);
@@ -6191,7 +6561,7 @@ s32 menuPakNumToPlayerNum(s32 paknum)
 	u32 result = 0;
 
 	if (g_Vars.normmplayerisrunning) {
-		if (g_MpSetup.chrslots & (1 << paknum)) {
+		if (g_MpSetup.chrslots & MPCHRSLOT(paknum)) {
 			result = paknum;
 		}
 	} else {

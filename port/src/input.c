@@ -41,7 +41,7 @@ static SDL_GameController *pads[INPUT_MAX_CONTROLLERS];
 		{ SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY }, \
 	}, \
 	.sens = { 1.f, 1.f, 1.f, 1.f }, \
-	.deadzone = { DEFAULT_DEADZONE, DEFAULT_DEADZONE, DEFAULT_DEADZONE, DEFAULT_DEADZONE_RY }, \
+	.deadzone = { DEFAULT_DEADZONE, DEFAULT_DEADZONE, DEFAULT_DEADZONE, DEFAULT_DEADZONE }, /* MOD: video menu - the same for all four */ \
 	.stickCButtons = 0, \
 	.swapSticks = 1, \
 	.deviceIndex = -1, \
@@ -72,6 +72,34 @@ static s32 fakeControllers = 0;
 static s32 firstController = 0;
 static s32 connectedMask = 0;
 
+/**
+ * MOD: raphnet adapter - a raphnet N64-to-USB adapter's pads read raw (raphnet.c, from Project
+ * Midas): the console's own poll, buttons and stick as an N64 sees them, instead of through the
+ * operating system's joystick layer (which scales and calibrates the stick its own way). Each
+ * of its ports with a pad plugged in takes the next player without a gamepad; its joystick
+ * device is then left alone (it would be the same pads twice). Input.RaphnetAdapter 0: off.
+ */
+#define RAPHNET_CHANNELS 2
+#define RAPHNET_VID 0x289B
+extern s32 portRaphnetAvailable(void);
+extern const char *portRaphnetName(void);
+extern s32 portRaphnetPoll(s32 chan, u16 *btn, s8 *x, s8 *y);
+extern s32 portRaphnetPeek(s32 chan);
+extern s32 portRaphnetRumble(s32 chan, s32 on);
+static s32 raphnetEnabled = 1;
+static s32 raphnetReady = 0;                          // the adapter answered (checked at start)
+static s32 raphnetChan[INPUT_MAX_CONTROLLERS] = { -1, -1, -1, -1 }; // the adapter port each player reads
+static u64 raphnetRumbleUntil[INPUT_MAX_CONTROLLERS];
+static u64 raphnetNextCheck = 0;
+static u16 raphnetBtn[INPUT_MAX_CONTROLLERS];      // the pad's buttons this frame (VK_N64_BEGIN)
+static s8 raphnetStickX[INPUT_MAX_CONTROLLERS];
+static s8 raphnetStickY[INPUT_MAX_CONTROLLERS];
+static f32 raphnetSens[INPUT_MAX_CONTROLLERS] = { 1.f, 1.f, 1.f, 1.f }; // the stick's (1: as it is, raw)
+static s8 raphnetMotorSent[INPUT_MAX_CONTROLLERS] = { -1, -1, -1, -1 };
+static u64 raphnetRetryUntil = 0;                   // plugged in while playing: tried until then
+static u64 raphnetRetryNext = 0;
+static void inputRaphnetTick(void);
+
 static s32 numJoysticks = 0;
 
 static s32 useHIDAPI = 1;
@@ -84,6 +112,7 @@ static u32 mouseButtons;
 static s32 mouseWheel = 0;
 
 static s32 mouseLocked = 0;
+static s32 mouseGameReads = 0; // MOD: mouse center - the game's reads of the locked mouse (looking around)
 static s32 mouseLockMode = MLOCK_AUTO;
 static u64 mouseCursorTime = 0;
 static s32 mouseShowCursor = 1;
@@ -92,6 +121,13 @@ static f32 mouseSensX = 2.5f;
 static f32 mouseSensY = 2.5f;
 
 static s32 lastKey = 0;
+static s32 kbInUse = 0; // MOD: auto ext controls - player 1's last input was the keyboard or mouse
+static s32 kbLegacy = 0; // MOD: force legacy controls - the keyboard and mouse keep the chosen style (no Ext)
+
+static void inputSetKeyboardInUse(s32 on)
+{
+	kbInUse = on;
+}
 static char lastChar = 0;
 static s32 textInput = 0;
 
@@ -182,9 +218,39 @@ static const char *vkJoyNames[] = {
 	"JOY1_RTRIGGER",
 };
 
+// MOD: raphnet adapter - an N64 pad's buttons, by their CONT_* bit
+static const char *vkN64Names[INPUT_N64_BUTTONS] = {
+	"C_RIGHT", "C_LEFT", "C_DOWN", "C_UP", "R", "L", "BUTTON_6", "BUTTON_7",
+	"DPAD_RIGHT", "DPAD_LEFT", "DPAD_DOWN", "DPAD_UP", "START", "Z", "B", "A",
+};
+
 static char vkNames[VK_TOTAL_COUNT][64];
 
 static s8 vkPrevState[VK_TOTAL_COUNT];
+
+// MOD: raphnet adapter - an N64 pad's buttons are what they are (A is A...), Use and Back as A and
+// B in the menus; added for a player with none of them bound (a pd.ini from before had none)
+static void inputRaphnetDefaultBinds(s32 cidx)
+{
+	const u32 base = VK_N64_BEGIN + cidx * INPUT_N64_BUTTONS;
+
+	for (u32 ck = 0; ck < CK_TOTAL_COUNT; ++ck) {
+		for (s32 b = 0; b < INPUT_MAX_BINDS; ++b) {
+			if (binds[cidx][ck][b] >= base && binds[cidx][ck][b] < base + INPUT_N64_BUTTONS) {
+				return;
+			}
+		}
+	}
+
+	for (u32 bit = 0; bit < INPUT_N64_BUTTONS; ++bit) {
+		if (bit != 6 && bit != 7) {
+			inputKeyBind(cidx, bit, -1, base + bit);
+		}
+	}
+
+	inputKeyBind(cidx, CK_ACCEPT, -1, base + 15);
+	inputKeyBind(cidx, CK_CANCEL, -1, base + 14);
+}
 
 void inputSetDefaultKeyBinds(s32 cidx, s32 n64mode)
 {
@@ -208,7 +274,8 @@ void inputSetDefaultKeyBinds(s32 cidx, s32 n64mode)
 		{ CK_STICK_XPOS,    SDL_SCANCODE_RIGHT,  0                   },
 		{ CK_STICK_YNEG,    SDL_SCANCODE_DOWN,   0                   },
 		{ CK_STICK_YPOS,    SDL_SCANCODE_UP,     0                   },
-		{ CK_4000,          SDL_SCANCODE_LSHIFT, 0                   },
+		{ CK_4000,          SDL_SCANCODE_LALT,   0                   }, // MOD: walk - half crouch moved from Shift
+		{ CK_0040,          SDL_SCANCODE_LSHIFT, 0                   }, // MOD: walk
 		{ CK_2000,          SDL_SCANCODE_LCTRL,  0                   },
 		{ CK_ACCEPT,        SDL_SCANCODE_RETURN, SDL_SCANCODE_E      },
 		{ CK_CANCEL,        VK_MOUSE_RIGHT,      0                   },
@@ -298,6 +365,8 @@ void inputSetDefaultKeyBinds(s32 cidx, s32 n64mode)
 	for (u32 i = 0; i < numjoybinds; ++i) {
 		inputKeyBind(cidx, joybinds[i][0], -1, VK_JOY_BEGIN + cidx * INPUT_MAX_CONTROLLER_BUTTONS + joybinds[i][1]);
 	}
+
+	inputRaphnetDefaultBinds(cidx);
 }
 
 static inline s32 inputDeviceIndexFromId(const SDL_JoystickID id) {
@@ -414,8 +483,18 @@ static inline void inputCloseAllControllers(void)
 	connectedMask = 1; // always report first controller as connected
 }
 
+// MOD: raphnet adapter - its joystick device: the pads are read raw instead
+static inline s32 inputRaphnetOwnsDevice(const s32 jidx)
+{
+	return raphnetReady && SDL_JoystickGetDeviceVendor(jidx) == RAPHNET_VID;
+}
+
 static inline s32 inputTryController(const s32 cidx, const s32 jidx)
 {
+	if (inputRaphnetOwnsDevice(jidx) || raphnetChan[cidx] >= 0) {
+		return 0;
+	}
+
 	if (!pads[cidx]) {
 		pads[cidx] = SDL_GameControllerOpen(jidx);
 		if (pads[cidx]) {
@@ -472,8 +551,12 @@ static int inputEventFilter(void *data, SDL_Event *event)
 {
 	switch (event->type) {
 		case SDL_CONTROLLERDEVICEADDED:
+			if (inputRaphnetOwnsDevice(event->cdevice.which)) {
+				break; // MOD: raphnet adapter - read raw
+			}
+
 			for (s32 i = firstController; i < INPUT_MAX_CONTROLLERS; ++i) {
-				if (!pads[i]) {
+				if (!pads[i] && raphnetChan[i] < 0) {
 					pads[i] = SDL_GameControllerOpen(event->cdevice.which);
 					if (pads[i]) {
 						inputInitController(i, event->cdevice.which);
@@ -494,11 +577,19 @@ static int inputEventFilter(void *data, SDL_Event *event)
 		}
 
 		case SDL_JOYDEVICEADDED:
+			// MOD: raphnet adapter - plugged in while playing: looked for (inputRaphnetTick)
+			if (raphnetEnabled && !raphnetReady && SDL_JoystickGetDeviceVendor(event->jdevice.which) == RAPHNET_VID) {
+				raphnetRetryUntil = sysGetMicroseconds() + 10000000;
+				raphnetRetryNext = 0;
+			}
+			numJoysticks = SDL_NumJoysticks(); // joystick count has changed
+			break;
 		case SDL_JOYDEVICEREMOVED:
 			numJoysticks = SDL_NumJoysticks(); // joystick count has changed
 			break;
 
 		case SDL_MOUSEWHEEL:
+			inputSetKeyboardInUse(1); // MOD: auto ext controls
 			mouseWheel = event->wheel.y;
 			if (!lastKey && mouseWheel) {
 				lastKey = (mouseWheel < 0) + VK_MOUSE_WHEEL_UP;
@@ -506,18 +597,24 @@ static int inputEventFilter(void *data, SDL_Event *event)
 			break;
 
 		case SDL_MOUSEBUTTONDOWN:
+			inputSetKeyboardInUse(1); // MOD: auto ext controls
 			if (!lastKey) {
 				lastKey = VK_MOUSE_BEGIN - 1 + event->button.button;
 			}
 			break;
 
 		case SDL_KEYDOWN:
+			inputSetKeyboardInUse(1); // MOD: auto ext controls
 			if (!lastKey) {
 				lastKey = VK_KEYBOARD_BEGIN + event->key.keysym.scancode;
 			}
 			break;
 
 		case SDL_CONTROLLERBUTTONDOWN:
+			// MOD: auto ext controls - player 1's pad: back to their control style
+			if (inputControllerGetIndex(SDL_GameControllerFromInstanceID(event->cbutton.which)) == 0) {
+				inputSetKeyboardInUse(0);
+			}
 			if (!lastKey) {
 				lastKey = VK_JOY1_BEGIN + event->cbutton.button;
 				SDL_GameController *ctrl = SDL_GameControllerFromInstanceID(event->cdevice.which);
@@ -529,6 +626,10 @@ static int inputEventFilter(void *data, SDL_Event *event)
 			break;
 
 		case SDL_CONTROLLERAXISMOTION:
+			if ((event->caxis.value > 16000 || event->caxis.value < -16000)
+					&& inputControllerGetIndex(SDL_GameControllerFromInstanceID(event->caxis.which)) == 0) {
+				inputSetKeyboardInUse(0); // MOD: auto ext controls
+			}
 			if (!lastKey) {
 				if (event->caxis.axis >= SDL_CONTROLLER_AXIS_TRIGGERLEFT && event->caxis.value > TRIG_THRESHOLD) {
 					lastKey = VK_JOY1_LTRIG + (event->caxis.axis - SDL_CONTROLLER_AXIS_TRIGGERLEFT);
@@ -610,11 +711,18 @@ static inline void inputInitKeyNames(void)
 	}
 
 	// joystick names
-	for (u32 vk = VK_JOY1_BEGIN; vk < VK_TOTAL_COUNT; ++vk) {
+	for (u32 vk = VK_JOY1_BEGIN; vk < VK_N64_BEGIN; ++vk) {
 		const u32 jidx = (vk - VK_JOY1_BEGIN) / INPUT_MAX_CONTROLLER_BUTTONS;
 		const u32 jbtn = (vk - VK_JOY1_BEGIN) % INPUT_MAX_CONTROLLER_BUTTONS;
 		strcpy(vkNames[vk], vkJoyNames[jbtn]);
 		vkNames[vk][3] = '1' + jidx;
+	}
+
+	// MOD: raphnet adapter - N64PAD1_A...
+	for (u32 vk = VK_N64_BEGIN; vk < VK_TOTAL_COUNT; ++vk) {
+		const u32 pidx = (vk - VK_N64_BEGIN) / INPUT_N64_BUTTONS;
+		const u32 bit = (vk - VK_N64_BEGIN) % INPUT_N64_BUTTONS;
+		snprintf(vkNames[vk], sizeof(vkNames[vk]), "N64PAD%u_%s", pidx + 1, vkN64Names[bit]);
 	}
 }
 
@@ -674,6 +782,8 @@ static inline void inputLoadBinds(void)
 		for (u32 ck = 0; ck < CK_TOTAL_COUNT; ++ck) {
 			inputParseBindString(i, ck, bindStrs[i][ck]);
 		}
+
+		inputRaphnetDefaultBinds(i); // MOD: raphnet adapter
 	}
 }
 
@@ -740,6 +850,14 @@ s32 inputInit(void)
 			sysLogPrintf(LOG_NOTE, "input: added %d controller mappings from %s", dbcount, dbpath);
 		}
 	}
+
+	// MOD: raphnet adapter - before the gamepads, so its joystick device is left alone
+	if (raphnetEnabled && portRaphnetAvailable()) {
+		raphnetReady = 1;
+		sysLogPrintf(LOG_NOTE, "input: %s found: its pads are read raw", portRaphnetName());
+	}
+
+	inputRaphnetTick(); // (its pads take their players before the gamepads do)
 
 	inputInitAllControllers();
 
@@ -829,6 +947,36 @@ s32 inputReadController(s32 idx, OSContPad *npad)
 
 	const struct controllercfg *cfg = &padsCfg[idx];
 
+	// MOD: raphnet adapter - the pad's stick (signed N64 units, as they are); its buttons are
+	// read through the binds above (VK_N64_BEGIN: rebindable, and B held is Use for grabbing)
+	if (raphnetChan[idx] >= 0) {
+		// (its Sensitivity: 1 is the stick as it is)
+		const f32 sens = raphnetSens[idx];
+		s32 sx = (s32) (raphnetStickX[idx] * sens);
+		s32 sy = (s32) (raphnetStickY[idx] * sens);
+
+		// MOD: auto ext controls - player 1 on the keyboard and mouse: the N64 pad's stick at rest
+		// (a raw N64 stick never reads quite 0) left out. Its few units counted as the stick being
+		// used: the mouse's aim got the stick's sway and crosshair handling. Pushed for real (40
+		// units), the pad is back in use (inputRaphnetTick) and read as it is
+		if (idx == 0 && kbInUse) {
+			sx = 0;
+			sy = 0;
+		}
+
+		if (!npad->stick_x) {
+			npad->stick_x = sx > 127 ? 127 : sx < -128 ? -128 : sx;
+		}
+
+		if (!npad->stick_y) {
+			npad->stick_y = sy > 127 ? 127 : sy < -128 ? -128 : sy;
+		}
+
+		npad->rstick_x = 0;
+		npad->rstick_y = 0;
+		return 0;
+	}
+
 	if (cfg->cancelCButtons) {
 		// opposite C buttons cancel each other out
 		if ((npad->button & (L_CBUTTONS | R_CBUTTONS)) == (L_CBUTTONS | R_CBUTTONS)) {
@@ -903,6 +1051,10 @@ static inline void inputUpdateMouse(void)
 	if (mouseLocked) {
 		mouseDX = mdx;
 		mouseDY = mdy;
+
+		if (abs(mdx) + abs(mdy) > 4) {
+			inputSetKeyboardInUse(1); // MOD: auto ext controls - turning with the mouse
+		}
 	} else {
 		mouseDX = mx - mouseX;
 		mouseDY = my - mouseY;
@@ -926,9 +1078,456 @@ static inline void inputUpdateMouse(void)
 	}
 }
 
+// MOD: raphnet adapter - every frame: each player's pad read (its buttons for the binds, a fresh
+// press for rebinding and detection), its Rumble Pak as the game wants it; once a second: each
+// adapter port with a pad takes the next player without a controller (from Input.FirstGamepadNum),
+// a pad unplugged frees its player. An adapter plugged in while playing is found then too
+static void inputRaphnetTick(void)
+{
+	const u64 now = sysGetMicroseconds();
+
+	if (!raphnetReady) {
+		// plugged in after the start (its joystick device appeared): tried once a second for a while
+		if (raphnetEnabled && raphnetRetryUntil && now >= raphnetRetryNext) {
+			raphnetRetryNext = now + 1000000;
+
+			if (portRaphnetAvailable()) {
+				raphnetReady = 1;
+				raphnetRetryUntil = 0;
+				raphnetNextCheck = 0;
+				sysLogPrintf(LOG_NOTE, "input: %s plugged in: its pads are read raw", portRaphnetName());
+
+				// its joystick device opened as a gamepad before it was known: let go
+				for (s32 cidx = 0; cidx < INPUT_MAX_CONTROLLERS; ++cidx) {
+					if (pads[cidx] && SDL_JoystickGetVendor(SDL_GameControllerGetJoystick(pads[cidx])) == RAPHNET_VID) {
+						inputCloseController(cidx);
+						pads[cidx] = NULL;
+						padsCfg[cidx].deviceIndex = -1;
+					}
+				}
+			} else if (now >= raphnetRetryUntil) {
+				raphnetRetryUntil = 0;
+			}
+		}
+
+		if (!raphnetReady) {
+			return;
+		}
+	}
+
+	for (s32 cidx = 0; cidx < INPUT_MAX_CONTROLLERS; ++cidx) {
+		const s32 chan = raphnetChan[cidx];
+		u16 btn = 0;
+		s8 x = 0, y = 0;
+
+		if (chan < 0) {
+			raphnetBtn[cidx] = 0;
+			raphnetStickX[cidx] = 0;
+			raphnetStickY[cidx] = 0;
+			continue;
+		}
+
+		if (portRaphnetPoll(chan, &btn, &x, &y) != 1) {
+			btn = 0;
+			x = 0;
+			y = 0;
+		}
+
+		// a fresh press: what a binding or the controller detection is waiting for
+		if (!lastKey && (btn & ~raphnetBtn[cidx])) {
+			const u16 fresh = btn & ~raphnetBtn[cidx];
+
+			for (u32 bit = 0; bit < INPUT_N64_BUTTONS; ++bit) {
+				if (fresh & (1 << bit)) {
+					lastKey = VK_N64_BEGIN + cidx * INPUT_N64_BUTTONS + bit;
+					break;
+				}
+			}
+		}
+
+		// MOD: auto ext controls - player 1's N64 pad: back to their control style
+		if (cidx == 0 && ((btn & ~raphnetBtn[cidx]) || x > 40 || x < -40 || y > 40 || y < -40)) {
+			inputSetKeyboardInUse(0);
+		}
+
+		raphnetBtn[cidx] = btn;
+		raphnetStickX[cidx] = x;
+		raphnetStickY[cidx] = y;
+
+		// its Rumble Pak: on while the game wants it, for the time it asked; the Vibration
+		// slider (on/off motor) as the share of each 0.4 seconds it's on, full from 50%
+		{
+			s32 on = 0;
+
+			if (raphnetRumbleUntil[cidx] && now < raphnetRumbleUntil[cidx]) {
+				f32 duty = padsCfg[cidx].rumbleScale * 2.f;
+
+				on = duty >= 1.f || (f32)(now % 400000) < duty * 400000.f;
+			} else {
+				raphnetRumbleUntil[cidx] = 0;
+			}
+
+			if (raphnetMotorSent[cidx] != on) {
+				raphnetMotorSent[cidx] = on;
+				portRaphnetRumble(chan, on);
+			}
+		}
+	}
+
+	if (now < raphnetNextCheck) {
+		return;
+	}
+
+	raphnetNextCheck = now + 1000000;
+
+	for (s32 c = 0; c < RAPHNET_CHANNELS; ++c) {
+		s32 owner = -1;
+
+		for (s32 cidx = 0; cidx < INPUT_MAX_CONTROLLERS; ++cidx) {
+			if (raphnetChan[cidx] == c) {
+				owner = cidx;
+			}
+		}
+
+		if (portRaphnetPeek(c) == 1) {
+			if (owner < 0) {
+				for (s32 cidx = firstController; cidx < INPUT_MAX_CONTROLLERS; ++cidx) {
+					if (!pads[cidx] && raphnetChan[cidx] < 0) {
+						raphnetChan[cidx] = c;
+						raphnetMotorSent[cidx] = -1;
+						connectedMask |= (1 << cidx);
+						sysLogPrintf(LOG_NOTE, "input: %s port %d assigned to player %d", portRaphnetName(), c + 1, cidx + 1);
+						break;
+					}
+				}
+			}
+		} else if (owner >= 0) {
+			sysLogPrintf(LOG_NOTE, "input: %s port %d unplugged (player %d)", portRaphnetName(), c + 1, owner + 1);
+			portRaphnetRumble(c, 0);
+			raphnetChan[owner] = -1;
+			raphnetRumbleUntil[owner] = 0;
+
+			if (owner && !pads[owner]) {
+				connectedMask &= ~(1 << owner);
+			}
+		}
+	}
+}
+
+// MOD: auto ext controls - player 1 is playing with the keyboard and mouse (their last input);
+// not with Force Legacy Controls on (the keyboard and mouse keep the chosen style)
+s32 inputKeyboardInUse(void)
+{
+	return kbInUse && !kbLegacy;
+}
+
+s32 inputGetForceLegacy(void)
+{
+	return kbLegacy;
+}
+
+void inputSetForceLegacy(s32 on)
+{
+	kbLegacy = on ? 1 : 0;
+}
+
+// MOD: raphnet adapter - an N64 pad's stick sensitivity (Extended > Controller)
+f32 inputRaphnetGetSensitivity(s32 cidx)
+{
+	return cidx >= 0 && cidx < INPUT_MAX_CONTROLLERS ? raphnetSens[cidx] : 1.f;
+}
+
+void inputRaphnetSetSensitivity(s32 cidx, f32 sens)
+{
+	if (cidx >= 0 && cidx < INPUT_MAX_CONTROLLERS) {
+		raphnetSens[cidx] = sens;
+	}
+}
+
+s32 inputControllerIsRaphnet(s32 cidx)
+{
+	return cidx >= 0 && cidx < INPUT_MAX_CONTROLLERS && raphnetChan[cidx] >= 0;
+}
+
+// MOD: controller detection - press a button on a device to make it the player's (Project Midas's
+// way, input_pc.c's portInputAssign*): every joystick opened while it waits so a pad no player has
+// is heard too, each one's buttons and hats taken as they are first (a button already held
+// doesn't count), the adapter's pads too, the keyboard and the mouse
+#define DETECT_MAXJOY    16
+#define DETECT_SETTLE_US 150000
+#define DETECT_TIMEOUT_US 10000000
+
+static struct {
+	s32 cidx; // -1: not waiting
+	s32 settled;
+	u64 t0;
+	s32 njoy;
+	SDL_Joystick *joy[DETECT_MAXJOY];
+	u8 btn[DETECT_MAXJOY][32];
+	u8 hat[DETECT_MAXJOY][4];
+	u16 rn[RAPHNET_CHANNELS];
+	u8 keys[SDL_NUM_SCANCODES];
+	u32 mouse;
+} g_Detect = { -1 };
+
+void inputDetectCancel(void)
+{
+	for (s32 i = 0; i < g_Detect.njoy; ++i) {
+		if (g_Detect.joy[i]) {
+			SDL_JoystickClose(g_Detect.joy[i]);
+			g_Detect.joy[i] = NULL;
+		}
+	}
+
+	g_Detect.njoy = 0;
+	g_Detect.cidx = -1;
+}
+
+s32 inputDetectBegin(s32 cidx)
+{
+	inputDetectCancel();
+
+	if (cidx < 0 || cidx >= INPUT_MAX_CONTROLLERS) {
+		return 0;
+	}
+
+	// (opened one a frame while it settles, not all at once: opening a device can take a while
+	// and the prompt hitched; the adapter's own joystick device isn't opened, its pads are raw)
+	g_Detect.njoy = 0;
+	g_Detect.cidx = cidx;
+	g_Detect.settled = 0;
+	g_Detect.t0 = sysGetMicroseconds();
+
+	return 1;
+}
+
+static s32 inputDetectJoyIndex(SDL_Joystick *j)
+{
+	const SDL_JoystickID id = SDL_JoystickInstanceID(j);
+
+	for (s32 k = 0; k < SDL_NumJoysticks(); ++k) {
+		if (SDL_JoystickGetDeviceInstanceID(k) == id) {
+			return k;
+		}
+	}
+
+	return -1;
+}
+
+// the raphnet adapter's port c is the player's now (one port, one player)
+static void inputDetectTakeRaphnet(s32 cidx, s32 c)
+{
+	for (s32 i = 0; i < INPUT_MAX_CONTROLLERS; ++i) {
+		if (raphnetChan[i] == c && i != cidx) {
+			raphnetChan[i] = -1;
+			raphnetRumbleUntil[i] = 0;
+		}
+	}
+
+	if (raphnetChan[cidx] >= 0 && raphnetChan[cidx] != c) {
+		portRaphnetRumble(raphnetChan[cidx], 0);
+	}
+
+	if (pads[cidx]) {
+		inputCloseController(cidx);
+		pads[cidx] = NULL;
+		padsCfg[cidx].deviceIndex = -1;
+	}
+
+	raphnetChan[cidx] = c;
+	raphnetMotorSent[cidx] = -1;
+	connectedMask |= (1 << cidx);
+	sysLogPrintf(LOG_NOTE, "input: detection: %s port %d is player %d's", portRaphnetName(), c + 1, cidx + 1);
+}
+
+s32 inputDetectTick(void)
+{
+	const u64 now = sysGetMicroseconds();
+	const u8 *keys = SDL_GetKeyboardState(NULL);
+	const s32 cidx = g_Detect.cidx;
+
+	if (cidx < 0) {
+		return -1;
+	}
+
+	SDL_JoystickUpdate();
+
+	if (!g_Detect.settled) {
+		const s32 total = MIN(SDL_NumJoysticks(), DETECT_MAXJOY);
+
+		if (g_Detect.njoy < total) {
+			const s32 i = g_Detect.njoy++;
+
+			g_Detect.joy[i] = SDL_JoystickGetDeviceVendor(i) == RAPHNET_VID ? NULL : SDL_JoystickOpen(i);
+			return 0;
+		}
+
+		if (now - g_Detect.t0 < DETECT_SETTLE_US) {
+			return 0;
+		}
+
+		g_Detect.settled = 1;
+
+		for (s32 i = 0; i < g_Detect.njoy; ++i) {
+			SDL_Joystick *j = g_Detect.joy[i];
+			const s32 nb = j ? MIN(SDL_JoystickNumButtons(j), 32) : 0;
+			const s32 nh = j ? MIN(SDL_JoystickNumHats(j), 4) : 0;
+
+			for (s32 b = 0; b < nb; ++b) {
+				g_Detect.btn[i][b] = SDL_JoystickGetButton(j, b);
+			}
+
+			for (s32 h = 0; h < nh; ++h) {
+				g_Detect.hat[i][h] = SDL_JoystickGetHat(j, h);
+			}
+		}
+
+		for (s32 c = 0; c < RAPHNET_CHANNELS; ++c) {
+			u16 btn = 0;
+			g_Detect.rn[c] = (raphnetReady && portRaphnetPoll(c, &btn, NULL, NULL) == 1) ? btn : 0;
+		}
+
+		memcpy(g_Detect.keys, keys, SDL_NUM_SCANCODES);
+		g_Detect.mouse = SDL_GetMouseState(NULL, NULL);
+		return 0;
+	}
+
+	if (now - g_Detect.t0 > DETECT_TIMEOUT_US) {
+		inputDetectCancel();
+		return -1;
+	}
+
+	// the adapter's pads
+	for (s32 c = 0; c < RAPHNET_CHANNELS && raphnetReady; ++c) {
+		u16 btn = 0;
+
+		if (portRaphnetPoll(c, &btn, NULL, NULL) == 1) {
+			if (btn & ~g_Detect.rn[c]) {
+				inputDetectTakeRaphnet(cidx, c);
+				inputDetectCancel();
+				lastKey = 0;
+				return 1;
+			}
+
+			g_Detect.rn[c] &= btn; // let go: a fresh press counts
+		}
+	}
+
+	// a gamepad: the first new button or hat press on any joystick
+	for (s32 i = 0; i < g_Detect.njoy; ++i) {
+		SDL_Joystick *j = g_Detect.joy[i];
+		const s32 nb = j ? MIN(SDL_JoystickNumButtons(j), 32) : 0;
+		const s32 nh = j ? MIN(SDL_JoystickNumHats(j), 4) : 0;
+		s32 hit = 0;
+
+		for (s32 b = 0; b < nb && !hit; ++b) {
+			const u8 down = SDL_JoystickGetButton(j, b);
+
+			if (down && !g_Detect.btn[i][b]) {
+				hit = 1;
+			} else if (!down) {
+				g_Detect.btn[i][b] = 0;
+			}
+		}
+
+		for (s32 h = 0; h < nh && !hit; ++h) {
+			const u8 v = SDL_JoystickGetHat(j, h);
+
+			if (v != SDL_HAT_CENTERED && v != g_Detect.hat[i][h]) {
+				hit = 1;
+			} else if (v == SDL_HAT_CENTERED) {
+				g_Detect.hat[i][h] = SDL_HAT_CENTERED;
+			}
+		}
+
+		if (!hit) {
+			continue;
+		}
+
+		const s32 di = inputDetectJoyIndex(j);
+
+		// the adapter's own joystick device: its pads are read raw (above)
+		if (di < 0 || (raphnetReady && SDL_JoystickGetDeviceVendor(di) == RAPHNET_VID) || !SDL_IsGameController(di)) {
+			continue;
+		}
+
+		if (raphnetChan[cidx] >= 0) {
+			portRaphnetRumble(raphnetChan[cidx], 0);
+			raphnetChan[cidx] = -1;
+			raphnetRumbleUntil[cidx] = 0;
+		}
+
+		inputAssignController(cidx, SDL_JoystickGetDeviceInstanceID(di));
+		connectedMask |= (1 << cidx);
+		sysLogPrintf(LOG_NOTE, "input: detection: %s is player %d's", SDL_GameControllerNameForIndex(di), cidx + 1);
+		inputDetectCancel();
+		lastKey = 0;
+		return 1;
+	}
+
+	// a key or a mouse button: the keyboard and mouse (nothing changed)
+	for (s32 k = 0; k < SDL_NUM_SCANCODES; ++k) {
+		if (keys[k] && !g_Detect.keys[k]) {
+			inputDetectCancel();
+			lastKey = 0;
+			return 2;
+		}
+
+		if (!keys[k]) {
+			g_Detect.keys[k] = 0;
+		}
+	}
+
+	{
+		const u32 mouse = SDL_GetMouseState(NULL, NULL);
+
+		if (mouse & ~g_Detect.mouse) {
+			inputDetectCancel();
+			lastKey = 0;
+			return 2;
+		}
+
+		g_Detect.mouse &= mouse;
+	}
+
+	return 0;
+}
+
+// what the player plays with: "Raphnet Port 1", a gamepad's name, "Keyboard and Mouse" or "None"
+const char *inputGetPlayerDeviceName(s32 cidx)
+{
+	static char name[64];
+
+	if (cidx < 0 || cidx >= INPUT_MAX_CONTROLLERS) {
+		return "None";
+	}
+
+	if (raphnetChan[cidx] >= 0) {
+		snprintf(name, sizeof(name), "N64 Pad (raphnet port %d)", raphnetChan[cidx] + 1);
+		return name;
+	}
+
+	if (pads[cidx]) {
+		const char *n = SDL_GameControllerName(pads[cidx]);
+
+		snprintf(name, sizeof(name), "%s", n && n[0] ? n : "Gamepad");
+
+		for (char *p = name; *p; ++p) {
+			if ((u8)*p >= 0x7f) {
+				*p = ' ';
+			}
+		}
+
+		return name;
+	}
+
+	return cidx == 0 ? "Keyboard and Mouse" : "None";
+}
+
 void inputUpdate(void)
 {
 	SDL_GameControllerUpdate();
+	inputRaphnetTick(); // MOD: raphnet adapter
 
 	if (mouseEnabled) {
 		inputUpdateMouse();
@@ -940,7 +1539,7 @@ s32 inputControllerConnected(s32 idx)
 	if (idx < 0 || idx >= INPUT_MAX_CONTROLLERS) {
 		return 0;
 	}
-	return pads[idx] || (connectedMask & (1 << idx));
+	return pads[idx] || raphnetChan[idx] >= 0 || (connectedMask & (1 << idx));
 }
 
 s32 inputRumbleSupported(s32 idx)
@@ -948,11 +1547,19 @@ s32 inputRumbleSupported(s32 idx)
 	if (idx < 0 || idx >= INPUT_MAX_CONTROLLERS) {
 		return 0;
 	}
-	return padsCfg[idx].rumbleOn;
+	return padsCfg[idx].rumbleOn || raphnetChan[idx] >= 0; // (MOD: raphnet adapter - its Rumble Pak)
 }
 
 void inputRumble(s32 idx, f32 strength, f32 time)
 {
+	// MOD: raphnet adapter - a Rumble Pak in the pad: on for the time asked (inputRaphnetTick)
+	if (idx >= 0 && idx < INPUT_MAX_CONTROLLERS && raphnetChan[idx] >= 0) {
+		const s32 on = padsCfg[idx].rumbleScale > 0.f && strength > 0.f && time > 0.f;
+
+		raphnetRumbleUntil[idx] = on ? sysGetMicroseconds() + (u64)(time * 1000000.f) : 0;
+		return;
+	}
+
 	if (idx < 0 || idx >= INPUT_MAX_CONTROLLERS || !pads[idx]) {
 		return;
 	}
@@ -1174,6 +1781,68 @@ void inputKeyBind(s32 idx, u32 ck, s32 bind, u32 vk)
 	binds[idx][ck][bind] = vk;
 }
 
+// MOD: bindings by device - Reset to Defaults in one device's bindings: that device's keys back to
+// their defaults, the other device's kept as they are
+void inputSetDefaultKeyBindsDevice(s32 cidx, s32 n64mode, s32 controller)
+{
+	static u32 old[CK_TOTAL_COUNT][INPUT_MAX_BINDS];
+
+	if (cidx < 0 || cidx >= INPUT_MAX_CONTROLLERS) {
+		return;
+	}
+
+	memcpy(old, binds[cidx], sizeof(old));
+	inputSetDefaultKeyBinds(cidx, n64mode);
+
+	for (u32 ck = 0; ck < CK_TOTAL_COUNT; ++ck) {
+		u32 merged[INPUT_MAX_BINDS] = { 0 };
+		s32 n = 0;
+
+		// this device's defaults
+		for (s32 i = 0; i < INPUT_MAX_BINDS; ++i) {
+			const u32 vk = binds[cidx][ck][i];
+
+			if (vk && ((vk >= VK_JOY_BEGIN) == (controller != 0)) && n < INPUT_MAX_BINDS) {
+				merged[n++] = vk;
+			}
+		}
+
+		// the other device's, as they were
+		for (s32 i = 0; i < INPUT_MAX_BINDS; ++i) {
+			const u32 vk = old[ck][i];
+
+			if (vk && ((vk >= VK_JOY_BEGIN) != (controller != 0)) && n < INPUT_MAX_BINDS) {
+				merged[n++] = vk;
+			}
+		}
+
+		memcpy(binds[cidx][ck], merged, sizeof(merged));
+	}
+}
+
+// MOD: raphnet adapter - a binding chosen in the menu: the key or button does only what it's bound
+// to now (where it was before, let go; the menus' Accept and Back keep theirs), so A bound to B's
+// action is B's alone, and an arrow key bound to moving no longer looks around too
+void inputKeyRebind(s32 idx, u32 ck, s32 bind, u32 vk)
+{
+	if (idx >= 0 && idx < INPUT_MAX_CONTROLLERS && ck < CK_TOTAL_COUNT && vk > 0 && vk < VK_TOTAL_COUNT
+			&& ck != CK_ACCEPT && ck != CK_CANCEL) {
+		for (u32 other = 0; other < CK_TOTAL_COUNT; ++other) {
+			if (other == CK_ACCEPT || other == CK_CANCEL) {
+				continue;
+			}
+
+			for (s32 i = 0; i < INPUT_MAX_BINDS; ++i) {
+				if (binds[idx][other][i] == vk && (other != ck || i != bind)) {
+					binds[idx][other][i] = 0;
+				}
+			}
+		}
+	}
+
+	inputKeyBind(idx, ck, bind, vk);
+}
+
 const u32 *inputKeyGetBinds(s32 idx, u32 ck)
 {
 	if (idx < 0 || idx >= INPUT_MAX_CONTROLLERS || ck >= CK_TOTAL_COUNT) {
@@ -1193,7 +1862,13 @@ s32 inputKeyPressed(u32 vk)
 		return (mouseButtons & SDL_BUTTON(vk - VK_MOUSE_BEGIN + 1)) != 0;
 	}
 
-	if (vk >= VK_JOY_BEGIN && vk < VK_TOTAL_COUNT) {
+	// MOD: raphnet adapter - the player's N64 pad
+	if (vk >= VK_N64_BEGIN && vk < VK_TOTAL_COUNT) {
+		const s32 idx = (vk - VK_N64_BEGIN) / INPUT_N64_BUTTONS;
+		return raphnetChan[idx] >= 0 && ((raphnetBtn[idx] >> ((vk - VK_N64_BEGIN) % INPUT_N64_BUTTONS)) & 1);
+	}
+
+	if (vk >= VK_JOY_BEGIN && vk < VK_N64_BEGIN) {
 		vk -= VK_JOY_BEGIN;
 		const s32 idx = vk / INPUT_MAX_CONTROLLER_BUTTONS;
 		if (idx < 0 || idx >= INPUT_MAX_CONTROLLERS || !pads[idx]) {
@@ -1237,10 +1912,40 @@ s32 inputButtonPressed(s32 idx, u32 contbtn)
 	return inputBindPressed(idx, inputContToContKey(contbtn));
 }
 
+// MOD: mouse center - the game reads the mouse at least once a tick while you play: this
+// many reads (about half a second) and the mouse counts as having played
+#define MOUSE_CENTER_MINREADS 30
+
 void inputLockMouse(s32 lock)
 {
+	const s32 waslocked = mouseLocked;
+
 	mouseLocked = !!lock;
 	SDL_SetRelativeMouseMode(mouseLocked);
+
+	if (mouseLocked && !waslocked) {
+		mouseGameReads = 0;
+	}
+
+	// MOD: mouse center - let go after playing (a pause, a menu from the game): the cursor in
+	// the middle of the window, not where it ended up while it turned the view (at an edge, on
+	// a menu's arrows). Not from one menu to another (locked only between them, not played)
+	if (waslocked && !mouseLocked && mouseGameReads >= MOUSE_CENTER_MINREADS) {
+		SDL_Window *win = (SDL_Window *) videoGetWindowHandle();
+
+		if (win) {
+			s32 w = 0, h = 0;
+
+			SDL_GetWindowSize(win, &w, &h);
+
+			if (w > 0 && h > 0) {
+				SDL_WarpMouseInWindow(win, w / 2, h / 2);
+				mouseX = w / 2;
+				mouseY = h / 2;
+				mouseDX = mouseDY = 0;
+			}
+		}
+	}
 }
 
 s32 inputMouseIsLocked(void)
@@ -1265,6 +1970,9 @@ void inputMouseGetScaledDelta(f32* dx, f32* dy)
 {
 	f32 mdx = 0.f, mdy = 0.f;
 	if (mouseLocked) {
+		if (mouseGameReads < MOUSE_CENTER_MINREADS) {
+			mouseGameReads++; // (MOD: mouse center)
+		}
 		mdx = mouseDX * (0.022f / 3.5f) * mouseSensX;
 		mdy = mouseDY * (0.022f / 3.5f) * mouseSensY;
 	}
@@ -1381,6 +2089,12 @@ s32 inputGetKeyByName(const char *name)
 		if (idx >= 0 && idx < INPUT_MAX_CONTROLLERS) {
 			start = VK_JOY1_BEGIN + idx * INPUT_MAX_CONTROLLER_BUTTONS;
 			end = start + INPUT_MAX_CONTROLLER_BUTTONS;
+		}
+	} else if (!strncmp(name, "N64PAD", 6) && isdigit(name[6])) {
+		const s32 idx = name[6] - '1'; // MOD: raphnet adapter
+		if (idx >= 0 && idx < INPUT_MAX_CONTROLLERS) {
+			start = VK_N64_BEGIN + idx * INPUT_N64_BUTTONS;
+			end = start + INPUT_N64_BUTTONS;
 		}
 	} else if (!strncmp(name, "MOUSE", 5)) {
 		start = VK_MOUSE_BEGIN;
@@ -1531,6 +2245,8 @@ PD_CONSTRUCTOR static void inputConfigInit(void)
 	configRegisterInt("Input.FirstGamepadNum", &firstController, 0, 3);
 	configRegisterInt("Input.UseHIDAPI", &useHIDAPI, 0, 1);
 	configRegisterInt("Input.UseRawInput", &useRawInput, 0, 1);
+	configRegisterInt("Input.RaphnetAdapter", &raphnetEnabled, 0, 1); // MOD: raphnet adapter
+	configRegisterInt("Input.ForceLegacyControls", &kbLegacy, 0, 1); // MOD: force legacy controls
 
 	char secname[] = "Input.Player1.Binds";
 	char keyname[256] = { 0 };
@@ -1538,6 +2254,7 @@ PD_CONSTRUCTOR static void inputConfigInit(void)
 		secname[12] = '1' + c;
 		secname[13] = '\0';
 		configRegisterFloat(strFmt("%s.RumbleScale", secname), &padsCfg[c].rumbleScale, 0.f, 1.f);
+		configRegisterFloat(strFmt("%s.RaphnetSensitivity", secname), &raphnetSens[c], 0.25f, 2.f); // MOD: raphnet adapter
 		configRegisterInt(strFmt("%s.LStickDeadzoneX", secname), &padsCfg[c].deadzone[0], 0, 32767);
 		configRegisterInt(strFmt("%s.LStickDeadzoneY", secname), &padsCfg[c].deadzone[1], 0, 32767);
 		configRegisterInt(strFmt("%s.RStickDeadzoneX", secname), &padsCfg[c].deadzone[2], 0, 32767);

@@ -13,6 +13,9 @@ u32 var8009d010pf[4];
 s32 g_JpnMaxCacheItems;
 #elif VERSION >= VERSION_PAL_BETA
 u32 var8009d010pf[4];
+s32 g_JpnMaxCacheItems = 124; // MOD: languages - (constants.h's MAX_JPN_CACHE_ITEMS on PC)
+#else
+s32 g_JpnMaxCacheItems = 124; // MOD: languages - Japanese with the JPN ROM: more (modlang.c)
 #endif
 #endif
 
@@ -21,7 +24,13 @@ void langInit(void)
 	s32 i;
 
 #if VERSION >= VERSION_JPN_FINAL
+#ifndef PLATFORM_N64
+	// MOD: japanese text - room for more different characters on screen at once (the
+	// game's 174 run out with the port's own text: characters went missing)
+	g_JpnMaxCacheItems = 1024;
+#else
 	g_JpnMaxCacheItems = IS4MB() ? 124 : 174;
+#endif
 
 	g_JpnCharCachePixels = mempAlloc(MAX_JPN_CACHE_ITEMS() * (sizeof(struct jpncharpixels) * 8), MEMPOOL_PERMANENT);
 	g_JpnCacheCacheItems = mempAlloc(ALIGN16(MAX_JPN_CACHE_ITEMS() * sizeof(struct jpncacheitem)), MEMPOOL_PERMANENT);

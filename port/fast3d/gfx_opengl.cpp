@@ -6,6 +6,8 @@
 #include <map>
 #include <unordered_map>
 #include <vector>
+#include <string>
+#include <string.h>
 
 #include <SDL.h>
 
@@ -19,6 +21,10 @@
 #include "gfx_cc.h"
 #include "gfx_rendering_api.h"
 #include "gfx_pc.h"
+#include "gfx_vulkan.h" // MOD: vulkan renderer
+extern "C" {
+#include "perflog.h" // MOD: frame-time log (shaders compiled)
+}
 
 using namespace std;
 
@@ -28,11 +34,14 @@ struct ShaderProgram {
     bool used_textures[SHADER_MAX_TEXTURES];
     uint8_t num_floats;
     GLint attrib_locations[16];
-    uint8_t attrib_sizes[16];
+    uint8_t attrib_sizes[16];   // in the vertex's 4-byte slots
+    uint8_t attrib_comps[16];   // MOD: packed vertex colours - its bytes (0: floats, attrib_sizes of them)
     uint8_t num_attribs;
+    uint8_t tex_slots;          // MOD: texture batching - units each used tile samples from (1: one)
     GLint frame_count_location;
     GLint noise_scale_location;
     GLint three_point_filter_locations[2];
+    GLint depth_cut_location; // MOD: level translucency depth
 };
 
 struct Framebuffer {
@@ -58,9 +67,27 @@ static uint32_t frame_count;
 // draws where it also isn't too far behind, pass 3 clears the marks.
 // Video.DecalClamp (port/src/video.c).
 extern "C" int32_t g_DecalClamp;
+
+// MOD: renderer optimization - counts texture binds other than select_texture (framebuffers):
+// gfx_pc.cpp knows a unit still holds the texture it bound last only while this is unchanged
+unsigned gfx_gl_binding_serial = 0;
 static bool current_decal = false;
+static bool current_xlu_z = false; // MOD: decal edge clamp - a translucent surface with a depth test (blood)
+static GLenum current_zfunc = GL_LESS;
 bool gfx_decal_clamp_scope = false; // set by G_DECALCLAMP_EXT around wallhits (gfx_pc.cpp)
+extern bool gfx_decal_cut; // (and whether they're cut to the level's triangles: not clamped then)
+bool gfx_xlu_depth_scope = false; // MOD: level translucency depth - set by G_XLUDEPTH_EXT (gfx_pc.cpp)
+static bool current_blend_over = false; // MOD: level translucency depth - plain alpha blending
+static bool current_depth_test = false;
+
 static int default_stencil_bits = -1;
+
+// MOD: decal edge clamp - each clamped draw marks the stencil with a value of its own (1..127, the
+// low bits), so the marks of the draws before it don't count and needn't be cleared after each
+// (a third pass over every draw's triangles). The low bits are cleared at once when the values
+// run out or the framebuffer changes; clearing the depth clears them too
+static int clamp_ref = 0;
+static size_t clamp_fb = (size_t) -1;
 
 static std::vector<Framebuffer> framebuffers;
 static size_t current_framebuffer;
@@ -75,6 +102,56 @@ static char gl_glsl_version_str[16] = "130";
 static GLenum gl_mirror_clamp = GL_MIRROR_CLAMP_TO_EDGE;
 static bool gl_es = false;
 static bool gl_core_profile = false;
+
+/**
+ * MOD: texture batching (Video.TextureBatch) - a draw ended at every texture change: most of
+ * them, over a thousand a frame in a busy view. Each tile now has GL_TEX_SLOTS units; a
+ * texture going to a unit the draw's triangles don't sample from yet keeps the draw going,
+ * each vertex saying which unit its triangle's texture is on. What's drawn is the same:
+ * the triangles stay in their order, each sampling its own texture with its own settings
+ * (wrapping and filtering are kept by the texture object). Not with three-point filtering
+ * (its per-tile uniform), GLSL older than 1.30 (no flat inputs) or GLES.
+ */
+extern "C" int32_t g_VideoTextureBatch;
+#define GL_TEX_SLOTS 4
+static int gl_tex_slots = 1;   // units a tile has in the shaders made now
+static int gl_cur_slot[2];     // the unit select_texture, upload_texture and set_sampler_parameters use
+
+// tile 0's units: 0, 2, 3, 4; tile 1's: 1, 5, 6, 7
+static inline int gl_tex_unit(int tile, int slot) {
+    return slot == 0 ? tile : 2 + tile * (GL_TEX_SLOTS - 1) + slot - 1;
+}
+
+static void gfx_opengl_update_texture_slots(void) {
+    GLint units = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_IMAGE_UNITS, &units);
+
+    const int slots = (g_VideoTextureBatch && !gl_es && gl_glsl_version >= 130
+            && current_filter_mode != FILTER_THREE_POINT && units >= 2 * GL_TEX_SLOTS) ? GL_TEX_SLOTS : 1;
+
+    static bool logged = false;
+
+    if (slots != gl_tex_slots || !logged) {
+        logged = true;
+        sysLogPrintf(LOG_NOTE, "GL: texture batching %s (%d units a tile, %d units)", slots > 1 ? "on" : "off", slots, units);
+    }
+
+    gl_tex_slots = slots;
+    gl_cur_slot[0] = gl_cur_slot[1] = 0;
+    glActiveTexture(GL_TEXTURE0);
+}
+
+static int gfx_opengl_texture_slots(void) {
+    return gl_tex_slots;
+}
+
+static void gfx_opengl_set_texture_slot(int tile, int slot) {
+    gl_cur_slot[tile] = slot;
+}
+
+static int gfx_opengl_shader_texture_slots(struct ShaderProgram* prg) {
+    return prg->tex_slots;
+}
 
 static int gfx_opengl_get_max_texture_size() {
     GLint max_texture_size;
@@ -97,8 +174,14 @@ static void gfx_opengl_vertex_array_set_attribs(struct ShaderProgram* prg) {
     for (int i = 0; i < prg->num_attribs; i++) {
         if (prg->attrib_locations[i] >= 0) {
             glEnableVertexAttribArray(prg->attrib_locations[i]);
-            glVertexAttribPointer(prg->attrib_locations[i], prg->attrib_sizes[i], GL_FLOAT, GL_FALSE,
-                                num_floats * sizeof(float), (void*)(pos * sizeof(float)));
+            if (prg->attrib_comps[i]) {
+                // MOD: packed vertex colours - bytes, 0..255 read as 0..1
+                glVertexAttribPointer(prg->attrib_locations[i], prg->attrib_comps[i], GL_UNSIGNED_BYTE, GL_TRUE,
+                                    num_floats * sizeof(float), (void*)(pos * sizeof(float)));
+            } else {
+                glVertexAttribPointer(prg->attrib_locations[i], prg->attrib_sizes[i], GL_FLOAT, GL_FALSE,
+                                    num_floats * sizeof(float), (void*)(pos * sizeof(float)));
+            }
         }
         pos += prg->attrib_sizes[i];
     }
@@ -129,8 +212,11 @@ static void gfx_opengl_unload_shader(struct ShaderProgram* old_prg) {
     }
 }
 
+static struct ShaderProgram* current_program = NULL; // MOD: level translucency depth
+
 static void gfx_opengl_load_shader(struct ShaderProgram* new_prg) {
     // if (!new_prg) return;
+    current_program = new_prg;
     glUseProgram(new_prg->opengl_program_id);
     gfx_opengl_vertex_array_set_attribs(new_prg);
     gfx_opengl_set_uniforms(new_prg);
@@ -246,8 +332,129 @@ static void append_formula(char* buf, size_t* len, uint8_t c[2][4], bool do_sing
     }
 }
 
+// MOD: shader cache - every colour combiner's shader this build has made, written down
+// ($S/cache/shaders.txt) and all made again at the start (and after the shaders are thrown away:
+// a filter change), so a new one isn't compiled in the middle of play: the driver compiling it
+// held up the next frame by 20-30 ms (a weapon switch, an explosion, a new map's surfaces)
+extern "C" int32_t fsFileSize(const char *name);
+extern "C" int32_t fsCreateDir(const char *path);
+extern "C" const char *fsFullPath(const char *relPath);
+#define SHADER_CACHE_DIR  "$S/cache"
+#define SHADER_CACHE_PATH "$S/cache/shaders.txt"
+static bool gl_shader_cache_warm = false;   // the cache's shaders made (again after a clear)
+static bool gl_shader_cache_writing = false; // making them: not written down again
+static struct ShaderProgram* gfx_opengl_create_and_load_new_shader(uint64_t shader_id0, uint32_t shader_id1);
+
+// what the shaders depend on besides their ids: a file from another build or other settings is
+// started over
+static void gfx_opengl_shader_cache_key(char *out, size_t len) {
+    snprintf(out, len, "PDSHADERS %s %s glsl %s slots %d filter %d", __DATE__, __TIME__, gl_glsl_version_str, gl_tex_slots,
+        (int) current_filter_mode);
+}
+
+static void gfx_opengl_shader_cache_add(uint64_t id0, uint32_t id1) {
+    char key[160], line[160];
+    FILE *f;
+
+    if (gl_shader_cache_writing) {
+        return;
+    }
+
+    gfx_opengl_shader_cache_key(key, sizeof(key));
+
+    // a file for something else: started over
+    f = fopen(fsFullPath(SHADER_CACHE_PATH), "r");
+
+    if (f) {
+        const bool same = fgets(line, sizeof(line), f) && strncmp(line, key, strlen(key)) == 0 && line[strlen(key)] == '\n';
+        fclose(f);
+
+        if (!same) {
+            remove(fsFullPath(SHADER_CACHE_PATH));
+        }
+    }
+
+    if (fsFileSize(SHADER_CACHE_PATH) <= 0) {
+        if (fsFileSize(SHADER_CACHE_DIR) < 0) {
+            fsCreateDir(SHADER_CACHE_DIR);
+        }
+
+        f = fopen(fsFullPath(SHADER_CACHE_PATH), "w");
+
+        if (!f) {
+            return;
+        }
+
+        fprintf(f, "%s\n", key);
+    } else {
+        f = fopen(fsFullPath(SHADER_CACHE_PATH), "a");
+
+        if (!f) {
+            return;
+        }
+    }
+
+    fprintf(f, "%016llx %08x\n", (unsigned long long) id0, (unsigned) id1);
+    fclose(f);
+}
+
+static void gfx_opengl_shader_cache_warm(void) {
+    char key[160], line[160];
+    int made = 0;
+    FILE *f;
+
+    gl_shader_cache_warm = true;
+    gfx_opengl_shader_cache_key(key, sizeof(key));
+
+    f = fopen(fsFullPath(SHADER_CACHE_PATH), "r");
+
+    if (!f) {
+        return;
+    }
+
+    if (!fgets(line, sizeof(line), f) || strncmp(line, key, strlen(key)) != 0 || line[strlen(key)] != '\n') {
+        fclose(f);
+        sysLogPrintf(LOG_NOTE, "GL: shader cache from another build or other settings: started over");
+        remove(fsFullPath(SHADER_CACHE_PATH));
+        return;
+    }
+
+    const Uint64 t0 = SDL_GetPerformanceCounter();
+    gl_shader_cache_writing = true;
+
+    while (fgets(line, sizeof(line), f)) {
+        unsigned long long id0;
+        unsigned id1;
+
+        if (sscanf(line, "%llx %x", &id0, &id1) == 2
+                && shader_program_pool.find(make_pair((uint64_t) id0, (uint32_t) id1)) == shader_program_pool.end()) {
+            if (!gfx_opengl_create_and_load_new_shader(id0, id1)) {
+                sysLogPrintf(LOG_WARNING, "GL: shader cache: a shader no longer compiles: the cache started over");
+                fclose(f);
+                f = NULL;
+                remove(fsFullPath(SHADER_CACHE_PATH));
+                break;
+            }
+            made++;
+        }
+    }
+
+    gl_shader_cache_writing = false;
+    if (f) {
+        fclose(f);
+    }
+    glUseProgram(0);
+
+    sysLogPrintf(LOG_NOTE, "GL: shader cache: %d shaders made ahead in %.0f ms", made,
+        (double) (SDL_GetPerformanceCounter() - t0) * 1000.0 / (double) SDL_GetPerformanceFrequency());
+}
+
 static struct ShaderProgram* gfx_opengl_create_and_load_new_shader(uint64_t shader_id0, uint32_t shader_id1) {
     struct CCFeatures cc_features = { 0 };
+
+    perfCount(PERFCOUNT_SHADERS, 1); // MOD: frame-time log
+    gfx_opengl_shader_cache_add(shader_id0, shader_id1); // MOD: shader cache
+
     gfx_cc_get_features(shader_id0, shader_id1, &cc_features);
 
     char vs_buf[2048];
@@ -274,6 +481,15 @@ static struct ShaderProgram* gfx_opengl_create_and_load_new_shader(uint64_t shad
 
     append_line(vs_buf, &vs_len, "INPUT vec4 aVtxPos;");
 
+    // MOD: texture batching - the units the triangle's textures are on: tile 0's + 4 * tile 1's
+    const int tex_slots = (cc_features.used_textures[0] || cc_features.used_textures[1]) ? gl_tex_slots : 1;
+
+    if (tex_slots > 1) {
+        append_line(vs_buf, &vs_len, "INPUT float aTexSlot;");
+        append_line(vs_buf, &vs_len, "flat OUTPUT float vTexSlot;");
+        num_floats += 1;
+    }
+
     for (int i = 0; i < 2; i++) {
         if (cc_features.used_textures[i]) {
             vs_len += sprintf(vs_buf + vs_len, "INPUT vec2 aTexCoord%d;\n", i);
@@ -288,25 +504,29 @@ static struct ShaderProgram* gfx_opengl_create_and_load_new_shader(uint64_t shad
             }
         }
     }
+    // MOD: packed vertex colours - fog, grayscale and the inputs: 4 bytes each (were 3-4 floats)
     if (cc_features.opt_fog) {
         append_line(vs_buf, &vs_len, "INPUT vec4 aFog;");
         append_line(vs_buf, &vs_len, "OUTPUT vec4 vFog;");
-        num_floats += 4;
+        num_floats += 1;
     }
 
     if (cc_features.opt_grayscale) {
         append_line(vs_buf, &vs_len, "INPUT vec4 aGrayscaleColor;");
         append_line(vs_buf, &vs_len, "OUTPUT vec4 vGrayscaleColor;");
-        num_floats += 4;
+        num_floats += 1;
     }
 
     for (int i = 0; i < cc_features.num_inputs; i++) {
         vs_len += sprintf(vs_buf + vs_len, "INPUT vec%d aInput%d;\n", cc_features.opt_alpha ? 4 : 3, i + 1);
         vs_len += sprintf(vs_buf + vs_len, "OUTPUT vec%d vInput%d;\n", cc_features.opt_alpha ? 4 : 3, i + 1);
-        num_floats += cc_features.opt_alpha ? 4 : 3;
+        num_floats += 1;
     }
 
     append_line(vs_buf, &vs_len, "void main() {");
+    if (tex_slots > 1) {
+        append_line(vs_buf, &vs_len, "    vTexSlot = aTexSlot;");
+    }
     for (int i = 0; i < 2; i++) {
         if (cc_features.used_textures[i]) {
             vs_len += sprintf(vs_buf + vs_len, "    vTexCoord%d = aTexCoord%d;\n", i, i);
@@ -391,7 +611,18 @@ static struct ShaderProgram* gfx_opengl_create_and_load_new_shader(uint64_t shad
             append_line(fs_buf, &fs_len, "uniform int three_point_filter1;");
     }
 
+    if (tex_slots > 1) {
+        // MOD: texture batching - the tiles' other units
+        append_line(fs_buf, &fs_len, "flat INPUT float vTexSlot;");
+        for (int i = 0; i < 2; i++) {
+            for (int k = 1; cc_features.used_textures[i] && k < tex_slots; k++) {
+                fs_len += sprintf(fs_buf + fs_len, "uniform sampler2D uTex%d_%d;\n", i, k);
+            }
+        }
+    }
+
     append_line(fs_buf, &fs_len, "uniform int frame_count;");
+    append_line(fs_buf, &fs_len, "uniform float uDepthCut;"); // MOD: level translucency depth
     append_line(fs_buf, &fs_len, "uniform float noise_scale;");
 
     append_line(fs_buf, &fs_len, "float random(in vec3 value) {");
@@ -451,39 +682,85 @@ static struct ShaderProgram* gfx_opengl_create_and_load_new_shader(uint64_t shad
         append_line(fs_buf, &fs_len, "out vec4 outColor;");
     }
 
+    // the tile's texture: its size, its clamped coordinates, its sample (texVal<i>)
+    auto emit_tex = [&](int i, char* buf, size_t* len) {
+        bool s = cc_features.clamp[i][0], t = cc_features.clamp[i][1];
+
+        *len += sprintf(buf + *len, "    vec2 texSize%d = vec2(textureSize(uTex%d, 0));\n", i, i);
+
+        if (!s && !t) {
+            *len += sprintf(buf + *len, "    vec2 vTexCoordAdj%d = vTexCoord%d;\n", i, i);
+        } else {
+            if (s && t) {
+                *len += sprintf(buf + *len,
+                                  "    vec2 vTexCoordAdj%d = clamp(vTexCoord%d, 0.5 / texSize%d, "
+                                  "vec2(vTexClampS%d, vTexClampT%d));\n",
+                                  i, i, i, i, i);
+            } else if (s) {
+                *len += sprintf(buf + *len,
+                                  "    vec2 vTexCoordAdj%d = vec2(clamp(vTexCoord%d.s, 0.5 / "
+                                  "texSize%d.s, vTexClampS%d), vTexCoord%d.t);\n",
+                                  i, i, i, i, i);
+            } else {
+                *len += sprintf(buf + *len,
+                                  "    vec2 vTexCoordAdj%d = vec2(vTexCoord%d.s, clamp(vTexCoord%d.t, "
+                                  "0.5 / texSize%d.t, vTexClampT%d));\n",
+                                  i, i, i, i, i);
+            }
+        }
+
+        if (current_filter_mode == FILTER_THREE_POINT)
+            *len += sprintf(buf + *len, "    vec4 texVal%d = hookTexture2D(uTex%d, vTexCoordAdj%d, texSize%d, three_point_filter%d);\n", i, i, i, i, i);
+        else
+            *len += sprintf(buf + *len, "    vec4 texVal%d = hookTexture2D(uTex%d, vTexCoordAdj%d, texSize%d);\n", i, i, i, i);
+    };
+
+    if (tex_slots > 1) {
+        // MOD: texture batching - the same, in a function of the unit's sampler, one per tile
+        for (int i = 0; i < 2; i++) {
+            if (cc_features.used_textures[i]) {
+                char tmp[2048];
+                size_t tmp_len = 0;
+                char name[16], ret[32];
+
+                emit_tex(i, tmp, &tmp_len);
+                tmp[tmp_len] = '\0';
+
+                std::string code(tmp);
+                sprintf(name, "uTex%d", i);
+                sprintf(ret, "    vec4 texVal%d = ", i);
+
+                for (size_t at; (at = code.find(ret)) != std::string::npos; ) {
+                    code.replace(at, strlen(ret), "    return ");
+                }
+                for (size_t at = 0; (at = code.find(name, at)) != std::string::npos; ) {
+                    code.replace(at, strlen(name), "texUnit");
+                }
+
+                fs_len += sprintf(fs_buf + fs_len, "vec4 sampleTex%d(in sampler2D texUnit) {\n", i);
+                append_str(fs_buf, &fs_len, code.c_str());
+                append_line(fs_buf, &fs_len, "}");
+            }
+        }
+    }
+
     append_line(fs_buf, &fs_len, "void main() {");
 
     for (int i = 0; i < 2; i++) {
-        if (cc_features.used_textures[i]) {
-            bool s = cc_features.clamp[i][0], t = cc_features.clamp[i][1];
+        if (!cc_features.used_textures[i]) {
+            continue;
+        }
 
-            fs_len += sprintf(fs_buf + fs_len, "    vec2 texSize%d = vec2(textureSize(uTex%d, 0));\n", i, i);
-
-            if (!s && !t) {
-                fs_len += sprintf(fs_buf + fs_len, "    vec2 vTexCoordAdj%d = vTexCoord%d;\n", i, i);
-            } else {
-                if (s && t) {
-                    fs_len += sprintf(fs_buf + fs_len,
-                                      "    vec2 vTexCoordAdj%d = clamp(vTexCoord%d, 0.5 / texSize%d, "
-                                      "vec2(vTexClampS%d, vTexClampT%d));\n",
-                                      i, i, i, i, i);
-                } else if (s) {
-                    fs_len += sprintf(fs_buf + fs_len,
-                                      "    vec2 vTexCoordAdj%d = vec2(clamp(vTexCoord%d.s, 0.5 / "
-                                      "texSize%d.s, vTexClampS%d), vTexCoord%d.t);\n",
-                                      i, i, i, i, i);
-                } else {
-                    fs_len += sprintf(fs_buf + fs_len,
-                                      "    vec2 vTexCoordAdj%d = vec2(vTexCoord%d.s, clamp(vTexCoord%d.t, "
-                                      "0.5 / texSize%d.t, vTexClampT%d));\n",
-                                      i, i, i, i, i);
-                }
+        if (tex_slots > 1) {
+            // the unit this triangle's texture is on (the same for its whole triangle)
+            fs_len += sprintf(fs_buf + fs_len, "    vec4 texVal%d;\n", i);
+            fs_len += sprintf(fs_buf + fs_len, "    int texSlot%d = (int(vTexSlot + 0.5) >> %d) & 3;\n", i, 2 * i);
+            fs_len += sprintf(fs_buf + fs_len, "    if (texSlot%d == 0) texVal%d = sampleTex%d(uTex%d);\n", i, i, i, i);
+            for (int k = 1; k < tex_slots; k++) {
+                fs_len += sprintf(fs_buf + fs_len, "    else if (texSlot%d == %d) texVal%d = sampleTex%d(uTex%d_%d);\n", i, k, i, i, i, k);
             }
-
-            if (current_filter_mode == FILTER_THREE_POINT)
-                fs_len += sprintf(fs_buf + fs_len, "    vec4 texVal%d = hookTexture2D(uTex%d, vTexCoordAdj%d, texSize%d, three_point_filter%d);\n", i, i, i, i, i);
-            else
-                fs_len += sprintf(fs_buf + fs_len, "    vec4 texVal%d = hookTexture2D(uTex%d, vTexCoordAdj%d, texSize%d);\n", i, i, i, i);
+        } else {
+            emit_tex(i, fs_buf, &fs_len);
         }
     }
 
@@ -545,6 +822,9 @@ static struct ShaderProgram* gfx_opengl_create_and_load_new_shader(uint64_t shad
             append_line(fs_buf, &fs_len, "    texel.a = 0.0;");
         }
 
+        // MOD: level translucency depth - only its solid texels (gfx_opengl_draw_triangles)
+        append_line(fs_buf, &fs_len, "    if (uDepthCut > 0.0 && texel.a < uDepthCut) discard;");
+
         append_line(fs_buf, &fs_len, "    OUTPUT_COLOR = texel;");
     } else {
         append_line(fs_buf, &fs_len, "    OUTPUT_COLOR = vec4(texel, 1.0);");
@@ -569,6 +849,12 @@ static struct ShaderProgram* gfx_opengl_create_and_load_new_shader(uint64_t shad
         char error_log[1024];
         glGetShaderInfoLog(vertex_shader, max_length, &max_length, &error_log[0]);
         sysLogPrintf(LOG_ERROR, "Failed to compile this vertex shader (ID %llx, %x):\n%s", shader_id0, shader_id1, vs_buf);
+        // MOD: shader cache - one from the cache that no longer compiles (another build's
+        // combiner): the cache dropped, not a crash
+        if (gl_shader_cache_writing) {
+            glDeleteShader(vertex_shader);
+            return nullptr;
+        }
         sysFatalError("Vertex shader compilation failed:\n%s", error_log);
     }
 
@@ -582,6 +868,13 @@ static struct ShaderProgram* gfx_opengl_create_and_load_new_shader(uint64_t shad
         char error_log[1024];
         glGetShaderInfoLog(fragment_shader, max_length, &max_length, &error_log[0]);
         sysLogPrintf(LOG_ERROR, "Failed to compile this fragment shader (ID %llx, %x):\n%s", shader_id0, shader_id1, fs_buf);
+        // MOD: shader cache - one from the cache that no longer compiles (another build's
+        // combiner): the cache dropped, not a crash
+        if (gl_shader_cache_writing) {
+            glDeleteShader(fragment_shader);
+            glDeleteShader(vertex_shader);
+            return nullptr;
+        }
         sysFatalError("Fragment shader compilation failed:\n%s", error_log);
     }
 
@@ -598,9 +891,16 @@ static struct ShaderProgram* gfx_opengl_create_and_load_new_shader(uint64_t shad
     size_t cnt = 0;
 
     struct ShaderProgram* prg = &shader_program_pool[make_pair(shader_id0, shader_id1)];
+    memset(prg->attrib_comps, 0, sizeof(prg->attrib_comps));
     prg->attrib_locations[cnt] = glGetAttribLocation(shader_program, "aVtxPos");
     prg->attrib_sizes[cnt] = 4;
     ++cnt;
+
+    if (tex_slots > 1) {
+        prg->attrib_locations[cnt] = glGetAttribLocation(shader_program, "aTexSlot"); // MOD: texture batching
+        prg->attrib_sizes[cnt] = 1;
+        ++cnt;
+    }
 
     for (int i = 0; i < 2; i++) {
         if (cc_features.used_textures[i]) {
@@ -623,13 +923,15 @@ static struct ShaderProgram* gfx_opengl_create_and_load_new_shader(uint64_t shad
 
     if (cc_features.opt_fog) {
         prg->attrib_locations[cnt] = glGetAttribLocation(shader_program, "aFog");
-        prg->attrib_sizes[cnt] = 4;
+        prg->attrib_sizes[cnt] = 1;
+        prg->attrib_comps[cnt] = 4; // MOD: packed vertex colours
         ++cnt;
     }
 
     if (cc_features.opt_grayscale) {
         prg->attrib_locations[cnt] = glGetAttribLocation(shader_program, "aGrayscaleColor");
-        prg->attrib_sizes[cnt] = 4;
+        prg->attrib_sizes[cnt] = 1;
+        prg->attrib_comps[cnt] = 4; // MOD: packed vertex colours
         ++cnt;
     }
 
@@ -637,7 +939,8 @@ static struct ShaderProgram* gfx_opengl_create_and_load_new_shader(uint64_t shad
         char name[16];
         sprintf(name, "aInput%d", i + 1);
         prg->attrib_locations[cnt] = glGetAttribLocation(shader_program, name);
-        prg->attrib_sizes[cnt] = cc_features.opt_alpha ? 4 : 3;
+        prg->attrib_sizes[cnt] = 1;
+        prg->attrib_comps[cnt] = cc_features.opt_alpha ? 4 : 3; // MOD: packed vertex colours
         ++cnt;
     }
 
@@ -647,6 +950,7 @@ static struct ShaderProgram* gfx_opengl_create_and_load_new_shader(uint64_t shad
     prg->used_textures[1] = cc_features.used_textures[1];
     prg->num_floats = num_floats;
     prg->num_attribs = cnt;
+    prg->tex_slots = tex_slots;
 
     glUseProgram(shader_program);
 
@@ -659,7 +963,17 @@ static struct ShaderProgram* gfx_opengl_create_and_load_new_shader(uint64_t shad
         glUniform1i(sampler_location, 1);
     }
 
+    // MOD: texture batching - the tiles' other units
+    for (int i = 0; i < 2 && tex_slots > 1; i++) {
+        for (int k = 1; cc_features.used_textures[i] && k < tex_slots; k++) {
+            char name[16];
+            sprintf(name, "uTex%d_%d", i, k);
+            glUniform1i(glGetUniformLocation(shader_program, name), gl_tex_unit(i, k));
+        }
+    }
+
     prg->frame_count_location = glGetUniformLocation(shader_program, "frame_count");
+    prg->depth_cut_location = glGetUniformLocation(shader_program, "uDepthCut");
     prg->noise_scale_location = glGetUniformLocation(shader_program, "noise_scale");
     prg->three_point_filter_locations[0] = glGetUniformLocation(shader_program, "three_point_filter0");
     prg->three_point_filter_locations[1] = glGetUniformLocation(shader_program, "three_point_filter1");
@@ -681,6 +995,7 @@ static void gfx_opengl_shader_get_info(struct ShaderProgram* prg, uint8_t* num_i
 }
 
 static void gfx_opengl_clear_shaders(void) {
+    gl_shader_cache_warm = false; // MOD: shader cache - (made again for the new settings)
     glUseProgram(0);
     for (auto& pair : shader_program_pool) {
         glDeleteProgram(pair.second.opengl_program_id);
@@ -699,7 +1014,7 @@ static void gfx_opengl_delete_texture(uint32_t texID) {
 }
 
 static void gfx_opengl_select_texture(int tile, GLuint texture_id, bool linear_filter) {
-    glActiveTexture(GL_TEXTURE0 + tile);
+    glActiveTexture(GL_TEXTURE0 + gl_tex_unit(tile, gl_cur_slot[tile])); // MOD: texture batching - the tile's unit
     glBindTexture(GL_TEXTURE_2D, texture_id);
 
     current_textures_linear_filter[tile] = linear_filter;
@@ -739,7 +1054,7 @@ static void gfx_opengl_set_sampler_parameters(int tile, bool linear_filter, uint
     const GLint min_filter = linear_filter ? min_filters[current_filter_mode][mip_idx] : GL_NEAREST;
     const GLint max_filter = linear_filter && (current_filter_mode == FILTER_LINEAR) ? GL_LINEAR : GL_NEAREST;
 
-    glActiveTexture(GL_TEXTURE0 + tile);
+    glActiveTexture(GL_TEXTURE0 + gl_tex_unit(tile, gl_cur_slot[tile])); // MOD: texture batching - the tile's unit
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, min_filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, max_filter);
 
@@ -753,6 +1068,8 @@ static void gfx_opengl_set_sampler_parameters(int tile, bool linear_filter, uint
 
 static void gfx_opengl_set_depth_mode(bool depth_test, bool depth_update, bool depth_compare, bool depth_source_prim, uint16_t zmode) {
     current_decal = depth_test && depth_compare && zmode == ZMODE_DEC; // MOD: decal edge clamp
+    current_xlu_z = depth_test && depth_compare && zmode == ZMODE_XLU;
+    current_depth_test = depth_test && depth_compare; // MOD: level translucency depth
     if (depth_test) {
         glEnable(GL_DEPTH_TEST);
         glDepthMask(depth_update ? GL_TRUE : GL_FALSE);
@@ -770,17 +1087,21 @@ static void gfx_opengl_set_depth_mode(bool depth_test, bool depth_update, bool d
                 case ZMODE_XLU:
                     if (depth_source_prim) {
                         glDepthFunc(GL_LEQUAL);
+                        current_zfunc = GL_LEQUAL;
                     } else {
                         glDepthFunc(GL_LESS);
+                        current_zfunc = GL_LESS;
                     }
                     glDisable(GL_POLYGON_OFFSET_FILL);
                     glPolygonOffset(0, 0);
                     break;
 
                 case ZMODE_DEC:
+                    // MOD: decal depth - no slope-scaled offset (gfx_pc.cpp pulls decals towards the
+                    // camera instead): it reached past the stairs and walls before low-angle ground
                     glDepthFunc(GL_LEQUAL);
                     glEnable(GL_POLYGON_OFFSET_FILL);
-                    glPolygonOffset(-2, -2);
+                    glPolygonOffset(0, -2);
                     break;
             }
         } else {
@@ -810,6 +1131,7 @@ static void gfx_opengl_set_scissor(int x, int y, int width, int height) {
 }
 
 static void gfx_opengl_set_use_alpha(bool use_alpha, bool modulate) {
+    current_blend_over = use_alpha && !modulate;
     if (use_alpha) {
         glEnable(GL_BLEND);
     } else {
@@ -848,56 +1170,206 @@ static bool gfx_opengl_has_stencil(void) {
     return default_stencil_bits > 0;
 }
 
-static void gfx_opengl_draw_triangles(float buf_vbo[], size_t buf_vbo_len, size_t buf_vbo_num_tris) {
-    // printf("flushing %d tris\n", buf_vbo_num_tris);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(float) * buf_vbo_len, buf_vbo, GL_STREAM_DRAW);
+/**
+ * MOD: streamed vertices - every draw's vertices go one after the other into one
+ * big buffer (its storage is only renewed when it fills up), drawn from where they
+ * start. Giving each draw a new buffer of its own (glBufferData every time) cost the
+ * driver more than the draw: thousands a frame with many characters on screen.
+ */
+#define GL_STREAM_VBO_BYTES (16 << 20)
 
-    // MOD: decal edge clamp
-    if (current_decal && g_DecalClamp && gfx_decal_clamp_scope && gfx_opengl_has_stencil()) {
-        GLboolean colormask[4];
-        GLsizei count = 3 * buf_vbo_num_tris;
+static size_t gl_stream_pos = GL_STREAM_VBO_BYTES + 1; // past the end: (re)made at the next draw
 
-        glGetBooleanv(GL_COLOR_WRITEMASK, colormask);
-        glEnable(GL_STENCIL_TEST);
+// copies the draw's vertices in; returns the first vertex to draw from
+static GLint gfx_opengl_stream_vertices(const float *buf, size_t buf_len, size_t num_tris) {
+    const size_t bytes = sizeof(float) * buf_len;
+    const size_t stride = num_tris ? bytes / (3 * num_tris) : bytes;
+    size_t start;
+
+    if (stride == 0 || bytes > GL_STREAM_VBO_BYTES) {
+        glBufferData(GL_ARRAY_BUFFER, bytes, buf, GL_STREAM_DRAW); // (too big: a buffer of its own)
+        gl_stream_pos = GL_STREAM_VBO_BYTES + 1;
+        return 0;
+    }
+
+    // the vertex attributes start at 0: begin on a whole vertex
+    start = (gl_stream_pos + stride - 1) / stride * stride;
+
+    if (start + bytes > GL_STREAM_VBO_BYTES) {
+        glBufferData(GL_ARRAY_BUFFER, GL_STREAM_VBO_BYTES, NULL, GL_STREAM_DRAW); // new storage
+        start = 0;
+    }
+
+    glBufferSubData(GL_ARRAY_BUFFER, start, bytes, buf);
+    gl_stream_pos = start + bytes;
+
+    return (GLint)(start / stride);
+}
+
+// MOD: decal edge clamp - the decal's vertices with their depths before the pull (gfx_pc.cpp)
+extern float gfx_decal_raw_z[];
+static float decal_vbo[4096 * 3 * 32]; // (as many triangles as a draw has: gfx_pc.cpp MAX_BUFFERED)
+
+// MOD: object decals - bullet holes and blood on an object (a door, a crate) are whole squares
+// on it, only clamped to edges with something far behind: past the object's edge they were
+// left on what's just behind it (a door's frame, the wall, the floor) or in the air. While the
+// object is drawn, its pixels get stencil bit 0x80 (G_PROPMASK_MARK); its decals are drawn only
+// there (G_PROPMASK_USE). The decal edge clamp keeps to the low 7 bits
+#define PROPMASK_BIT 0x80
+static int prop_mask_mode = 0;
+static int prop_mask_logged = 0;
+
+void gfx_opengl_set_prop_mask(int mode) {
+    if (gfx_vk_on()) {
+        gfx_vk_set_prop_mask(mode); // MOD: vulkan renderer (gfx_pc.cpp calls this one)
+        return;
+    }
+    if (mode != 0 && !gfx_opengl_has_stencil()) {
+        mode = 0;
+    }
+
+    if (mode == 1) {
+        // (the last object's marks off, everywhere)
+        const GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+        glDisable(GL_SCISSOR_TEST);
+        glStencilMask(PROPMASK_BIT);
+        glClearStencil(0);
+        glClear(GL_STENCIL_BUFFER_BIT);
         glStencilMask(0xff);
+        if (scissor) {
+            glEnable(GL_SCISSOR_TEST);
+        }
+        if (!prop_mask_logged) {
+            prop_mask_logged = 1;
+            sysLogPrintf(LOG_NOTE, "GL: decals on objects kept to the object's own pixels (stencil bit 0x%x)", PROPMASK_BIT);
+        }
+    }
 
-        // 1: where the surface isn't in front of the (slightly raised) decal
-        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-        glDepthMask(GL_FALSE);
-        glStencilFunc(GL_ALWAYS, 1, 0xff);
+    prop_mask_mode = mode;
+}
+
+static void gfx_opengl_draw_triangles_inner(float buf_vbo[], size_t buf_vbo_len, size_t buf_vbo_num_tris);
+
+static void gfx_opengl_draw_triangles(float buf_vbo[], size_t buf_vbo_len, size_t buf_vbo_num_tris) {
+    // MOD: object decals - the object marks its pixels
+    if (prop_mask_mode == 1) {
+        glEnable(GL_STENCIL_TEST);
+        glStencilMask(PROPMASK_BIT);
+        glStencilFunc(GL_ALWAYS, PROPMASK_BIT, PROPMASK_BIT);
         glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
-        glDepthFunc(GL_LEQUAL);
-        glDrawArrays(GL_TRIANGLES, 0, count);
-
-        // 2: and isn't far behind it either (an edge with open space behind)
-        glColorMask(colormask[0], colormask[1], colormask[2], colormask[3]);
-        glDepthMask(current_depth_mask ? GL_TRUE : GL_FALSE);
-        glStencilFunc(GL_EQUAL, 1, 0xff);
-        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
-        glPolygonOffset(1.0f, 16384.0f);
-        glDepthFunc(GL_GEQUAL);
-        glDrawArrays(GL_TRIANGLES, 0, count);
-
-        // 3: clear the marks
-        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-        glDepthMask(GL_FALSE);
-        glDepthFunc(GL_ALWAYS);
-        glStencilFunc(GL_ALWAYS, 0, 0xff);
-        glStencilOp(GL_ZERO, GL_ZERO, GL_ZERO);
-        glDrawArrays(GL_TRIANGLES, 0, count);
-
-        // As set_depth_mode left it for decals
-        glColorMask(colormask[0], colormask[1], colormask[2], colormask[3]);
-        glDepthMask(current_depth_mask ? GL_TRUE : GL_FALSE);
-        glDepthFunc(GL_LEQUAL);
-        glPolygonOffset(-2, -2);
+        gfx_opengl_draw_triangles_inner(buf_vbo, buf_vbo_len, buf_vbo_num_tris);
+        glStencilMask(0xff);
         glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
         glStencilFunc(GL_ALWAYS, 0, 0xff);
         glDisable(GL_STENCIL_TEST);
         return;
     }
 
-    glDrawArrays(GL_TRIANGLES, 0, 3 * buf_vbo_num_tris);
+    gfx_opengl_draw_triangles_inner(buf_vbo, buf_vbo_len, buf_vbo_num_tris);
+}
+
+static void gfx_opengl_draw_triangles_inner(float buf_vbo[], size_t buf_vbo_len, size_t buf_vbo_num_tris) {
+    // printf("flushing %d tris\n", buf_vbo_num_tris);
+    const GLint first = gfx_opengl_stream_vertices(buf_vbo, buf_vbo_len, buf_vbo_num_tris);
+    const bool propmask = prop_mask_mode == 2; // MOD: object decals - only on the object's pixels
+
+    // MOD: decal edge clamp
+    if ((current_decal || current_xlu_z) && g_DecalClamp && gfx_decal_clamp_scope && !gfx_decal_cut && gfx_opengl_has_stencil()) {
+        GLsizei count = 3 * buf_vbo_num_tris;
+
+        glEnable(GL_STENCIL_TEST);
+        glStencilMask(0x7f); // (the low bits: 0x80 is an object's, G_PROPMASK_EXT)
+
+        // (this draw's value: the low bits cleared first when they've all been used here)
+        if (clamp_fb != current_framebuffer || clamp_ref >= 127) {
+            glDisable(GL_SCISSOR_TEST);
+            glClearStencil(0);
+            glClear(GL_STENCIL_BUFFER_BIT);
+            glEnable(GL_SCISSOR_TEST);
+            clamp_fb = current_framebuffer;
+            clamp_ref = 0;
+        }
+
+        const int ref = ++clamp_ref;
+
+        // 1: where the surface isn't in front of the (slightly raised) decal
+        // (the colour mask is always on outside these passes: not asked for, a wait for the driver)
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glDepthMask(GL_FALSE);
+        glStencilFunc(GL_ALWAYS, ref, 0x7f);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
+        glDepthFunc(GL_LEQUAL);
+        glDrawArrays(GL_TRIANGLES, first, count);
+
+        // 2: and isn't far behind it either (an edge with open space behind), measured from the
+        // decal's depth before its pull towards the camera (gfx_pc.cpp): a few units of the world
+        // are more than this tolerance close up, which hid decals when the camera came near
+        GLint first2 = first;
+        if (buf_vbo_num_tris <= sizeof(decal_vbo) / sizeof(decal_vbo[0]) / 3 / 32 && buf_vbo_len % (3 * buf_vbo_num_tris) == 0) {
+            const size_t stride = buf_vbo_len / (3 * buf_vbo_num_tris);
+            memcpy(decal_vbo, buf_vbo, sizeof(float) * buf_vbo_len);
+            for (size_t v = 0; v < 3 * buf_vbo_num_tris; v++) {
+                decal_vbo[v * stride + 2] = gfx_decal_raw_z[v];
+            }
+            first2 = gfx_opengl_stream_vertices(decal_vbo, buf_vbo_len, buf_vbo_num_tris);
+        }
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glDepthMask(current_depth_mask ? GL_TRUE : GL_FALSE);
+        // (and on an object's decals, its own pixels only)
+        glStencilFunc(GL_EQUAL, propmask ? (ref | PROPMASK_BIT) : ref, propmask ? 0xff : 0x7f);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+        glEnable(GL_POLYGON_OFFSET_FILL); // (off for translucent ones)
+        glPolygonOffset(1.0f, 16384.0f);
+        glDepthFunc(GL_GEQUAL);
+        glDrawArrays(GL_TRIANGLES, first2, count);
+        glStencilMask(0xff);
+
+        // As set_depth_mode left it
+        if (current_decal) {
+            glDepthFunc(GL_LEQUAL);
+            glPolygonOffset(0, -2);
+        } else {
+            glDepthFunc(current_zfunc);
+            glPolygonOffset(0, 0);
+            glDisable(GL_POLYGON_OFFSET_FILL);
+        }
+        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+        glStencilFunc(GL_ALWAYS, 0, 0xff);
+        glDisable(GL_STENCIL_TEST);
+        return;
+    }
+
+    if (propmask) {
+        glEnable(GL_STENCIL_TEST);
+        glStencilMask(0);
+        glStencilFunc(GL_EQUAL, PROPMASK_BIT, PROPMASK_BIT);
+        glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP);
+    }
+
+    glDrawArrays(GL_TRIANGLES, first, 3 * buf_vbo_num_tris);
+
+    if (propmask) {
+        glStencilMask(0xff);
+        glStencilFunc(GL_ALWAYS, 0, 0xff);
+        glDisable(GL_STENCIL_TEST);
+    }
+
+    // MOD: level translucency depth - the level's translucent surfaces (railings, grates, fences:
+    // drawn with alpha, without depth) keep out of the depth buffer, so a translucent object
+    // drawn after them from behind (a grille door) was drawn over them. Their solid texels
+    // (nearly opaque) write their depth now, after they're drawn: their see-through parts and
+    // the glass stay as they were
+    if (gfx_xlu_depth_scope && current_blend_over && current_depth_test && !current_depth_mask
+            && current_program != NULL && current_program->depth_cut_location >= 0) {
+        // (the colour mask is always on outside this: not asked for, a wait for the driver)
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glDepthMask(GL_TRUE);
+        glUniform1f(current_program->depth_cut_location, 0.95f);
+        glDrawArrays(GL_TRIANGLES, first, 3 * buf_vbo_num_tris);
+        glUniform1f(current_program->depth_cut_location, 0.0f);
+        glDepthMask(GL_FALSE);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    }
 }
 
 typedef void (APIENTRY *DEBUGPROC)(GLenum source,
@@ -1100,9 +1572,13 @@ static void gfx_opengl_init(void) {
         snprintf(gl_glsl_version_str, sizeof(gl_glsl_version_str), "%d core", gl_glsl_version);
     }
     sysLogPrintf(LOG_NOTE, "GL: using GLSL version %s", gl_glsl_version_str);
+    // MOD: graphics card - which one, for a player's log (a slow frame waiting on it)
+    sysLogPrintf(LOG_NOTE, "GL: %s, %s, OpenGL %s", (const char *) glGetString(GL_RENDERER), (const char *) glGetString(GL_VENDOR),
+        (const char *) glGetString(GL_VERSION));
 
     glGenBuffers(1, &opengl_vbo);
     glBindBuffer(GL_ARRAY_BUFFER, opengl_vbo);
+    gl_stream_pos = GL_STREAM_VBO_BYTES + 1; // MOD: streamed vertices - a new buffer
 
     if (gl_core_profile || gl_es) {
         // warn user that funny things can happen
@@ -1126,6 +1602,11 @@ static void gfx_opengl_on_resize(void) {
 
 static void gfx_opengl_start_frame(void) {
     frame_count++;
+
+    // MOD: shader cache - made before the first frame drawn (and after a filter change)
+    if (!gl_shader_cache_warm) {
+        gfx_opengl_shader_cache_warm();
+    }
 }
 
 static void gfx_opengl_end_frame(void) {
@@ -1142,10 +1623,12 @@ static int gfx_opengl_create_framebuffer() {
     GLuint clrbuf;
     glGenTextures(1, &clrbuf);
     glBindTexture(GL_TEXTURE_2D, clrbuf);
+    gfx_gl_binding_serial++; // MOD: renderer optimization - a texture unit changed behind gfx_pc.cpp
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, 1, 1, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glBindTexture(GL_TEXTURE_2D, 0);
+    gfx_gl_binding_serial++; // MOD: renderer optimization - a texture unit changed behind gfx_pc.cpp
     framebuffers[i].clrbuf = clrbuf;
 
     if (!gfx_framebuffers_enabled) {
@@ -1185,8 +1668,10 @@ static void gfx_opengl_update_framebuffer_parameters(int fb_id, uint32_t width, 
             if (fb.width != width || fb.height != height || fb.msaa_level != msaa_level) {
                 if (msaa_level <= 1) {
                     glBindTexture(GL_TEXTURE_2D, fb.clrbuf);
+                    gfx_gl_binding_serial++; // MOD: renderer optimization - a texture unit changed behind gfx_pc.cpp
                     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, width, height, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
                     glBindTexture(GL_TEXTURE_2D, 0);
+                    gfx_gl_binding_serial++; // MOD: renderer optimization - a texture unit changed behind gfx_pc.cpp
                     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, fb.clrbuf, 0);
                 } else {
                     glBindRenderbuffer(GL_RENDERBUFFER, fb.clrbuf_msaa);
@@ -1249,10 +1734,12 @@ void gfx_opengl_clear_framebuffer(bool clear_color, bool clear_depth) {
     if (clear_depth) {
         glDepthMask(GL_TRUE);
         mask |= GL_DEPTH_BUFFER_BIT;
-        // MOD: decal edge clamp - stencil starts at 0
+        // MOD: decal edge clamp - stencil starts at 0 (and so do the clamp's values)
         glStencilMask(0xff);
         glClearStencil(0);
         mask |= GL_STENCIL_BUFFER_BIT;
+        clamp_fb = current_framebuffer;
+        clamp_ref = 0;
     }
     glClear(mask);
     if (clear_depth) {
@@ -1286,6 +1773,7 @@ void gfx_opengl_select_texture_fb(int fb_id) {
     // glDisable(GL_DEPTH_TEST);
     glActiveTexture(GL_TEXTURE0 + 0);
     glBindTexture(GL_TEXTURE_2D, framebuffers[fb_id].clrbuf);
+    gfx_gl_binding_serial++; // MOD: renderer optimization - a texture unit changed behind gfx_pc.cpp
 
     current_textures_linear_filter[0] = true;
 }
@@ -1347,6 +1835,7 @@ void gfx_opengl_copy_framebuffer(int fb_dst, int fb_src, int left, int top, bool
 
 void gfx_opengl_set_texture_filter(FilteringMode mode) {
     current_filter_mode = mode;
+    gfx_opengl_update_texture_slots(); // MOD: texture batching - not with three-point filtering
 }
 
 FilteringMode gfx_opengl_get_texture_filter(void) {
@@ -1405,5 +1894,8 @@ struct GfxRenderingAPI gfx_opengl_api = {
     gfx_opengl_get_texture_filter,
     gfx_opengl_set_mipmap_filter,
     gfx_opengl_set_anisotropy_level,
-    gfx_opengl_get_max_anisotropy_level
+    gfx_opengl_get_max_anisotropy_level,
+    gfx_opengl_texture_slots,          // MOD: texture batching
+    gfx_opengl_set_texture_slot,
+    gfx_opengl_shader_texture_slots
 };

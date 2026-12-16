@@ -9,11 +9,11 @@
 #include "lib/lib_317f0.h"
 #include "data.h"
 #include "types.h"
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 #include "gravity.h" // MOD: gravity
 #endif
 
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 // MOD: gravity - how long each casing has been in the air (240ths), by slot.
 // A slot not ticked last frame holds a new casing.
 static s32 g_CasingAge240[ARRAYCOUNT(g_Casings)];
@@ -32,7 +32,7 @@ void casingTick(struct casing *casing)
 	f32 sp58;
 
 	tmp2 = lvupdate * (1.0f / 3.6f);
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 	if (casing >= g_Casings && casing < g_Casings + ARRAYCOUNT(g_Casings)) {
 		s32 index = casing - g_Casings;
 
@@ -49,7 +49,7 @@ void casingTick(struct casing *casing)
 	tmp = casing->speed.y - tmp2;
 	casing->pos.y += lvupdate * 0.5f * (casing->speed.y + tmp);
 
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 	// MOD: gravity - with no gravity or inverted, a casing rises for good: it
 	// vanishes once well above the floor it would have landed on (it doesn't
 	// collide with ceilings)
@@ -62,7 +62,7 @@ void casingTick(struct casing *casing)
 	if (casing->pos.y < casing->ground) {
 		i = -1;
 
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 		// MOD: gravity - in low gravity casings fall for a long time and the
 		// landing sound (not positional: it plays as if at your feet) kept
 		// going long after the shooting stopped, wherever you went. One that

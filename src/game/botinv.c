@@ -17,6 +17,9 @@
 #include "lib/rng.h"
 #include "data.h"
 #include "types.h"
+#ifndef PLATFORM_N64
+#include "mppresets.h" // MOD: custom weapon presets
+#endif
 
 struct aibotweaponpreference g_AibotWeaponPreferences[] = {
 	//                             haspriammogoal
@@ -481,17 +484,37 @@ void botinvScoreWeapon(struct chrdata *chr, s32 weaponnum, s32 funcnum, s32 arg3
 	s32 score2 = 0;
 	s32 extra = 0;
 
+#ifdef PD_MODS
+	// MOD: mods - a function the weapon doesn't have (Classic Melee's slappers: no disarm, so a
+	// simulant facing an armed player punches rather than trying to disarm): never chosen
+	if (funcnum != FUNC_PRIMARY && weaponnum >= 0 && g_Weapons[weaponnum] && !g_Weapons[weaponnum]->functions[FUNC_SECONDARY]) {
+		*dst1 = 0;
+		*dst2 = 0;
+		return;
+	}
+#endif
+
 	// @dangerous: Array overflow can occur if more weapons are added to the
 	// game without extending the preferences table
 	if (arg3 < 0
-			|| (!funcnum && arg3 == g_AibotWeaponPreferences[weaponnum].haspriammogoal)
-			|| (funcnum && arg3 == g_AibotWeaponPreferences[weaponnum].hassecammogoal)) {
+			|| (!funcnum && arg3 == AIBOTPREFS(weaponnum).haspriammogoal)
+			|| (funcnum && arg3 == AIBOTPREFS(weaponnum).hassecammogoal)) {
 		if (arg4) {
-			score1 = g_AibotWeaponPreferences[weaponnum].unk02;
-			score2 = g_AibotWeaponPreferences[weaponnum].unk03;
+			score1 = AIBOTPREFS(weaponnum).unk02;
+			score2 = AIBOTPREFS(weaponnum).unk03;
+#ifdef PD_MODS
+			// MOD: sims dual wield - a pair of a gun its row gives no dual wielding scores (one
+			// dual wielded only in classic mode, as GoldenEye has all of them, or another game's
+			// with its game's row): a quarter more than one of it. With no score the pair was
+			// worth less than fists and the simulant ran around unarmed
+			if (score1 == 0 && score2 == 0) {
+				score1 = AIBOTPREFS(weaponnum).unk00 + AIBOTPREFS(weaponnum).unk00 / 4;
+				score2 = AIBOTPREFS(weaponnum).unk01 + AIBOTPREFS(weaponnum).unk01 / 4;
+			}
+#endif
 		} else {
-			score1 = g_AibotWeaponPreferences[weaponnum].unk00;
-			score2 = g_AibotWeaponPreferences[weaponnum].unk01;
+			score1 = AIBOTPREFS(weaponnum).unk00;
+			score2 = AIBOTPREFS(weaponnum).unk01;
 		}
 
 		if (chr && chr->aibot) {
@@ -505,17 +528,17 @@ void botinvScoreWeapon(struct chrdata *chr, s32 weaponnum, s32 funcnum, s32 arg3
 			}
 
 			if (chr->aibot->config->type == BOTTYPE_ROCKET) {
-				if (weaponnum == WEAPON_ROCKETLAUNCHER) {
+				if (WEAPONKIND(weaponnum) == WEAPON_ROCKETLAUNCHER) {
 					score1 = extra + 300;
 				} else if (weaponnum == WEAPON_SLAYER) {
 					score1 = extra + 299;
-				} else if (weaponnum == WEAPON_DEVASTATOR) {
+				} else if (WEAPONKIND(weaponnum) == WEAPON_DEVASTATOR) {
 					score1 = extra + 280;
 				} else if (weaponnum == WEAPON_SUPERDRAGON && funcnum != FUNC_PRIMARY) {
 					score1 = extra + 279;
 				} else if (weaponnum == WEAPON_PHOENIX && funcnum != FUNC_PRIMARY) {
 					score1 = extra + 260;
-				} else if (weaponnum == WEAPON_GRENADE) {
+				} else if (WEAPONKIND(weaponnum) == WEAPON_GRENADE) {
 					score1 = extra + 240;
 				}
 			} else if (chr->aibot->config->type == BOTTYPE_SHIELD) {
@@ -528,7 +551,7 @@ void botinvScoreWeapon(struct chrdata *chr, s32 weaponnum, s32 funcnum, s32 arg3
 
 	// Missing from this list:
 	// Mauler, K7 Avenger, AR34, sniper rifle, Farsight, laser, grenade
-	switch (weaponnum) {
+	switch (WEAPONKIND(weaponnum)) {
 	case WEAPON_UNARMED:
 		if (comparewithtarget && funcnum != FUNC_PRIMARY) {
 			if (chr->target != -1
@@ -844,10 +867,10 @@ void botinvScoreWeaponByItself(struct chrdata *chr, s32 weaponnum, s32 funcnum, 
 s32 botinvGetDistConfig(s32 weaponnum, s32 funcnum)
 {
 	if (funcnum != FUNC_PRIMARY) {
-		return g_AibotWeaponPreferences[weaponnum].secdistconfig;
+		return AIBOTPREFS(weaponnum).secdistconfig;
 	}
 
-	return g_AibotWeaponPreferences[weaponnum].pridistconfig;
+	return AIBOTPREFS(weaponnum).pridistconfig;
 }
 
 /**
@@ -860,11 +883,11 @@ bool botinvAllowsWeapon(struct chrdata *chr, s32 weaponnum, s32 funcnum)
 
 	if (chr->aibot->config->type == BOTTYPE_FIST) {
 		if (funcnum != FUNC_PRIMARY) {
-			if (g_AibotWeaponPreferences[weaponnum].secdistconfig != BOTDISTCFG_CLOSE) {
+			if (AIBOTPREFS(weaponnum).secdistconfig != BOTDISTCFG_CLOSE) {
 				allow = false;
 			}
 		} else {
-			if (g_AibotWeaponPreferences[weaponnum].pridistconfig != BOTDISTCFG_CLOSE) {
+			if (AIBOTPREFS(weaponnum).pridistconfig != BOTDISTCFG_CLOSE) {
 				allow = false;
 			}
 		}
@@ -951,6 +974,13 @@ void botinvTick(struct chrdata *chr)
 
 		if (!keepcurrentweapon && aibot->config->type == BOTTYPE_PEACE) {
 			newfuncnum = FUNC_SECONDARY;
+#ifdef PD_MODS
+			// MOD: mods - a weapon without a second function (the other game's unarmed: no
+			// disarm): its first
+			if (g_Weapons[aibot->weaponnum] && !g_Weapons[aibot->weaponnum]->functions[FUNC_SECONDARY]) {
+				newfuncnum = FUNC_PRIMARY;
+			}
+#endif
 			keepcurrentweapon = true;
 		}
 
@@ -978,9 +1008,9 @@ void botinvTick(struct chrdata *chr)
 				if (weaponnum >= 0) {
 					for (j = 1; j >= 0; j--) {
 						if (j != FUNC_PRIMARY) {
-							canuse = g_AibotWeaponPreferences[weaponnum].hassecammogoal;
+							canuse = AIBOTPREFS(weaponnum).hassecammogoal;
 						} else {
-							canuse = g_AibotWeaponPreferences[weaponnum].haspriammogoal;
+							canuse = AIBOTPREFS(weaponnum).haspriammogoal;
 						}
 
 						if (canuse && botinvAllowsWeapon(chr, weaponnum, j)) {
@@ -1048,6 +1078,23 @@ bool botinvSwitchToWeapon(struct chrdata *chr, s32 weaponnum, s32 funcnum)
 		return true;
 	}
 
+#ifdef PD_MODS
+	// MOD: mods - a weapon without that function (the other game's unarmed: no disarm): its
+	// first. (Else no function at all: not a melee weapon, never punching - it only looks.)
+	if (funcnum == FUNC_SECONDARY && weaponnum >= 0 && g_Weapons[weaponnum]
+			&& !g_Weapons[weaponnum]->functions[FUNC_SECONDARY]) {
+		funcnum = FUNC_PRIMARY;
+	}
+#endif
+
+#ifndef PLATFORM_N64
+	// MOD: custom weapon presets - by murkantor (Perfect Dark Kai): a function the alt
+	// fires switch off: the other (the menu only offers it with both there)
+	if ((funcnum == FUNC_PRIMARY || funcnum == FUNC_SECONDARY) && mppresetsFuncDisabled(weaponnum, funcnum)) {
+		funcnum = 1 - funcnum;
+	}
+#endif
+
 	// If changing to anything other than unarmed, make sure the aibot has the
 	// weapon in their inventory. Otherwise make them switch to unarmed.
 	if (weaponnum != WEAPON_UNARMED) {
@@ -1114,7 +1161,11 @@ bool botinvSwitchToWeapon(struct chrdata *chr, s32 weaponnum, s32 funcnum)
 
 	func = weaponGetFunctionById(weaponnum, funcnum);
 
+#ifdef PD_MODS
+	aibot->ismeleeweapon = func && (func->type & 0xff) == INVENTORYFUNCTYPE_MELEE; // MOD: mods - (its type's flags)
+#else
 	aibot->ismeleeweapon = func && func->type == INVENTORYFUNCTYPE_MELEE;
+#endif
 
 	for (i = 0; i < 2; i++) {
 		if (chr->weapons_held[i]) {

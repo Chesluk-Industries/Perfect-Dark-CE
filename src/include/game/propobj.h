@@ -85,6 +85,10 @@ s32 objGetAverageBrightnessInRooms(RoomNum *rooms, s32 arg1);
 s32 door0f068c04(struct prop *prop, s32 *arg1, s32 *arg2);
 s32 func0f068fc8(struct prop *prop, bool arg1);
 void propCalculateShadeColour(struct prop *prop, u8 *nextcol, u16 floorcol);
+#ifndef PLATFORM_N64
+extern bool g_PropShadeOwnGun; // MOD: split-screen night vision - the gun's shade (bondgun.c)
+extern bool g_GunfireNoRoomFlash; // MOD: body awareness - a player's body's gunfire (player.c)
+#endif
 void propCalculateShadeInfo(struct prop *prop, u8 *nextcol, u16 floorcol);
 void colourTween(u8 *col, u8 *nextcol);
 void objMergeColourFracs(s32 *colour, s32 shademode, f32 fracs[4]);
@@ -349,6 +353,9 @@ void gasStopAudio(void);
 bool gasIsActive(void);
 void gasTick(void);
 Gfx *countdownTimerRender(Gfx *gdl);
+#ifndef PLATFORM_N64
+Gfx *countdownTimerRenderAt(Gfx *gdl, s32 x, s32 y); // MOD: split-screen hud - centred at x, y
+#endif
 void projectilesDebug(void);
 void alarmTick(void);
 void func0f091030(void);

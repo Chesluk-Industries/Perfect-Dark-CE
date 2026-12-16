@@ -1,4 +1,5 @@
 #include <PR/ultratypes.h>
+#include "perflog.h" // MOD: frame-time log
 #include <PR/ultrasched.h>
 #include "lib/boot.h"
 #include "lib/sched.h"
@@ -239,12 +240,23 @@ void schedSubmitTask(OSSched *sc, OSScTask *t)
 	if (sc->doAudio && t->list.t.type == M_AUDTASK) {
 		// send this into the mixer
 	} else if (t->list.t.type == M_GFXTASK) {
+		const s32 rt = videoRenderThreadActive(); // (MOD: render thread - it times its own)
+
+		if (!rt) {
+			PERF_BEGIN(PERF_GFX); // MOD: frame-time log
+		}
+
 		videoSubmitCommands((Gfx *)t->list.t.data_ptr);
+
+		if (!rt) {
+			PERF_END(PERF_GFX);
+		}
 	}
 }
 
 void schedStartFrame(OSSched *sc)
 {
+	perfFrameStart(); // MOD: frame-time log
 	videoStartFrame();
 }
 
@@ -301,7 +313,9 @@ void schedEndFrame(OSSched *sc)
 	joy00014238();
 
 	sndHandleRetrace();
+	PERF_BEGIN(PERF_AUDIO); // MOD: frame-time log
 	schedAudioFrame(sc);
+	PERF_END(PERF_AUDIO);
 	schedRenderCrashPeriodically(sc->frameCount);
 	videoEndFrame();
 

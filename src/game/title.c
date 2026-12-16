@@ -33,6 +33,11 @@
 #include "string.h"
 #ifndef PLATFORM_N64
 #include "video.h"
+#include <stdio.h>
+#ifdef PD_MODS
+#include "modaio.h" // MOD: legal screen - the mods' authors
+#include "modweapons.h"
+#endif
 #endif
 
 #ifdef PLATFORM_N64
@@ -272,6 +277,57 @@ struct legalelement {
 #endif
 };
 
+#ifdef PLATFORM_N64
+#define LEGALUP(y) (y)
+#else
+// MOD: legal screen - the Branch row: this branch, and the authors of the mods in use (the All
+// in One Mod: jonaeru; GoldenEye X: Shaken Games). The developer as the game has it: the All in
+// One Mod's own text adds its author there, credited on the Branch row instead.
+static char g_LegalBranch[96];
+static char g_LegalDeveloper[96];
+
+static void titleLegalUpdateTexts(void)
+{
+	const char *developer = langGet(L_OPTIONS_085);
+	s32 len = 0;
+
+	snprintf(g_LegalBranch, sizeof(g_LegalBranch), "Chesluk-Industries%s%s\n",
+#ifdef PD_MODS
+			modaioIsActive() ? " / Jonaeru" : "",
+			modweaponsIsActive() ? " / Shaken Games" : "");
+#else
+			"", "");
+#endif
+
+	while (developer && developer[len] && developer[len] != '\n' && len < (s32) sizeof(g_LegalDeveloper) - 2
+			&& strncmp(&developer[len], " / ", 3) != 0) {
+		len++;
+	}
+
+	snprintf(g_LegalDeveloper, sizeof(g_LegalDeveloper), "%.*s\n", len, developer ? developer : "");
+}
+
+// Too wide for the large font before the line's end (every mod's author): the medium one
+static void titleLegalFitBranch(struct legalelement *elem)
+{
+	s32 textheight;
+	s32 textwidth;
+
+	textMeasure(&textheight, &textwidth, g_LegalBranch, g_CharsHandelGothicLg, g_FontHandelGothicLg, 0);
+
+	if (elem->x + textwidth > 600) {
+		elem->type = LEGALELEMENTTYPE_BLUETEXTMD;
+		elem->y = 270;
+	} else {
+		elem->type = LEGALELEMENTTYPE_BLUETEXTLG;
+		elem->y = 267;
+	}
+}
+
+// MOD: legal screen - the identification block 20 higher on PC, for its Branch row
+#define LEGALUP(y) ((y) - 20)
+#endif
+
 struct legalelement g_LegalElements[] = {
 #if VERSION == VERSION_JPN_FINAL
 	{ 49,  163, 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_077   }, // "Nintendo 64 Product Identification"
@@ -296,16 +352,21 @@ struct legalelement g_LegalElements[] = {
 	{ 69,  433, 0, 1, LEGALELEMENTTYPE_BLUETEXTSM,  L_OPTIONS_093   }, // "rare designs on the future <<<"
 	{ 69,  343, 0, 1, LEGALELEMENTTYPE_DOLBYLOGO,   0               },
 #else
-	{ 49,  179, 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_077 }, // "Nintendo 64 Product Identification"
-	{ 49,  200, 1, 1, LEGALELEMENTTYPE_LINE,        0             },
-	{ 69,  207, 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_078 }, // "Product ID:"
-	{ 69,  227, 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_079 }, // "Product Code:"
-	{ 69,  247, 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_080 }, // "Variant:"
-	{ 69,  267, 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_081 }, // "Developer:"
-	{ 249, 207, 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_082 }, // "Perfect Dark"
-	{ 249, 227, 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_083 }, // "NUS-NPDE-USA"
-	{ 249, 247, 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_084 }, // "NTSC version 8.7 final"
-	{ 249, 267, 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_085 }, // "Rare Ltd. (twycross)"
+	{ 49,  LEGALUP(179), 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_077 }, // "Nintendo 64 Product Identification"
+	{ 49,  LEGALUP(200), 1, 1, LEGALELEMENTTYPE_LINE,        0             },
+	{ 69,  LEGALUP(207), 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_078 }, // "Product ID:"
+	{ 69,  LEGALUP(227), 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_079 }, // "Product Code:"
+	{ 69,  LEGALUP(247), 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_080 }, // "Variant:"
+	{ 69,  LEGALUP(267), 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_081 }, // "Developer:"
+	{ 249, LEGALUP(207), 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_082 }, // "Perfect Dark"
+	{ 249, LEGALUP(227), 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_083 }, // "NUS-NPDE-USA"
+	{ 249, LEGALUP(247), 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_084 }, // "NTSC version 8.7 final"
+	{ 249, LEGALUP(267), 1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  L_OPTIONS_085 }, // "Rare Ltd. (twycross)"
+#ifndef PLATFORM_N64
+	// MOD: legal screen - the branch and the mods' authors
+	{ 69,  267,          1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  0, "Branch:\n" },
+	{ 249, 267,          1, 1, LEGALELEMENTTYPE_BLUETEXTLG,  0, g_LegalBranch },
+#endif
 	{ 69,  290, 1, 1, LEGALELEMENTTYPE_LINE,        0             },
 	{ 69,  299, 0, 1, LEGALELEMENTTYPE_WHITETEXTLG, L_OPTIONS_076 }, // "N64 EXPANSION PAK"
 #if VERSION >= VERSION_PAL_BETA
@@ -347,10 +408,21 @@ Gfx *titleRenderLegal(Gfx *gdl)
 
 #ifndef PLATFORM_N64
 		gSPSetExtraGeometryModeEXT(gdl++, G_ASPECT_CENTER_EXT);
+		titleLegalUpdateTexts(); // MOD: legal screen
 #endif
 
 		elem = g_LegalElements;
 		end = &g_LegalElements[ARRAYCOUNT(g_LegalElements)];
+
+#ifndef PLATFORM_N64
+		for (; elem < end; elem++) {
+			if (elem->textptr == g_LegalBranch) {
+				titleLegalFitBranch(elem); // MOD: legal screen
+			}
+		}
+
+		elem = g_LegalElements;
+#endif
 
 		for (; elem < end; elem++) {
 			u32 colour = 0x7f7fffff;
@@ -373,7 +445,12 @@ Gfx *titleRenderLegal(Gfx *gdl)
 				} else if (elem->textid == L_OPTIONS_083) {
 					elem->textptr = VERSION_ROMID;
 				} else if (elem->textid == L_OPTIONS_082) {
-					elem->textptr = "Perfect Dark (" VERSION_BRANCH ")";
+					elem->textptr = "Perfect Dark (Carrington Evolved)\n"; // MOD: legal screen - this build's name
+				}
+#endif
+#ifndef PLATFORM_N64
+				if (elem->textid == L_OPTIONS_085) {
+					elem->textptr = g_LegalDeveloper; // MOD: legal screen
 				}
 #endif
 				break;
@@ -2020,7 +2097,14 @@ void titleTickRareLogo(void)
 		g_TitleTimer++;
 	} else {
 		if (g_TitleTimer == 0) {
+#ifdef PLATFORM_N64
 			musicQueueStartEvent(TRACKTYPE_PRIMARY, MUSIC_TITLE1, 0, 0x7fff);
+#else
+			// MOD: intro volume - the Rare logo's music at full volume as in the original, but
+			// with its track's mix level (0x7998) brought down to the PD logo track's (0x5998):
+			// it was close to clipping
+			musicQueueStartEvent(TRACKTYPE_PRIMARY, MUSIC_TITLE1, 0, (u16) (0x7fff * 0x5998 / 0x7998));
+#endif
 		}
 
 		g_TitleTimer += g_Vars.lvupdate60;

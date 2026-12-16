@@ -19,11 +19,22 @@
 #include "types.h"
 #include "game/wallhit.h"
 #include "lib/rng.h"
+#include "system.h"
 
 #ifdef PD_PHYSICS
 #include "pdphysics.h"
 
 #define BW_MINOVER 2.0f // smaller overhangs aren't worth a splat
+
+static s32 g_BloodWrapRejected = 0, g_BloodWrapAccepted = 0; // wraps found from inside the level (logged)
+
+// The level's surfaces only: the physics raycast also hits objects (doors, crates, bodies lying
+// still, the characters' cylinders), and a splat wrapped onto one of those was left on the level
+// in the air where it was, seen on top of bodies and objects (and of what moved on)
+static s32 bwRaycast(const f32 *from, const f32 *to, f32 *hit, f32 *hitn, s32 *hitroom)
+{
+	return pdphysRaycastRagdollWorldRooms(NULL, 0, from, to, hit, hitn, hitroom);
+}
 
 static void bwNorm(f32 *v)
 {
@@ -70,6 +81,18 @@ void bloodWrapSplat(struct coord *pos, struct coord *normal, f32 width, f32 heig
 	f32 t1[3], t2[3], dirs[4][3];
 	f32 r = 0.5f * (width > height ? width : height);
 	s32 i;
+
+	// MOD: decal clipping - with decals cut to the level's drawn triangles (decalclip.c) a
+	// splat already stops at its surface's edges; the extra splats found round corners with the
+	// level's collision (not what's drawn) landed on the wrong surfaces there (seen through
+	// corners and inside walls)
+	{
+		extern s32 decalClipActive(void);
+
+		if (decalClipActive()) {
+			return;
+		}
+	}
 
 	if (!pdphysIsReady() || r < 4.0f) {
 		return;
@@ -123,11 +146,11 @@ void bloodWrapSplat(struct coord *pos, struct coord *normal, f32 width, f32 heig
 			to[k] = from[k] + d[k] * r;
 		}
 
-		if (pdphysRaycast(from, to, hit, hitn, &hitroom)) {
+		if (bwRaycast(from, to, hit, hitn, &hitroom)) {
 			f32 dist = (hit[0] - from[0]) * d[0] + (hit[1] - from[1]) * d[1] + (hit[2] - from[2]) * d[2];
 			f32 over = r - dist;
 
-			if (bwDot(hitn, d) < -0.5f && over >= BW_MINOVER) {
+			if (bwDot(hitn, d) < -0.5f && over >= BW_MINOVER && (g_BloodWrapAccepted++, true)) {
 				bwSplat(hit, hitn, over * 2.0f, texnum, hitroom > 0 ? hitroom : room,
 						chrprop, chr, minalpha, maxalpha, timermax, timerspeed, xlu);
 			}
@@ -141,7 +164,7 @@ void bloodWrapSplat(struct coord *pos, struct coord *normal, f32 width, f32 heig
 			to[k] = c[k] + d[k] * r * 0.9f - n[k] * 3.0f;
 		}
 
-		if (pdphysRaycast(from, to, hit, hitn, &hitroom) && bwDot(hitn, n) > 0.9f) {
+		if (bwRaycast(from, to, hit, hitn, &hitroom) && bwDot(hitn, n) > 0.9f) {
 			continue;
 		}
 
@@ -152,7 +175,24 @@ void bloodWrapSplat(struct coord *pos, struct coord *normal, f32 width, f32 heig
 			to[k] = c[k] - n[k] * (r * 0.5f);
 		}
 
-		if (pdphysRaycast(from, to, hit, hitn, &hitroom) && bwDot(hitn, d) > 0.5f) {
+		// (only from open space: the level's surfaces are found from either side, so from
+		// inside the ground (a slope going on down, a floor with a room under it) the
+		// ground's own underside or a wall beyond it was taken for the face, and the splat
+		// went there: blood seen through the ground and walls)
+		{
+			f32 above[3];
+
+			for (k = 0; k < 3; k++) {
+				above[k] = c[k] + d[k] * r + n[k] * 2.0f;
+			}
+
+			if (pdphysRaycastAnyRoom(above, from, NULL, NULL, NULL)) {
+				g_BloodWrapRejected++;
+				continue;
+			}
+		}
+
+		if (bwRaycast(from, to, hit, hitn, &hitroom) && bwDot(hitn, d) > 0.5f) {
 			f32 edge = (hit[0] - c[0]) * d[0] + (hit[1] - c[1]) * d[1] + (hit[2] - c[2]) * d[2];
 			f32 over = r - edge;
 			f32 at[3];
@@ -163,10 +203,33 @@ void bloodWrapSplat(struct coord *pos, struct coord *normal, f32 width, f32 heig
 					at[k] = hit[k] + n[k] * (r * 0.5f);
 				}
 
+				// (and in sight from the splat: nothing between them)
+				{
+					f32 a1[3], a2[3];
+
+					for (k = 0; k < 3; k++) {
+						a1[k] = c[k] + n[k] * 2.0f;
+						a2[k] = at[k] + hitn[k] * 2.0f;
+					}
+
+					if (pdphysRaycastAnyRoom(a1, a2, NULL, NULL, NULL)) {
+						g_BloodWrapRejected++;
+						continue;
+					}
+				}
+
+				g_BloodWrapAccepted++;
 				bwSplat(at, hitn, over * 2.0f, texnum, hitroom > 0 ? hitroom : room,
 						chrprop, chr, minalpha, maxalpha, timermax, timerspeed, xlu);
 			}
 		}
+	}
+
+	static s32 logged = 0;
+
+	if (g_BloodWrapRejected != logged && (g_BloodWrapRejected & (g_BloodWrapRejected - 1)) == 0) {
+		logged = g_BloodWrapRejected;
+		sysLogPrintf(LOG_NOTE, "BLOOD: %d corner wrap(s) not made (found from inside the level), %d made", g_BloodWrapRejected, g_BloodWrapAccepted);
 	}
 }
 #else

@@ -2421,7 +2421,7 @@ s32 ciGetNumUnlockedChrBios(void)
 	s32 count = 0;
 	s32 bodynum;
 
-	for (bodynum = 0; bodynum < ARRAYCOUNT(g_HeadsAndBodies) - 1; bodynum++) {
+	for (bodynum = 0; bodynum < NUM_GAMEHEADSBODIES - 1; bodynum++) {
 		if (ciIsChrBioUnlocked(bodynum)) {
 			count++;
 		}
@@ -2435,7 +2435,7 @@ s32 ciGetChrBioBodynumBySlot(s32 slot)
 	s32 index = -1;
 	s32 bodynum;
 
-	for (bodynum = 0; bodynum < ARRAYCOUNT(g_HeadsAndBodies) - 1; bodynum++) {
+	for (bodynum = 0; bodynum < NUM_GAMEHEADSBODIES - 1; bodynum++) {
 		if (ciIsChrBioUnlocked(bodynum)) {
 			index++;
 		}
@@ -3807,8 +3807,252 @@ Gfx *frRenderHud(Gfx *gdl)
 	return text0f153780(gdl);
 }
 #else
+#ifdef JPNLAYOUT
+// MOD: languages - Japanese: the JPN version's Firing Range HUD (its texts in two
+// parts, the values in the small font), from its code above
+static void frGetGoalTargetsTextJpn(char *buffer, char *buffer2)
+{
+	sprintf(buffer, "%s", langGet(L_MISC_417));
+	sprintf(buffer2, "%d\n", g_FrData.goaltargets);
+}
+
+static void frGetGoalScoreTextJpn(char *buffer1, char *buffer2)
+{
+	if (g_FrData.goalscore) {
+		sprintf(buffer1, "%s", langGet(L_MISC_418));
+		sprintf(buffer2, "%d\n", g_FrData.goalscore);
+	} else {
+		sprintf(buffer1, "");
+		sprintf(buffer2, "");
+	}
+}
+
+static bool frGetMinAccuracyJpn(char *buffer1, f32 accuracy, char *buffer2)
+{
+	sprintf(buffer1, "%s", langGet(L_MISC_419));
+	sprintf(buffer2, "%d%%\n", g_FrData.goalaccuracy);
+
+	return accuracy < g_FrData.goalaccuracy;
+}
+
+static bool frGetHudMiddleSubtextJpn(char *buffer1, char *buffer2)
+{
+	s32 secs;
+	s32 mins;
+
+	sprintf(buffer2, "");
+
+	if (g_FrData.timetaken < TICKS(-180)) {
+		sprintf(buffer1, "%s", langGet(L_MISC_420)); // "FIRE TO START"
+		return false;
+	}
+
+	if (g_FrData.timetaken < 0) {
+		sprintf(buffer1, "%s", langGet(L_MISC_421)); // "GET READY!"
+		return true;
+	}
+
+	if (g_FrData.timelimit == 255) {
+		return false;
+	}
+
+	secs = g_FrData.timelimit;
+	mins = 0;
+
+	if (secs >= 60) {
+		while (secs >= 60) {
+			secs -= 60;
+			mins++;
+		}
+	}
+
+	sprintf(buffer1, "%s", langGet(L_MISC_422)); // "LIMIT:"
+	sprintf(buffer2, "%02d:%02d\n", mins, secs);
+	return true;
+}
+
+static bool frGetFeedbackJpn(char *scorebuffer, char *zonebuffer, char *extrabuffer)
+{
+	u32 texts[] = {
+		L_MISC_423, // "ZONE 3"
+		L_MISC_424, // "ZONE 2"
+		L_MISC_425, // "ZONE 1"
+		L_MISC_426, // "BULL'S-EYE"
+		L_MISC_427, // "EXPLODED"
+	};
+
+	sprintf(extrabuffer, "");
+
+	if (g_FrData.feedbackzone) {
+		g_FrData.feedbackttl -= g_Vars.lvupdate60;
+
+		if (g_FrData.feedbackttl <= 0) {
+			g_FrData.feedbackzone = 0;
+			g_FrData.feedbackttl = 0;
+			return false;
+		}
+
+		if (g_FrData.feedbackzone == FRZONE_EXPLODE) {
+			sprintf(scorebuffer, "010\n");
+		} else {
+			sprintf(scorebuffer, "%03d\n", g_FrData.feedbackzone);
+		}
+
+		switch (g_FrData.feedbackzone) {
+		case FRZONE_RING3:
+			sprintf(zonebuffer, "%s", langGet(texts[0]));
+			return true;
+		case FRZONE_RING2:
+			sprintf(zonebuffer, "%s", langGet(texts[1]));
+			return true;
+		case FRZONE_RING1:
+			sprintf(zonebuffer, "%s", langGet(texts[2]));
+			return true;
+		case FRZONE_BULLSEYE:
+			sprintf(zonebuffer, "%s", langGet(texts[3]));
+			return true;
+		case FRZONE_EXPLODE:
+			sprintf(zonebuffer, "%s", langGet(texts[4]));
+			return true;
+		}
+
+		sprintf(zonebuffer, "\n");
+		return true;
+	}
+
+	return false;
+}
+
+static Gfx *frRenderHudElementJpn(Gfx *gdl, s32 x, s32 y, char *string1, char *string2, char *string3, u32 colour, u8 alpha)
+{
+	s32 textheight;
+	s32 textwidth;
+	s32 x2;
+	s32 y2;
+
+	u32 fullcolour = (colour & 0xffffff00) | alpha;
+
+	textMeasure(&textheight, &textwidth, string1, g_CharsHandelGothicMd, g_FontHandelGothicMd, 0);
+
+	x2 = x - (textwidth >> 1);
+	y2 = y;
+	gdl = text0f153858(gdl, &x2, &y2, &textwidth, &textheight);
+
+	gdl = textRenderProjected(gdl, &x2, &y2, string1,
+			g_CharsHandelGothicMd, g_FontHandelGothicMd, fullcolour, viGetWidth(), viGetHeight(), 0, 0);
+
+	if (string2) {
+		s32 textheight2;
+		s32 textwidth2;
+		s32 textheight3;
+		s32 textwidth3;
+
+		textMeasure(&textheight2, &textwidth2, string2, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
+		textMeasure(&textheight3, &textwidth3, string3, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
+
+		textheight = textheight2;
+		textwidth = textwidth2 + textwidth3;
+		x2 = x - (textwidth >> 1);
+		y2 = y;
+		y2 += 17;
+
+		gdl = text0f153858(gdl, &x2, &y2, &textwidth, &textheight);
+
+		gdl = textRenderProjected(gdl, &x2, &y2, string2,
+			g_CharsHandelGothicSm, g_FontHandelGothicSm, fullcolour, viGetWidth(), viGetHeight(), 0, 0);
+
+		y2 = y;
+		y2 += 17;
+		y2++;
+		x2 -= 4;
+
+		gdl = textRenderProjected(gdl, &x2, &y2, string3,
+			g_CharsHandelGothicSm, g_FontHandelGothicSm, fullcolour, viGetWidth(), viGetHeight(), 0, 0);
+	}
+
+	return gdl;
+}
+
+static Gfx *frRenderHudJpn(Gfx *gdl)
+{
+	char string1[128];
+	char string2[128];
+	char string3[128];
+	bool red;
+	bool exists;
+	s32 alpha = 0xa0;
+	f32 mult;
+
+	if (viGetViewWidth() > 400) {
+		mult = 1.7f;
+	} else {
+		mult = 1;
+	}
+
+	if (!g_FrIsValidWeapon && g_FrData.menucountdown <= 0) {
+		return gdl;
+	}
+
+	if (g_FrData.menucountdown != 0) {
+		alpha = (f32)(g_FrData.menucountdown * 160) / TICKS(60.0f);
+	}
+
+	gdl = text0f153628(gdl);
+
+	// Time
+	red = frFormatTime(string1);
+	exists = frGetHudMiddleSubtextJpn(string2, string3);
+
+	gdl = frRenderHudElementJpn(gdl, viGetViewWidth() >> 1, viGetViewTop() + 12,
+			string1,
+			exists ? string2 : NULL,
+			exists ? string3 : NULL,
+			red ? 0xff4444ff : 0x00ff00a0,
+			alpha);
+
+	// Score
+	frGetScoreValue(string1);
+	frGetGoalScoreTextJpn(string2, string3);
+	gdl = frRenderHudElementJpn(gdl, viGetViewLeft() + 65.0f * mult, viGetViewTop() + 12,
+			string1, string2, string3, 0x00ff00a0, alpha);
+
+	// Feedback
+	if (frGetFeedbackJpn(string1, string2, string3)) {
+		gdl = frRenderHudElementJpn(gdl,viGetViewLeft() + 65.0f * mult, viGetViewTop() + 48,
+				string1, string2, string3, 0x00ff00a0, alpha);
+	}
+
+	if (g_FrData.goalaccuracy > 0) {
+		red = frGetMinAccuracyJpn(string2, frGetAccuracy(string1), string3);
+
+		gdl = frRenderHudElementJpn(gdl, viGetViewLeft() + viGetViewWidth() - 70.0f * mult, viGetViewTop() + 12,
+				string1, string2, string3,
+				red ? 0xff4444ff : 0x00ff00a0,
+				alpha);
+	} else if (g_FrData.goaltargets != 255) {
+		frGetTargetsDestroyedValue(string1);
+		frGetGoalTargetsTextJpn(string2, string3);
+
+		if (mult == 2) {
+			mult = 2.4;
+		}
+
+		gdl = frRenderHudElementJpn(gdl, viGetViewLeft() + viGetViewWidth() - 70.0f * mult, viGetViewTop() + 12,
+				string1, string2, string3, 0x00ff00a0, alpha);
+	}
+
+	return text0f153780(gdl);
+}
+#endif
+
 Gfx *frRenderHud(Gfx *gdl)
 {
+#ifdef JPNLAYOUT
+	if (g_Jpn) {
+		return frRenderHudJpn(gdl); // MOD: languages - Japanese: the JPN version's
+	}
+#endif
+
 	char string1[128];
 	char string2[128];
 	bool red;

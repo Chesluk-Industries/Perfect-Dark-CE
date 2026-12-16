@@ -273,6 +273,53 @@ static long __stdcall crashHandler(PEXCEPTION_POINTERS exinfo)
 
 static volatile LONG crashFrames = 0;
 static char crashHangBuf[CRASH_MAX_MSG + 1];
+static char crashHangBuf2[CRASH_MAX_MSG + 1];
+static volatile DWORD crashRenderThreadId = 0; // MOD: render thread - its backtrace too in a hang
+
+void crashSetRenderThread(u32 id)
+{
+	crashRenderThreadId = id;
+}
+
+// a thread's backtrace into buf (true: done)
+static s32 crashTraceThread(DWORD id, char *buf)
+{
+	HANDLE thread = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, id);
+	CONTEXT context;
+	EXCEPTION_RECORD record;
+	EXCEPTION_POINTERS pointers;
+	s32 ok = 0;
+
+	if (thread == NULL) {
+		return 0;
+	}
+
+	memset(buf, 0, CRASH_MAX_MSG + 1);
+	memset(&context, 0, sizeof(context));
+	memset(&record, 0, sizeof(record));
+
+	if (SuspendThread(thread) != (DWORD)-1) {
+		context.ContextFlags = CONTEXT_FULL;
+
+		if (GetThreadContext(thread, &context)) {
+			record.ExceptionCode = 0xE0000002;
+#ifdef PLATFORM_X86_64
+			record.ExceptionAddress = (void *)(uintptr_t)context.Rip;
+#elif defined(PLATFORM_X86)
+			record.ExceptionAddress = (void *)(uintptr_t)context.Eip;
+#endif
+			pointers.ExceptionRecord = &record;
+			pointers.ContextRecord = &context;
+			crashStackTrace(buf, &pointers, thread);
+			ok = 1;
+		}
+
+		ResumeThread(thread);
+	}
+
+	CloseHandle(thread);
+	return ok;
+}
 
 void crashHeartbeat(void)
 {
@@ -317,6 +364,13 @@ static void crashReportHang(void)
 	CloseHandle(thread);
 
 	if (ok) {
+		// MOD: render thread - where it was too
+		if (crashRenderThreadId && crashTraceThread(crashRenderThreadId, crashHangBuf2)) {
+			const size_t len = strlen(crashHangBuf);
+
+			snprintf(crashHangBuf + len, sizeof(crashHangBuf) - len, "\n\nRENDER THREAD (where it was):\n%s", crashHangBuf2);
+		}
+
 		sysLogPrintf(LOG_ERROR, "HANG: the game hasn't finished a frame for %d s, a crash log was saved (pd.crash.log)", CRASH_HANG_SECONDS);
 		sysWriteCrashLog(crashHangBuf);
 	}
@@ -601,6 +655,10 @@ void crashShutdown(void)
 }
 
 #ifndef PLATFORM_WIN32
+void crashSetRenderThread(u32 id)
+{
+}
+
 void crashHeartbeat(void)
 {
 	// MOD: hang logs (Windows only)

@@ -9,6 +9,11 @@
 #include "textures.h"
 #include "types.h"
 #include "platform.h"
+#ifdef PD_MODS
+#include "modaio.h" // MOD: All in One
+#include "modweapons.h" // MOD: mods
+#include "modloader.h"
+#endif
 
 #define TXMODE_WRAP   0
 #define TXMODE_CLAMP  1
@@ -891,7 +896,18 @@ s32 texLoadFromGdl(Gfx *instart, s32 gdlsizeinbytes, Gfx *outstart, struct texpo
 				spe8 = true;
 			}
 
+#ifdef PD_MODS
+			// MOD: All in One - the All in One Mod's layers number their textures past 0xfff
+			texturenum = ingdl->words.w1 & (modaioWideTextures() && ingdl->unkc0.subcmd != 1 ? 0xffff : 0xfff);
+#else
 			texturenum = ingdl->words.w1 & 0xfff;
+#endif
+#ifdef PD_MODS
+			texturenum = modweaponsRemapTexture(texturenum); // MOD: mods - another game's weapon's model
+			// MOD: data folder mods - a model not the map's with a number the map has: its own texture
+			// (texLoad loads it under another number, so the one looked up here must be the same)
+			texturenum = modloaderRemapTexture(texturenum);
+#endif
 			flag = ingdl->words.w0 & 0x200;
 
 			texLoadFromTextureNum(texturenum, pool);
@@ -922,6 +938,10 @@ s32 texLoadFromGdl(Gfx *instart, s32 gdlsizeinbytes, Gfx *outstart, struct texpo
 					break;
 				case 1:
 					texturenum2 = (ingdl->words.w1 >> 12) & 0xfff;
+#ifdef PD_MODS
+					texturenum2 = modweaponsRemapTexture(texturenum2); // MOD: mods
+					texturenum2 = modloaderRemapTexture(texturenum2);
+#endif
 					texLoadFromTextureNum(texturenum2, pool);
 					tex2 = texFindInPool(texturenum2, pool);
 
@@ -1014,6 +1034,25 @@ s32 texLoadFromGdl(Gfx *instart, s32 gdlsizeinbytes, Gfx *outstart, struct texpo
 						dyntexSetCurrentType(DYNTEXTYPE_ARROWS);
 						animated = true;
 					}
+
+#ifdef PD_MODS
+					// MOD: All in One - GoldenEye X's Caverns: deep water
+					if (texturenum == 0x0c90 && modaioGetLayer() == AIOLAYER_GEX) {
+						dyntexSetCurrentType(DYNTEXTYPE_OCEAN);
+						animated = true;
+					}
+
+					// MOD: data folder mods - a map's scrolling textures (mod.ini [arena] scroll:
+					// Clocktown's water and light beam)
+					{
+						const s32 scroll = modloaderArenaScroll(texturenum);
+
+						if (scroll >= 0) {
+							dyntexSetCurrentType(DYNTEXTYPE_MODSCROLL + scroll);
+							animated = true;
+						}
+					}
+#endif
 				}
 			}
 
@@ -1130,6 +1169,21 @@ s32 texLoadFromGdl(Gfx *instart, s32 gdlsizeinbytes, Gfx *outstart, struct texpo
 			outgdl++;
 			ingdl++;
 			break;
+#ifdef PD_MODS
+		case (u8) G_SETGEOMETRYMODE:
+			*outgdl = *ingdl;
+
+			// MOD: mods - another game's gun model: its faces are culled as the game's guns'
+			// are (by the renderer: the left hand's mirrored gun culls the other side), not by
+			// its display lists, which would cull the mirrored gun away
+			if (modweaponsIsLoadingModel()) {
+				outgdl->words.w1 &= ~G_CULL_BOTH;
+			}
+
+			outgdl++;
+			ingdl++;
+			break;
+#endif
 		default:
 			*outgdl = *ingdl;
 			outgdl++;

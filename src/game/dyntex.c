@@ -8,6 +8,9 @@
 #include "lib/mtx.h"
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modloader.h" // MOD: data folder mods
+#endif
 
 /**
  * dyntex - dynamic textures
@@ -48,12 +51,20 @@ struct dyntexroom {
 struct dyntextype {
 	u16 type : 7;
 	u16 initialised : 1;
+#ifdef PLATFORM_N64
 	u8 numvertices;
+#else
+	u16 numvertices; // MOD: more animated textures - over 255 a type in a room (they wrapped round)
+#endif
 	u16 vertexlistoffset;
 };
 
 struct dyntexvtx {
+#ifdef PLATFORM_N64
 	u16 offset;
+#else
+	u32 offset; // MOD: more animated textures - past 64 KB into a room's vertices
+#endif
 	s16 s;
 	s16 t;
 };
@@ -85,6 +96,23 @@ void dyntexUpdateLinear(Vtx *vertices, struct dyntextype *type)
 		vertex->s = g_DyntexVertices[type->vertexlistoffset + i].s;
 	}
 }
+
+#ifdef PD_MODS
+// MOD: data folder mods - a map's scrolling texture (mod.ini [arena] scroll): as the game's
+// rivers (dyntexUpdateLinear, speed 10 along t), at its own speed and across or along
+static void dyntexUpdateScroll(Vtx *vertices, struct dyntextype *type, f32 speed, s32 across)
+{
+	s16 tmp = (s32) (g_Lv80SecIntervalFrac * speed * 4096.0f) % 4096;
+	s32 i;
+
+	for (i = 0; i < type->numvertices; i++) {
+		Vtx *vertex = (Vtx *)((uintptr_t)vertices + g_DyntexVertices[type->vertexlistoffset + i].offset);
+
+		vertex->s = g_DyntexVertices[type->vertexlistoffset + i].s + (across ? tmp : 0);
+		vertex->t = g_DyntexVertices[type->vertexlistoffset + i].t + (across ? 0 : tmp);
+	}
+}
+#endif
 
 void dyntexUpdateReset(Vtx *vertices, struct dyntextype *type)
 {
@@ -264,6 +292,19 @@ void dyntexTickRoom(s32 roomnum, Vtx *vertices)
 				dyntexUpdateLinear(vertices, type);
 			}
 			break;
+#ifdef PD_MODS
+		default:
+			// MOD: data folder mods - a map's scrolling texture (mod.ini [arena] scroll)
+			if (type->type >= DYNTEXTYPE_MODSCROLL) {
+				f32 speed;
+				s32 across;
+
+				if (modloaderArenaScrollParams(type->type - DYNTEXTYPE_MODSCROLL, &speed, &across)) {
+					dyntexUpdateScroll(vertices, type, speed, across);
+				}
+			}
+			break;
+#endif
 		}
 	}
 
@@ -311,7 +352,11 @@ void dyntexAddVertex(Vtx *vertex)
 		g_DyntexTypePopulated = true;
 	}
 
+#ifdef PLATFORM_N64
 	g_DyntexVertices[g_DyntexVerticesCount].offset = (u16)vertex;
+#else
+	g_DyntexVertices[g_DyntexVerticesCount].offset = (u32)(uintptr_t)vertex;
+#endif
 	g_DyntexVerticesCount++;
 
 	g_DyntexTypes[g_DyntexTypesCount - 1].numvertices++;
@@ -387,9 +432,17 @@ void dyntexReset(void)
 	g_DyntexTypesCount = 0;
 	g_DyntexVerticesCount = 0;
 
+#ifdef PLATFORM_N64
 	g_DyntexVerticesMax = 1200;
 	g_DyntexTypesMax = 50;
 	g_DyntexRoomsMax = 50;
+#else
+	// MOD: more animated textures - room for a big map's water (Clocktown's fountain was only
+	// partly animated: the game's 1200 vertices were used up before it)
+	g_DyntexVerticesMax = 16384;
+	g_DyntexTypesMax = 512;
+	g_DyntexRoomsMax = 256;
+#endif
 
 	size1 = ALIGN64(g_DyntexTypesMax * sizeof(struct dyntextype));
 	g_DyntexTypes = mempAlloc(size1, MEMPOOL_STAGE);

@@ -396,7 +396,7 @@ extern struct skeleton g_SkelSkedar;
 extern struct skeleton g_SkelDrCaroll;
 extern struct skeleton g_Skel22;
 extern struct skeleton g_SkelRobot;
-extern struct headorbody g_HeadsAndBodies[152];
+extern struct headorbody g_HeadsAndBodies[NUM_HEADSBODIES];
 extern struct hatposition var8007dae4[1][6];
 extern f32 g_SkyCloudOffset;
 extern f32 g_SkyWindSpeed;
@@ -442,7 +442,7 @@ extern struct drawslot *g_BgSpecialDrawSlot;
 extern u16 g_BgFrameCount;
 extern s32 g_BgNumPortalCameraCacheItems;
 extern f32 var8007fcb4;
-extern struct stagetableentry g_Stages[61];
+extern struct stagetableentry g_Stages[NUM_STAGETABLE]; // MOD: mods
 extern s32 g_RoomMtxNumSlots;
 extern u32 g_GfxNumSwaps;
 extern s32 g_NumReasonsToEndMpMatch;
@@ -499,15 +499,30 @@ extern struct menudialogdef g_MpScenarioMenuDialog;
 extern struct menudialogdef g_MpQuickTeamScenarioMenuDialog;
 extern s32 var80087260;
 extern bool g_MpEnableMusicSwitching;
-extern struct mpweapon g_MpWeapons[NUM_MPWEAPONS];
+extern struct mpweapon g_MpWeapons[MPWEAPONS_MAX];
+#ifdef PD_MODS
+extern s32 g_MpNumWeapons; // MOD: mods - and another game's weapons
+extern struct mphead g_MpHeads[MAX_MPHEADS]; // MOD: All in One
+#else
 extern struct mphead g_MpHeads[VERSION == VERSION_JPN_FINAL ? 74 : 75];
+#endif
 extern struct botprofile g_BotProfiles[18];
+#ifdef PD_MODS
+extern struct mpbody g_MpBodies[MAX_MPBODIES]; // MOD: All in One
+#else
 extern struct mpbody g_MpBodies[61];
+#endif
 extern struct mppreset g_MpPresets[];
 extern u32 g_TeamColours[];
 extern u32 var80087ce4[];
 extern u8 g_BotCount;
 extern struct aibotweaponpreference g_AibotWeaponPreferences[];
+#ifdef PD_MODS
+struct aibotweaponpreference *modweaponsBotPrefs(s32 weaponnum);
+#define AIBOTPREFS(n) (*modweaponsBotPrefs(n)) // MOD: mods - another game's weapons have rows of their own
+#else
+#define AIBOTPREFS(n) g_AibotWeaponPreferences[n]
+#endif
 extern u32 var80087eb4;
 extern struct challenge g_MpChallenges[30];
 extern u8 g_FrIsValidWeapon;
@@ -543,6 +558,7 @@ extern const struct weathercfg *g_CurWeatherConfig;
 
 extern s32 g_MenuUsingMouse;
 extern s32 g_MenuKeyboardPlayer;
+extern s32 g_MenuWaitRelease;
 extern s32 g_AllowMouseHeld;
 extern s32 g_MouseDimmedMode;
 extern s32 g_MouseEndDeferredSlider;
@@ -563,8 +579,10 @@ extern s32 g_MusicDisableMpDeath;
 extern s32 g_BgunGeMuzzleFlashes;
 extern s32 g_FileAutoSelect;
 extern s32 g_SplitscreenGlares; // MOD: split-screen glares - by joshuarwood (perfect_dark PR #760)
+extern s32 g_FixBotPlayer2Bias; // MOD: bot player 2 bias - by Gogglebrian (perfect_dark PR #768)
+extern s32 g_FixRemoteMineDetonation; // MOD: remote mine detonation - by Gogglebrian (perfect_dark PR #762)
 
-extern u8 g_MpWeaponSetRandomFilters[NUM_MPWEAPONS];
+extern u8 g_MpWeaponSetRandomFilters[MPWEAPONS_MAX];
 extern s32 g_MpWeaponRandomFilterNum;
 
 extern struct mpsetupfile g_MpSetupFile;

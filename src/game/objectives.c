@@ -401,6 +401,14 @@ void objectivesCheckAll(void)
 					jpnstr[1] = 0x80 | (0x11 + availableindex);
 					sprintf(buffer, "%s %s: ", langGet(L_MISC_044), jpnstr); // "Objective"
 #else
+#ifdef JPNLAYOUT
+					if (g_Jpn) { // MOD: languages - Japanese: the JPN version's (the number as a Japanese character)
+						u8 jpnstr[] = {0, 0, 0};
+						jpnstr[0] = 0x80;
+						jpnstr[1] = 0x80 | (0x11 + availableindex);
+						sprintf(buffer, "%s %s: ", langGet(L_MISC_044), jpnstr);
+					} else
+#endif
 					sprintf(buffer, "%s %d: ", langGet(L_MISC_044), availableindex + 1); // "Objective"
 #endif
 

@@ -21,6 +21,16 @@ have to install Jolt. If CMake can't find a local copy, it downloads Jolt v5.6.0
 with git during the configure step, so that first configure needs an internet
 connection.
 
+The Vulkan renderer needs [glslang](https://github.com/KhronosGroup/glslang), built once
+as static libraries into `deps/`:
+
+```sh
+./tools/build_glslang.sh
+```
+
+Run it before the first build (on Windows, from the same MSYS2 shell). Without it, the
+game still builds, with the OpenGL renderer only.
+
 Visual Studio (MSVC) is not supported. On Windows, use MSYS2.
 
 ## Get the source
@@ -64,8 +74,8 @@ git submodule update --init --recursive
 
 ### Helper script
 
-`build_windows.sh` builds the game and puts the exe, the DLLs and the `data` folder
-together in one folder. Run it from the MINGW64 shell:
+`build_windows.sh` builds glslang the first time (see above), then builds the game
+and puts the exe, the DLLs and the `data` folder together in one folder. Run it from the MINGW64 shell:
 
 ```sh
 ./build_windows.sh                        # incremental build
@@ -81,6 +91,9 @@ Use the **MSYS2 MINGW32** shell. Install the same packages with the
 
 The DLLs are in `/mingw32/bin`. Copy `libgcc_s_dw2-1.dll` instead of
 `libgcc_s_seh-1.dll`.
+
+`build_windows.sh` does this too when run from the MINGW32 shell: it builds in
+`build_win-32bit` and puts `pd.i686.exe` and its DLLs in `../../pd_pc_build-32bit`.
 
 ## Linux
 
@@ -143,10 +156,13 @@ Pass these to the first `cmake` command as `-DNAME=value`.
 | Option | Default | What it does |
 |---|---|---|
 | `ROMID` | `ntsc-final` | The ROM the build is for: `ntsc-final`, `pal-final` or `jpn-final` |
-| `PD_PHYSICS` | `ON` | Ragdoll physics. `OFF` builds without Jolt |
+| `PD_PHYSICS` | `ON` | Ragdoll physics, the accurate collision and the gravity settings. `OFF` builds without Jolt |
+| `PD_MODS` | `ON` | The mods folder: custom levels, ROM patches, GoldenEye X content and the All in One Mod |
+| `PD_HDTEXT` | `ON` | HD Text: the game's text drawn from a font file in `data/fonts`. `OFF` builds without it (the game's letters only) |
+| `PD_VULKAN` | `ON` | The Vulkan renderer, when glslang is there (see above). `OFF` builds OpenGL only |
+| `GLSLANG_DIR` | *(none)* | A glslang install prefix to use instead of `deps/glslang-<arch>` |
 | `JOLT_DIR` | *(none)* | Path to a local JoltPhysics source tree. If it isn't set, CMake downloads Jolt |
 | `PD_JOLT_TAG` | `v5.6.0` | The Jolt version to download |
-| `PD_CLIPCHECK` | `ON` | Clipping checks against the level's geometry |
 | `CMAKE_BUILD_TYPE` | `RelWithDebInfo` | Use `Release` for a build without debug info |
 
 For example, this builds for the PAL ROM:
@@ -168,10 +184,11 @@ SDL2.dll, ...            (Windows only, see above)
 data/
   pd.ntsc-final.z64      your ROM (pd.pal-final.z64 / pd.jpn-final.z64 for those builds)
   sounds/                copied from port/data/sounds
+  fonts/                 copied from port/data/fonts
 ```
 
 1. Copy everything inside `port/data/` into `data/`. It holds extra sounds the
-   ragdolls use.
+   ragdolls use and the fonts HD Text draws with (with their licences).
 2. Put your ROM in `data/` with the name shown above. It must be a `.z64`
    (big-endian) ROM.
 

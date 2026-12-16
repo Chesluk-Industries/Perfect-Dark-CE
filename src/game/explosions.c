@@ -42,6 +42,15 @@
 
 struct explosion *g_Explosions;
 s32 g_MaxExplosions = MAX_EXPLOSIONS_DEFAULT;
+#ifndef PLATFORM_N64
+// MOD: maximum explosions - the setting (Game.MaxExplosions); g_MaxExplosions is the
+// level's, taken from it as a level loads (the level's list is made for that many)
+s32 g_MaxExplosionsWanted = 24; // MOD: video menu - 24 by default (the original's 6 in pd.ini)
+#endif
+#ifdef PD_MODS
+// MOD: mods - each explosion's sound: another game's explosive's are its game's
+static s16 g_ExplosionSounds[64];
+#endif
 
 s32 g_ExplosionShakeTotalTimer = 0;
 s32 g_ExplosionShakeIntensityTimer = 0;
@@ -357,6 +366,11 @@ bool explosionCreate(struct prop *sourceprop, struct coord *exppos, RoomNum *exp
 			exp->prop = expprop;
 			exp->source = sourceprop;
 			exp->age = 0;
+#ifdef PD_MODS
+			if (exp - g_Explosions < (s32)ARRAYCOUNT(g_ExplosionSounds)) {
+				g_ExplosionSounds[exp - g_Explosions] = THROWNSOUND(sourceprop ? sourceprop : modweaponsGetLandingProp(), g_ExplosionTypes[type].sound);
+			}
+#endif
 			exp->makescorch = makescorch;
 			exp->owner = playernum;
 
@@ -582,6 +596,15 @@ void explosionsUpdateShake(struct coord *arg0, struct coord *arg1, struct coord 
 		viShake(0);
 		return;
 	}
+
+#ifndef PLATFORM_N64
+	// MOD: explosion shake - none while the game is paused or over (time stands still: the
+	// timers wouldn't count down, so the shake went on)
+	if (g_Vars.lvupdate240 == 0) {
+		viShake(0);
+		return;
+	}
+#endif
 
 	sp54 = cosf(0.8f) * arg1->f[0] - sinf(0.8f) * arg1->f[2];
 	sp50 = sinf(0.8f) * arg1->f[0] + cosf(0.8f) * arg1->f[2];
@@ -1226,7 +1249,12 @@ u32 explosionTick(struct prop *prop)
 
 	// Play boom sound if this is the first frame
 	if (exp->age == 0) {
+#ifdef PD_MODS
+		const s16 boom = exp - g_Explosions < (s32)ARRAYCOUNT(g_ExplosionSounds) ? g_ExplosionSounds[exp - g_Explosions] : type->sound;
+		psCreate(NULL, NULL, boom, -1, -1, 0, 0, PSTYPE_NONE, &exp->prop->pos, -1.0f, exp->prop->rooms, -1, -1.0f, -1.0f, -1.0f);
+#else
 		psCreate(NULL, NULL, type->sound, -1, -1, 0, 0, PSTYPE_NONE, &exp->prop->pos, -1.0f, exp->prop->rooms, -1, -1.0f, -1.0f, -1.0f);
+#endif
 	}
 
 	for (k = 0; k < (s32)lvupdate; k++) {

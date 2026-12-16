@@ -10,7 +10,7 @@
 #include "lib/mtx.h"
 #include "data.h"
 #include "types.h"
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 #include "gravity.h" // MOD: gravity
 #endif
 
@@ -36,7 +36,7 @@ void func0f0964b4(struct coord *coord, Mtxf *mtx)
 
 void func0f0965e4(f32 *arg0, f32 *arg1, f32 arg2)
 {
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 	// MOD: gravity - characters falling (chr.c is the only caller)
 	f32 tmp = arg1[0] - arg2 * 0.27777779f * gravityPlayerScale();
 #else

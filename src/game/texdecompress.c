@@ -12,7 +12,12 @@
 #include "types.h"
 #ifndef PLATFORM_N64
 #include "mod.h"
+#ifdef PD_MODS
+#include "modloader.h"
+#include "modweapons.h"
+#endif
 #include "platform.h"
+#include "system.h"
 #endif
 
 struct texture *g_Textures;
@@ -160,9 +165,16 @@ s32 texInflateZlib(u8 *src, u8 *dst, bool hasloddata, s32 numlods, struct texpoo
 	u8 *loddst;
 	u8 *lodsrc;
 	s32 lod;
+#ifdef PD_MODS
+	// MOD: mods - room for a mod's textures bigger than the N64's 4 KB (an image is up to 0x2000 pixels)
+	static u8 scratch2[0x2000 * 4 + 0x40];
+	u16 palette[256];
+	static u8 scratch[0x2000 * 4 + 0x400];
+#else
 	u8 scratch2[0x800];
 	u16 palette[256];
 	u8 scratch[5120];
+#endif
 
 	writetocache = false;
 	totalbytesout = 0;
@@ -300,6 +312,18 @@ s32 texInflateZlib(u8 *src, u8 *dst, bool hasloddata, s32 numlods, struct texpoo
 		}
 	}
 
+#ifndef PLATFORM_N64
+	// FIX: an IA16 palette's entries (intensity in the high byte, alpha in the low one) in the
+	// order the renderer reads them (gfx_pc.cpp: palette_to_rgba32 takes the intensity from the
+	// low byte, as the font's palettes in the code have them): GoldenEye X's textures use them
+	if (g_TexFormatLutModes[format] == G_TT_IA16) {
+		for (i = 0; i < numcolours; i++) {
+			dst[totalbytesout + 0] = palette[i] & 0xff;
+			dst[totalbytesout + 1] = palette[i] >> 8;
+			totalbytesout += 2;
+		}
+	} else
+#endif
 	for (i = 0; i < numcolours; i++) {
 		dst[totalbytesout + 0] = palette[i] >> 8;
 		dst[totalbytesout + 1] = palette[i] & 0xff;
@@ -686,8 +710,13 @@ s32 texFindClosestColourIndexIA(u16 *palette, s32 numcolours, s32 intensity, s32
  */
 s32 texInflateNonZlib(u8 *src, u8 *dst, bool hasloddata, s32 numlods, struct texpool *pool, bool unusedarg)
 {
+#ifdef PD_MODS
+	static u8 scratch[0x2000 * 4 + 0x40]; // MOD: mods - 4 channels of up to 0x2000 pixels (a mod's bigger textures)
+	u8 lookup[0x1000];
+#else
 	u8 scratch[0x2000];
 	u8 lookup[0x1000];
+#endif
 	u32 stack;
 	s32 i;
 	s32 numimages;
@@ -2149,20 +2178,49 @@ struct tex *texFindInPool(s32 texturenum, struct texpool *pool)
  * 0x00fa the railing shadows behind it. Called by the renderer (fast3d)
  * with a loaded texture's address.
  */
+// The textures loaded from a mod, a custom level or a ROM patch instead of the game's
+// (texLoad): those are other images, and the quirks below are for the game's.
+static u8 g_TexFromMod[(NUM_TEXTURES + 7) / 8];
+
+static void texSetFromMod(s32 texturenum, s32 frommod)
+{
+	if (texturenum >= 0 && texturenum < NUM_TEXTURES) {
+		if (frommod) {
+			if ((g_TexFromMod[texturenum >> 3] & (1 << (texturenum & 7))) == 0
+					&& (texturenum == 0x0aa2 || texturenum == 0x00fa)) {
+				sysLogPrintf(LOG_NOTE, "TEX: texture %04x is a mod's: drawn as it says, not solid as the game's", texturenum);
+			}
+			g_TexFromMod[texturenum >> 3] |= 1 << (texturenum & 7);
+		} else {
+			g_TexFromMod[texturenum >> 3] &= ~(1 << (texturenum & 7));
+		}
+	}
+}
+
 static s32 texIsListedOpaque(s32 texturenum)
 {
+	if (texturenum >= 0 && texturenum < NUM_TEXTURES
+			&& (g_TexFromMod[texturenum >> 3] & (1 << (texturenum & 7)))) {
+		// a mod's image with the game's number (Kakariko Village's tree is its 0x00fa)
+		return false;
+	}
+
 	return texturenum == 0x0aa2 || texturenum == 0x00fa;
 }
 
 s32 texIsForcedOpaque(const void *addr)
 {
-	// Looked up once per frame per address (the renderer asks per triangle)
-	static const void *cacheaddr[16];
-	static s8 cacheresult[16];
-	static s32 cachenum = 0;
+	// Looked up once per frame per address (the renderer asks per triangle): a table of 1024 by
+	// address, emptied each frame (16 entries were too few with many textures on screen: each miss
+	// walked the whole texture list)
+#define TEXOPAQUE_CACHE 1024
+	static const void *cacheaddr[TEXOPAQUE_CACHE];
+	static s8 cacheresult[TEXOPAQUE_CACHE];
+	static s32 cacheframeof[TEXOPAQUE_CACHE];
 	static s32 cacheframe = -1;
 	struct tex *cur;
 	s32 result = false;
+	u32 slot;
 	s32 i;
 
 	if (addr == NULL) {
@@ -2171,12 +2229,19 @@ s32 texIsForcedOpaque(const void *addr)
 
 	if (cacheframe != g_Vars.lvframe60) {
 		cacheframe = g_Vars.lvframe60;
-		cachenum = 0;
 	}
 
-	for (i = 0; i < cachenum; i++) {
-		if (cacheaddr[i] == addr) {
-			return cacheresult[i];
+	slot = (u32) (((uintptr_t) addr >> 4) * 2654435761u) & (TEXOPAQUE_CACHE - 1);
+
+	for (i = 0; i < 8; i++) {
+		const u32 s = (slot + i) & (TEXOPAQUE_CACHE - 1);
+
+		if (cacheframeof[s] != cacheframe + 1) {
+			break; // (empty this frame)
+		}
+
+		if (cacheaddr[s] == addr) {
+			return cacheresult[s];
 		}
 	}
 
@@ -2193,10 +2258,15 @@ s32 texIsForcedOpaque(const void *addr)
 		cur = (struct tex *) PHYS_TO_K0(cur->next);
 	}
 
-	if (cachenum < 16) {
-		cacheaddr[cachenum] = addr;
-		cacheresult[cachenum] = result;
-		cachenum++;
+	for (i = 0; i < 8; i++) {
+		const u32 s = (slot + i) & (TEXOPAQUE_CACHE - 1);
+
+		if (cacheframeof[s] != cacheframe + 1) {
+			cacheframeof[s] = cacheframe + 1;
+			cacheaddr[s] = addr;
+			cacheresult[s] = result;
+			break;
+		}
 	}
 
 	return result;
@@ -2281,7 +2351,13 @@ void texLoad(texnum_t *updateword, struct texpool *pool, bool unusedarg)
 	struct tex *tail;
 	u32 freebytes;
 	u8 usingsharedpool = 0;
+#ifdef PD_MODS
+	// MOD: mods - the shared pool's texture is inflated here before it's copied out: a mod's
+	// texture can be bigger than the N64's 4 KB (up to 0x2000 pixels of 32 bits, 5 sizes)
+	static s8 buffer5kb[0x2000 * 4 * 5 + 0x400];
+#else
 	s8 buffer5kb[5 * 1024 + 0x40];
+#endif
 	s32 thisoffset;
 	s32 nextoffset;
 	s16 *texnumptr;
@@ -2300,11 +2376,21 @@ void texLoad(texnum_t *updateword, struct texpool *pool, bool unusedarg)
 	// If the value at updateword isn't already a pointer
 	if ((*updateword & 0xffff0000) == 0 || (*updateword & 0xffff0000) == 0xabcd0000) {
 		g_TexNumToLoad = *updateword & 0xffff;
+#ifdef PD_MODS
+		g_TexNumToLoad = modweaponsRemapTexture(g_TexNumToLoad); // MOD: mods - another game's weapon's model
+		g_TexNumToLoad = modloaderRemapTexture(g_TexNumToLoad); // MOD: data folder mods - a model not the map's own
+#endif
+#ifdef PD_MODS
+		// (the texture's number in the game's list: a remapped one is kept apart only in the pool)
+		const s32 tablenum = g_TexNumToLoad >= MODTEX_FOREIGN ? g_TexNumToLoad - MODTEX_FOREIGN : g_TexNumToLoad;
+#else
+		const s32 tablenum = g_TexNumToLoad;
+#endif
 
 		tex = texFindInPool(g_TexNumToLoad, pool);
 
 		if (tex == NULL) {
-			if (g_TexNumToLoad >= NUM_TEXTURES) {
+			if (tablenum >= NUM_TEXTURES) {
 				return;
 			}
 
@@ -2316,21 +2402,41 @@ void texLoad(texnum_t *updateword, struct texpool *pool, bool unusedarg)
 			osWritebackDCacheAll();
 			osInvalDCache(alignedcompbuffer, DCACHE_SIZE);
 
-			thisoffset = g_Textures[g_TexNumToLoad].dataoffset;
-			nextoffset = g_Textures[g_TexNumToLoad + 1].dataoffset;
+			thisoffset = g_Textures[tablenum].dataoffset;
+			nextoffset = g_Textures[tablenum + 1].dataoffset;
 
+#ifdef PD_MODS
+			// MOD: mods - a texture changed or added by the ROM patch of the level being played
+			s32 modtexlen = modloaderTextureLoad(g_TexNumToLoad, alignedcompbuffer, 4096);
+
+			if (modtexlen <= 0 && thisoffset == nextoffset) {
+				return;
+			}
+#else
 			if (thisoffset == nextoffset) {
 				// The texture has no data
 				return;
 			}
+#endif
 
 #ifndef PLATFORM_N64
+			texSetFromMod(tablenum, true);
+#endif
+#ifdef PD_MODS
+			if (modtexlen > 0) {
+				compptr = alignedcompbuffer;
+			} else
+#endif
+#ifndef PLATFORM_N64
 			// try to load external replacement if present
-			if (modTextureLoad(g_TexNumToLoad, alignedcompbuffer, 4096) > 0) {
+			if (modTextureLoad(tablenum, alignedcompbuffer, 4096) > 0) {
 				compptr = alignedcompbuffer;
 			} else
 #endif
 			{
+#ifndef PLATFORM_N64
+				texSetFromMod(tablenum, false); // the game's own
+#endif
 				// Copy the compressed texture to RAM
 				dmaExec(alignedcompbuffer,
 						(romptr_t) REF_SEG _texturesdataSegmentRomStart + (thisoffset & 0xfffffff8),
@@ -2359,6 +2465,15 @@ void texLoad(texnum_t *updateword, struct texpool *pool, bool unusedarg)
 			}
 
 			if ((!iszlib && freebytes < 4300) || (iszlib && freebytes < 2600)) {
+#ifndef PLATFORM_N64
+				// MOD: texture memory - say so (once a stage) when a texture can't be loaded
+				static s32 loggedframe = -1;
+				if (loggedframe != g_Vars.stagenum) {
+					loggedframe = g_Vars.stagenum;
+					sysLogPrintf(LOG_WARNING, "TEX: no memory left for texture %d (%u bytes free in the %s pool): drawn with garbage",
+						g_TexNumToLoad, freebytes, usingsharedpool ? "stage" : "texture");
+				}
+#endif
 				*updateword = osVirtualToPhysical(pool->start);
 				return;
 			}

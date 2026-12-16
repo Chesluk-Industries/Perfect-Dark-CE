@@ -30,9 +30,6 @@
 #define BODYVIEW_NECKHEIGHT 4.0f  // the neck above the view, standing (Joanna)
 #define BODYVIEW_FOOTHEIGHT 26.0f // the lowest leg joint above the floor, standing (Joanna)
 #define BODYVIEW_LEGSFOLLOW 0.5f  // the legs go back by this much of the upper body's push
-#define BODYVIEW_LEGDEPTH   20.0f // kept between the legs and a wall behind
-#define BODYVIEW_WALLHIDE   24.0f // closer than this to a wall the body isn't drawn...
-#define BODYVIEW_WALLSHOW   8.0f  // ... until this much further out
 #define BODYVIEW_MAXMTX     64
 
 s32 g_BodyViewEnabled[4] = { 0, 0, 0, 0 };
@@ -42,7 +39,6 @@ static f32 g_BodyViewPitch = 30.0f;
 
 static bool g_BodyViewLoading = false;
 static bool g_BodyViewOwns[MAX_PLAYERS];
-static bool g_BodyViewWallHidden[MAX_PLAYERS];
 
 // Restored by bodyViewEndDraw
 static Mtxf *g_BodyViewMatrices;
@@ -52,7 +48,14 @@ static struct modeldef *g_BodyViewHeadDef;
 
 static s32 bodyViewOn(struct player *player)
 {
-	return g_BodyViewEnabled[g_Vars.playerstats[playermgrGetPlayerNumByProp(player->prop)].mpindex & 3];
+	const s32 mpindex = g_Vars.playerstats[playermgrGetPlayerNumByProp(player->prop)].mpindex;
+
+	// The Combat Simulator: the player's profile's (Player Options)
+	if (g_Vars.normmplayerisrunning) {
+		return mpindex >= 0 && mpindex < 4 && (g_PlayerConfigsArray[mpindex].base.displayoptions & MPDISPLAYOPTION_BODYAWARENESS) != 0;
+	}
+
+	return g_BodyViewEnabled[mpindex & 3];
 }
 
 // Conditions shared by keeping the body (solo) and drawing it
@@ -88,6 +91,20 @@ bool bodyViewLoadingSeparately(void)
 bool bodyViewOwnsBody(void)
 {
 	return g_BodyViewOwns[g_Vars.currentplayernum];
+}
+
+/**
+ * Body awareness is visual only: code that would treat a solo player with a
+ * body differently for gameplay (eg. projectiles hitting the body model
+ * instead of the player's cylinder) asks this first.
+ */
+bool bodyViewOwnsBodyOf(s32 playernum)
+{
+	if (playernum < 0 || playernum >= MAX_PLAYERS) {
+		return false;
+	}
+
+	return g_BodyViewOwns[playernum];
 }
 
 /**
@@ -170,36 +187,6 @@ static f32 bodyViewLookDown(void)
 	return down <= 0.0f ? 0.0f : fminf(down / BODYVIEW_SLIDEANGLE, 1.0f);
 }
 
-/**
- * How far back the legs can go before a wall: lines back from the player at
- * knee and hip height
- */
-static f32 bodyViewRoomBehind(const f32 *fwd, f32 want)
-{
-	static const f32 heights[] = { 30.0f, 90.0f };
-	struct player *player = g_Vars.currentplayer;
-	f32 room = want;
-	s32 i;
-
-	for (i = 0; i < ARRAYCOUNT(heights); i++) {
-		struct coord from, to, hit;
-
-		from.x = player->prop->pos.x;
-		from.y = player->vv_manground + heights[i];
-		from.z = player->prop->pos.z;
-		to.x = from.x - fwd[0] * (want + BODYVIEW_LEGDEPTH);
-		to.y = from.y;
-		to.z = from.z - fwd[1] * (want + BODYVIEW_LEGDEPTH);
-
-		if (cdExamLos08(&from, player->prop->rooms, &to, CDTYPE_BG | CDTYPE_DOORS, GEOFLAG_WALL) == CDRESULT_COLLISION) {
-			cdGetPos(&hit, __LINE__, __FILE__);
-			room = fminf(room, sqrtf((hit.x - from.x) * (hit.x - from.x) + (hit.z - from.z) * (hit.z - from.z)) - BODYVIEW_LEGDEPTH);
-		}
-	}
-
-	return fmaxf(room, 0.0f);
-}
-
 // A matrix's position relative to the view in world axes (the camera's rotation undone)
 static void bodyViewToWorld(Mtxf *cam, f32 scale, Mtxf *mtx, f32 *out)
 {
@@ -226,15 +213,14 @@ static void bodyViewToWorld(Mtxf *cam, f32 scale, Mtxf *mtx, f32 *out)
  * - The full crouch animation stands taller than the crouched view: the body
  *   goes lower by how far its neck is above standing height, but only while
  *   its feet stay above the floor; the rest goes back instead.
- * - A wall behind limits how far back the body goes; when that brings it
- *   under the view (the chest would fill it) it isn't drawn.
+ * - A wall behind doesn't move it or hide it: it's drawn in front of the
+ *   level (chr.c, G_NEARLAYER_EXT), as the first person gun is.
  *
  * Returns false if the body shouldn't be drawn.
  */
 static bool bodyViewAnchor(Mtxf *matrices, s32 count, s32 neck, const u8 *upper)
 {
 	struct player *player = g_Vars.currentplayer;
-	bool *wallhidden = &g_BodyViewWallHidden[g_Vars.currentplayernum];
 	Mtxf *cam = camGetWorldToScreenMtxf();
 	f32 angle = (360.0f - player->vv_theta) * (M_BADTAU / 360.0f);
 	f32 fwd[2] = { sinf(angle), cosf(angle) };
@@ -243,7 +229,7 @@ static bool bodyViewAnchor(Mtxf *matrices, s32 count, s32 neck, const u8 *upper)
 	f32 above = 0.0f;
 	f32 lowest = 0.0f;
 	f32 pos[3];
-	f32 drop, legsback, upback, wallmin, room;
+	f32 drop, legsback, upback;
 	f32 offset[2][3];
 	s32 i, r;
 
@@ -268,20 +254,8 @@ static bool bodyViewAnchor(Mtxf *matrices, s32 count, s32 neck, const u8 *upper)
 	drop = fminf(above, fmaxf(player->prop->pos.y - player->vv_manground + lowest - BODYVIEW_FOOTHEIGHT, 0.0f));
 	legsback = g_BodyViewBack + ahead * BODYVIEW_LEGSFOLLOW + (above - drop);
 	upback = legsback + ahead * (1.0f - BODYVIEW_LEGSFOLLOW);
-	room = bodyViewRoomBehind(fwd, legsback);
 
-	if (legsback > room) {
-		upback -= legsback - room;
-		legsback = room;
-		wallmin = BODYVIEW_WALLHIDE + ahead * (1.0f - BODYVIEW_LEGSFOLLOW);
-		*wallhidden = upback < wallmin || (*wallhidden && upback < wallmin + BODYVIEW_WALLSHOW);
-	} else {
-		*wallhidden = false;
-	}
-
-	if (*wallhidden) {
-		return false;
-	}
+	// (backed up to a wall it stays where it is: drawn in front of the level, chr.c)
 
 	drop += g_BodyViewDrop + BODYVIEW_SLIDE * (1.0f - bodyViewLookDown());
 

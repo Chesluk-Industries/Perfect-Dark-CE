@@ -28,3 +28,4 @@ CppProperties.json
 cmake-build-debug
 /build_*/
 build.log
+deps/

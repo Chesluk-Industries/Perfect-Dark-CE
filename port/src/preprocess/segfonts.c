@@ -39,6 +39,12 @@ u8 *preprocessFont(u8 *src, u32 srclen, u32 *outSize)
 	}
 #endif
 
+	return preprocessFontNumChars(src, srclen, num_chars, outSize);
+}
+
+// MOD: languages - a font with a given number of characters (the PAL fonts' 135, in the NTSC build)
+u8 *preprocessFontNumChars(u8 *src, u32 srclen, s32 num_chars, u32 *outSize)
+{
 	size_t dstlen = srclen - (num_chars * sizeof(struct n64_fontchar)) + (num_chars * sizeof(struct fontchar)) + 0x20;
 	u8* dst = sysMemZeroAlloc(dstlen);
 

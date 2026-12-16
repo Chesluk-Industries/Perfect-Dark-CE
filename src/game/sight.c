@@ -312,6 +312,11 @@ void sightTick(bool sighton)
 				if (g_Vars.currentplayer->lookingatprop.prop != g_Vars.currentplayer->trackedprops[0].prop) {
 					struct sndstate *handle;
 
+#ifndef PLATFORM_N64
+					// FIX: the classic sight (its cheat, another game's guns) has no target ring:
+					// no sound for one either
+					if (currentPlayerGetSight() != SIGHT_CLASSIC)
+#endif
 					handle = snd00010718(NULL, 0, AL_VOL_FULL, AL_PAN_CENTER, SFX_0007, 1, 1, -1, true);
 
 					trackedprop = &g_Vars.currentplayer->trackedprops[0];
@@ -492,6 +497,11 @@ Gfx *sightDrawTargetBox(Gfx *gdl, struct trackedprop *trackedprop, s32 textid, s
 #if VERSION >= VERSION_JPN_FINAL
 				gdl = func0f1574d0jf(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs, 0x00ff00a0, 0x000000a0, viGetWidth(), viGetHeight(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+				if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+					gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs, 0x00ff00a0, viGetWidth(), viGetHeight(), 0, 0);
+				} else
+#endif
 				gdl = textRender(gdl, &x, &y, text, g_CharsHandelGothicXs, g_FontHandelGothicXs, 0x00ff00a0, 0x000000a0, viGetWidth(), viGetHeight(), 0, 0);
 #endif
 			}
@@ -790,6 +800,13 @@ Gfx *sightDrawDefault(Gfx *gdl, bool sighton, f32 crossx, f32 crossy)
 						g_CharsHandelGothicXs, g_FontHandelGothicXs, 0x00ff00a0, 0x000000a0,
 						viGetWidth(), viGetHeight(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+				if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+					gdl = textRenderProjected(gdl, &textx, &texty, langGet(L_MISC_439),
+							g_CharsHandelGothicXs, g_FontHandelGothicXs, 0x00ff00a0,
+							viGetWidth(), viGetHeight(), 0, 0);
+				} else
+#endif
 				gdl = textRender(gdl, &textx, &texty, langGet(L_MISC_439),
 						g_CharsHandelGothicXs, g_FontHandelGothicXs, 0x00ff00a0, 0x000000a0,
 						viGetWidth(), viGetHeight(), 0, 0);
@@ -1304,7 +1321,7 @@ Gfx *sightDrawZoom(Gfx *gdl, bool sighton, f32 crossx, f32 crossy)
 	zoominfovy = g_Vars.currentplayer->zoominfovy;
 
 	if (maxfovy == 0.0f || maxfovy == 60.0f) {
-		if (weaponnum != WEAPON_SNIPERRIFLE) {
+		if (WEAPONKIND(weaponnum) != WEAPON_SNIPERRIFLE) {
 			showzoomrange = false;
 		}
 	} else {
@@ -1631,6 +1648,11 @@ Gfx *sightDraw(Gfx *gdl, bool sighton, s32 sight)
 #endif
 
 	if (PLAYERCOUNT() >= 2 && g_Vars.coopplayernum < 0 && g_Vars.antiplayernum < 0) {
+#ifndef PLATFORM_N64
+		// MOD: split-screen classic sight - classic guns (the game's and another game's)
+		// keep their classic sight in split screen; the others get the default one there
+		if (sight != SIGHT_CLASSIC)
+#endif
 		sight = SIGHT_DEFAULT;
 	}
 

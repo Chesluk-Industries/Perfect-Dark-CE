@@ -7,6 +7,8 @@ name: C/C++ CI
 # stripped executables were flagged by antivirus heuristics); the unstripped
 # ones (for reading crash logs with addr2line) are a separate "-symbols"
 # download (Windows and Linux).
+# MOD: vulkan renderer - glslang is built first (tools/build_glslang.sh, into deps/);
+# without it a build has the OpenGL renderer only (as the 32-bit Linux build does).
 # MOD: manual builds - the builds only run when started by hand (Actions tab,
 # "Run workflow"), not on every push. Running it on the default branch also
 # updates the ci-dev-build release, unless "publish" is unticked.
@@ -45,6 +47,8 @@ jobs:
             mingw-w64-i686-cmake
       - name: Checkout repository
         uses: actions/checkout@v4
+      - name: Build glslang (the Vulkan renderer's shader compiler)
+        run: bash tools/build_glslang.sh || echo "glslang could not be built: this build is OpenGL only"
       - name: Build pd.i686.exe
         run: cmake -G"Unix Makefiles" -Bbuild . && cmake --build build -j
       - name: Build pd.pal.i686.exe
@@ -145,6 +149,8 @@ jobs:
             mingw-w64-x86_64-cmake
       - name: Checkout repository
         uses: actions/checkout@v4
+      - name: Build glslang (the Vulkan renderer's shader compiler)
+        run: bash tools/build_glslang.sh || echo "glslang could not be built: this build is OpenGL only"
       - name: Build pd.x86_64.exe
         run: cmake -G"Unix Makefiles" -Bbuild . && cmake --build build -j
       - name: Build pd.pal.x86_64.exe
@@ -190,6 +196,8 @@ jobs:
           sudo apt-get install git gcc g++ gcc-multilib g++-multilib make libsdl2-dev zlib1g-dev libsdl2-2.0-0 cmake
       - name: Checkout repository
         uses: actions/checkout@v4
+      - name: Build glslang (the Vulkan renderer's shader compiler)
+        run: bash tools/build_glslang.sh || echo "glslang could not be built: this build is OpenGL only"
       - name: Build pd.x86_64
         run: cmake -G"Unix Makefiles" -Bbuild . && cmake --build build -j
       - name: Build pd.pal.x86_64
@@ -235,6 +243,8 @@ jobs:
           sudo cp -vr /Volumes/SDL2/SDL2.framework /Library/Frameworks
       - name: Checkout repository
         uses: actions/checkout@v4
+      - name: Build glslang (the Vulkan renderer's shader compiler)
+        run: bash tools/build_glslang.sh || echo "glslang could not be built: this build is OpenGL only"
       - name: Build pd.x86_64
         run: |
           cmake -G"Unix Makefiles" -Bbuild -DCMAKE_OSX_ARCHITECTURES=x86_64 .
@@ -279,6 +289,8 @@ jobs:
           sudo cp -vr /Volumes/SDL2/SDL2.framework /Library/Frameworks
       - name: Checkout repository
         uses: actions/checkout@v4
+      - name: Build glslang (the Vulkan renderer's shader compiler)
+        run: bash tools/build_glslang.sh || echo "glslang could not be built: this build is OpenGL only"
       - name: Build pd.arm64
         run: |
           cmake -G"Unix Makefiles" -Bbuild -DCMAKE_OSX_ARCHITECTURES=arm64 .

@@ -70,7 +70,7 @@ static u32 testBufFrames = 0;
 
 // The order receivers use: front left, centre, front right, rear right, rear left, subwoofer
 static const s32 speakerTestOrder51[] = { 0, 2, 1, 5, 4, 3 };
-static const char *speakerTestNames51[] = { "Front Left", "Centre", "Front Right", "Rear Right", "Rear Left", "Subwoofer" };
+static const char *speakerTestNames51[] = { "Front Left", USUK("Center", "Centre"), "Front Right", "Rear Right", "Rear Left", "Subwoofer" };
 static const s32 speakerTestOrder20[] = { 0, 1 };
 static const char *speakerTestNames20[] = { "Left", "Right" };
 

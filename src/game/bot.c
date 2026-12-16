@@ -1,4 +1,5 @@
 #include <ultra64.h>
+#include "perflog.h" // MOD: frame-time log
 #include "constants.h"
 #include "game/chraction.h"
 #include "game/debug.h"
@@ -32,9 +33,20 @@
 #include "lib/mtx.h"
 #include "lib/anim.h"
 #include "data.h"
+#ifdef PD_MODS
+#include "system.h" // MOD: mods - logs
+#include "modweapons.h" // MOD: classic melee
+#endif
 #include "types.h"
 #ifdef PD_PHYSICS
 #include "ragdoll.h" // MOD: combat simulator ragdolls
+#endif
+#ifndef PLATFORM_N64
+#include "mpextras.h" // MOD: persistent spawns
+#endif
+
+#ifndef PLATFORM_N64
+s32 g_FixBotPlayer2Bias = true; // MOD: bot player 2 bias - by Gogglebrian (perfect_dark PR #768)
 #endif
 
 #ifndef PLATFORM_N64
@@ -278,6 +290,11 @@ void botReset(struct chrdata *chr, u8 respawning)
 
 		if (aibot->config->type == BOTTYPE_TURTLE || aibot->config->type == BOTTYPE_SHIELD) {
 			chr->cshield = 8;
+#ifdef PD_MODS
+			// MOD: mods - their own shield is armor when the weapon set has armor and no shield, or
+			// neither and the arena has GoldenEye's ammo crates (as Start Shielded)
+			modweaponsSetChrArmour(chr, mpextrasShieldKind() == SHIELDKIND_ARMOR);
+#endif
 		}
 
 		if (aibot->config->difficulty == BOTDIFF_DARK) {
@@ -288,9 +305,23 @@ void botReset(struct chrdata *chr, u8 respawning)
 			// rather than invert it.
 			aibot->flags &= ~BOTFLAG_UNLIMITEDAMMO;
 
+#ifdef PD_MODS
+			// MOD: mods - another game's body armour: a DarkSim in a match with the armour but no
+			// shield wears the armour (a shield if there's a shield)
+			{
+				const s32 kind = mpextrasSetShieldKind();
+
+				if (kind) {
+					chr->cshield = 8;
+					modweaponsSetChrArmour(chr, kind == SHIELDKIND_ARMOR);
+					sysLogPrintf(LOG_NOTE, "MODS: DarkSim %p spawns with %s", chr, kind == SHIELDKIND_SHIELD ? "a shield" : "another game's body armour");
+				}
+			}
+#else
 			if (mpHasShield()) {
 				chr->cshield = 8;
 			}
+#endif
 		}
 
 		aibot->respawning = true;
@@ -346,20 +377,23 @@ void botSpawn(struct chrdata *chr, u8 respawning)
 		func0f02e9a0(chr, 0);
 
 #ifndef PLATFORM_N64
-		if (g_Vars.normmplayerisrunning
-				&& (g_MpSetup.options & MPOPTION_SPAWNWITHWEAPON)
-				&& g_MpSetup.weapons[0] != MPWEAPON_NONE
-				&& g_MpSetup.weapons[0] != MPWEAPON_DISABLED
-				&& g_MpSetup.weapons[0] != MPWEAPON_SHIELD) {
-			struct mpweapon *mpweapon = &g_MpWeapons[g_MpSetup.weapons[0]];
+		// MOD: bot player 2 bias - by Gogglebrian (perfect_dark PR #768): -1, freshly spawned
+		// (botChooseGeneralTarget measures every chr before its first target)
+		if (g_FixBotPlayer2Bias) {
+			chr->aibot->queryplayernum = -1;
+		}
+
+		// MOD: combat simulator extras - Start Shielded, and Start Armed's first weapon
+		mpextrasGiveStartShield(chr);
+
+		const s32 startweapon = g_Vars.normmplayerisrunning && (g_MpSetup.options & MPOPTION_SPAWNWITHWEAPON) ? mpextrasStartWeapon() : -1;
+
+		if (startweapon >= 0) {
+			struct mpweapon *mpweapon = &g_MpWeapons[startweapon];
 			botinvGiveSingleWeapon(chr, mpweapon->weaponnum);
-			const s32 ammotype = (g_MpSetup.weapons[0] == MPWEAPON_COMBATBOOST) ? AMMOTYPE_BOOST : mpweapon->priammotype;
+			const s32 ammotype = (startweapon == MPWEAPON_COMBATBOOST) ? AMMOTYPE_BOOST : mpweapon->priammotype;
 			if (ammotype) {
-				s32 startammo = mpweapon->priammoqty / 2;
-				if (startammo == 0) {
-					startammo = 1;
-				}
-				botactGiveAmmoByType(aibot, ammotype, startammo);
+				botactGiveAmmoByType(aibot, ammotype, mpextrasStartAmmo(startweapon));
 			}
 			botinvSwitchToWeapon(chr, mpweapon->weaponnum, FUNC_PRIMARY);
 		}
@@ -382,6 +416,18 @@ u32 add87654321(u32 value)
 	return value + 0x87654321;
 }
 #endif
+
+// MOD: persistent spawns - an item that stays for the others isn't freed (mpextras.c)
+static void botFreePickup(struct prop *prop, struct chrdata *chr)
+{
+#ifndef PLATFORM_N64
+	if (mpextrasPersistentTake(prop, chr)) {
+		return;
+	}
+#endif
+
+	objFree(prop->obj, false, prop->obj->hidden2 & OBJH2FLAG_CANREGEN);
+}
 
 u32 botPickupProp(struct prop *prop, struct chrdata *chr)
 {
@@ -417,7 +463,7 @@ u32 botPickupProp(struct prop *prop, struct chrdata *chr)
 			psCreate(NULL, prop, SFX_PICKUP_AMMO, -1,
 				-1, PSFLAG_0400, 0, PSTYPE_NONE, 0, -1, 0, -1, -1, -1, -1);
 
-			objFree(obj, false, obj->hidden2 & OBJH2FLAG_CANREGEN);
+			botFreePickup(prop, chr);
 
 			if (qty) {
 				dprint();
@@ -468,12 +514,17 @@ u32 botPickupProp(struct prop *prop, struct chrdata *chr)
 			psCreate(NULL, prop, SFX_PICKUP_AMMO, -1,
 				-1, PSFLAG_0400, 0, PSTYPE_NONE, 0, -1, 0, -1, -1, -1, -1);
 
-			objFree(obj, false, obj->hidden2 & OBJH2FLAG_CANREGEN);
+			botFreePickup(prop, chr);
 		}
 		return 2;
 	case OBJTYPE_WEAPON:
 		{
 			struct weaponobj *weapon = prop->weapon;
+#ifdef PD_MODS
+			// MOD: mods - another game's knife thrown (as the game's Combat Knife): picked up as that knife
+			extern s32 modweaponsThrownPickup(s32 weaponnum, s32 modelnum);
+			weapon->weaponnum = modweaponsThrownPickup(weapon->weaponnum, weapon->base.modelnum);
+#endif
 			s32 itemtype = botinvGetItemType(chr, weapon->weaponnum);
 			s32 result;
 			s32 qty;
@@ -509,7 +560,7 @@ u32 botPickupProp(struct prop *prop, struct chrdata *chr)
 					result = 1;
 				}
 
-				objFree(obj, false, obj->hidden2 & OBJH2FLAG_CANREGEN);
+				botFreePickup(prop, chr);
 			}
 
 			return result;
@@ -518,11 +569,20 @@ u32 botPickupProp(struct prop *prop, struct chrdata *chr)
 		{
 			struct shieldobj *shield = (struct shieldobj *)prop->obj;
 
+#ifdef PD_MODS
+			// MOD: mods - another game's body armour: its game's pickup sound
+			psCreate(NULL, prop, modweaponsIsArmourModel(obj->modelnum) ? modweaponsArmourSound() : SFX_PICKUP_SHIELD, -1,
+				-1, PSFLAG_0400, 0, PSTYPE_NONE, 0, -1, 0, -1, -1, -1, -1);
+#else
 			psCreate(NULL, prop, SFX_PICKUP_SHIELD, -1,
 				-1, PSFLAG_0400, 0, PSTYPE_NONE, 0, -1, 0, -1, -1, -1, -1);
+#endif
 
 			chrSetShield(chr, shield->amount * 8);
-			objFree(obj, false, obj->hidden2 & OBJH2FLAG_CANREGEN);
+#ifdef PD_MODS
+			modweaponsSetChrArmour(chr, modweaponsIsArmourModel(obj->modelnum)); // MOD: mods - another game's armour
+#endif
+			botFreePickup(prop, chr);
 		}
 		return 3;
 	case OBJTYPE_BASIC:
@@ -575,6 +635,12 @@ bool botTestPropForPickup(struct prop *prop, struct chrdata *chr)
 		return false;
 	}
 
+#ifndef PLATFORM_N64
+	if (mpextrasPickupCoolingDown(prop, chr)) {
+		return false; // MOD: persistent spawns - taken already, not again yet
+	}
+#endif
+
 	if (func0f085194(obj) && obj->type != OBJTYPE_HAT) {
 		if (obj->flags & OBJFLAG_UNCOLLECTABLE) {
 			return false;
@@ -619,16 +685,26 @@ bool botTestPropForPickup(struct prop *prop, struct chrdata *chr)
 	if (1);
 
 	if (obj->type == OBJTYPE_WEAPON) {
+		s32 pickupnum;
+
 		weaponobj = prop->weapon;
-		itemtype = botinvGetItemType(chr, weaponobj->weaponnum);
-		weapon = weaponFindById(weaponobj->weaponnum);
+		pickupnum = weaponobj->weaponnum;
+#ifdef PD_MODS
+		// MOD: mods - another game's knife thrown (as the game's Combat Knife): as that knife
+		{
+			extern s32 modweaponsThrownPickup(s32 weaponnum, s32 modelnum);
+			pickupnum = modweaponsThrownPickup(pickupnum, obj->modelnum);
+		}
+#endif
+		itemtype = botinvGetItemType(chr, pickupnum);
+		weapon = weaponFindById(pickupnum);
 		singleonly = weapon && (weapon->flags & WEAPONFLAG_DUALWIELD) == 0;
 
 		if (weaponobj->weaponnum != WEAPON_BRIEFCASE2) {
 			// If aibot is dual wielding, or single wielding and weapon doesn't support dual,
 			// ignore the pickup if at max ammo already
 			if (itemtype == INVITEMTYPE_DUAL || (itemtype == INVITEMTYPE_WEAP && singleonly)) {
-				if (botactGetAmmoQuantityByWeapon(chr->aibot, weaponobj->weaponnum, weaponobj->gunfunc, false) >= bgunGetCapacityByAmmotype(botactGetAmmoTypeByFunction(weaponobj->weaponnum, weaponobj->gunfunc))) {
+				if (botactGetAmmoQuantityByWeapon(chr->aibot, pickupnum, weaponobj->gunfunc, false) >= bgunGetCapacityByAmmotype(botactGetAmmoTypeByFunction(pickupnum, weaponobj->gunfunc))) {
 					return false;
 				}
 			}
@@ -798,6 +874,10 @@ void botCheckPickups(struct chrdata *chr)
 							|| obj->projectile->bouncecount != 0) {
 						if (botIsObjCollectable(obj)) {
 							if (botTestPropForPickup(prop, chr)) {
+#ifndef PLATFORM_N64
+								// MOD: persistent spawns - taken but staying (its wait just began)
+								if (!mpextrasPickupCoolingDown(prop, chr))
+#endif
 								propExecuteTickOperation(prop, TICKOP_FREE);
 							} else {
 								dprint();
@@ -1633,6 +1713,28 @@ void botChooseGeneralTarget(struct chrdata *botchr)
 	struct chrdata *trychr;
 	s32 playernum;
 
+#ifndef PLATFORM_N64
+	// MOD: bot player 2 bias - by Gogglebrian (perfect_dark PR #768). Original bug: a simulant
+	// (re)spawning targets player 2 rather than the nearest chr. It measures one chr a tick
+	// (distance, sight, room; queryplayernum is advanced before the first, so index 1 is first)
+	// and picks its first target on the first tick after spawning, when every other chr's
+	// distance is still U32_MAX. Freshly spawned (queryplayernum -1): every chr measured first.
+	// (Index 0 too, and the pointer left at 0: high framerates only advance it on some ticks)
+	if (g_FixBotPlayer2Bias && aibot->queryplayernum < 0) {
+		for (i = 0; i < g_MpNumChrs; i++) {
+			trychr = mpGetChrFromPlayerIndex(i);
+
+			if (trychr && trychr != botchr && trychr->prop) {
+				aibot->chrdistances[i] = chrGetDistanceToCoord(botchr, &trychr->prop->pos);
+				aibot->chrsinsight[i] = chrHasLosToChr(botchr, trychr, &room);
+				aibot->chrrooms[i] = room;
+			}
+		}
+
+		aibot->queryplayernum = 0;
+	}
+#endif
+
 	// Advance the bot's internal pointer to the next chr
 	// and update stats about that chr
 	// MOD: high framerates - only on the ticks that check it (it skipped
@@ -1872,9 +1974,18 @@ s32 botFindTeammateToFollow(struct chrdata *chr, f32 range)
 
 void botScheduleReload(struct chrdata *chr, s32 handnum)
 {
-	chr->aibot->timeuntilreload60[handnum] = g_AibotWeaponPreferences[chr->aibot->weaponnum].reloaddelay * (PAL ? 50 : 60);
+#ifdef PD_MODS
+	// MOD: classic weapons - one step, as the players' (the gun lowered and raised: 56 60ths),
+	// not the game's slow reload for the weapon
+	if (modweaponsBotClassicReload(chr->aibot->weaponnum)) {
+		chr->aibot->timeuntilreload60[handnum] = TICKS(56);
+		return;
+	}
+#endif
 
-	if (g_AibotWeaponPreferences[chr->aibot->weaponnum].allowpartialreloaddelay) {
+	chr->aibot->timeuntilreload60[handnum] = AIBOTPREFS(chr->aibot->weaponnum).reloaddelay * (PAL ? 50 : 60);
+
+	if (AIBOTPREFS(chr->aibot->weaponnum).allowpartialreloaddelay) {
 		s32 capacity = botactGetClipCapacityByFunction(chr->aibot->weaponnum, chr->aibot->gunfunc);
 
 		chr->aibot->timeuntilreload60[handnum] *= capacity - chr->aibot->loadedammo[handnum];
@@ -1882,8 +1993,8 @@ void botScheduleReload(struct chrdata *chr, s32 handnum)
 	}
 }
 
-#define HASENOUGHPRI(aibot, weaponnum, goal) (g_AibotWeaponPreferences[weaponnum].haspriammogoal && botactGetAmmoQuantityByWeapon(aibot, weaponnum, FUNC_PRIMARY, true) >= (goal))
-#define HASENOUGHSEC(aibot, weaponnum, goal) (g_AibotWeaponPreferences[weaponnum].hassecammogoal && botactGetAmmoQuantityByWeapon(aibot, weaponnum, FUNC_SECONDARY, true) >= (goal))
+#define HASENOUGHPRI(aibot, weaponnum, goal) (AIBOTPREFS(weaponnum).haspriammogoal && botactGetAmmoQuantityByWeapon(aibot, weaponnum, FUNC_PRIMARY, true) >= (goal))
+#define HASENOUGHSEC(aibot, weaponnum, goal) (AIBOTPREFS(weaponnum).hassecammogoal && botactGetAmmoQuantityByWeapon(aibot, weaponnum, FUNC_SECONDARY, true) >= (goal))
 
 /**
  * Find a prop for the bot to pick up.
@@ -1972,7 +2083,11 @@ struct prop *botFindPickup(struct chrdata *chr, s32 criteria)
 	prop = g_Vars.activeprops;
 
 	while (prop) {
+#ifndef PLATFORM_N64
+		if (prop->parent == NULL && prop->timetoregen == 0 && !mpextrasPickupCoolingDown(prop, chr)) { // MOD: persistent spawns
+#else
 		if (prop->parent == NULL && prop->timetoregen == 0) {
+#endif
 			if (prop->type == PROPTYPE_WEAPON) {
 				weapon = prop->weapon;
 
@@ -2069,7 +2184,7 @@ struct prop *botFindPickup(struct chrdata *chr, s32 criteria)
 	for (i = 0; i < ARRAYCOUNT(weaponnums); i++) {
 		if (1);
 		if ((botinvAllowsWeapon(chr, weaponnums[i], FUNC_PRIMARY) || botinvAllowsWeapon(chr, weaponnums[i], FUNC_SECONDARY))
-				&& (g_AibotWeaponPreferences[weaponnums[i]].haspriammogoal || g_AibotWeaponPreferences[weaponnums[i]].hassecammogoal)
+				&& (AIBOTPREFS(weaponnums[i]).haspriammogoal || AIBOTPREFS(weaponnums[i]).hassecammogoal)
 				&& scores1[i] > bestscore1) {
 			bestscore1 = scores1[i];
 		}
@@ -2180,8 +2295,8 @@ struct prop *botFindPickup(struct chrdata *chr, s32 criteria)
 	for (i = 0; i < ARRAYCOUNT(weaponnums) && !done; i++) {
 		if (weaponnums[i] != WEAPON_MPSHIELD
 				&& invitems[i] != NULL
-				&& (g_AibotWeaponPreferences[weaponnums[i]].haspriammogoal
-					|| g_AibotWeaponPreferences[weaponnums[i]].hassecammogoal)
+				&& (AIBOTPREFS(weaponnums[i]).haspriammogoal
+					|| AIBOTPREFS(weaponnums[i]).hassecammogoal)
 				&& scores2[i] >= bestscore1) {
 			s32 desiredpriammo;
 			s32 desiredsecammo;
@@ -2205,13 +2320,13 @@ struct prop *botFindPickup(struct chrdata *chr, s32 criteria)
 				// If the bot's team is only barely controlling the hill,
 				// don't leave it unless the bot is out of ammo, and even then
 				// just get one ammo pickup
-				desiredpriammo = g_AibotWeaponPreferences[weaponnums[i]].criticalammopri;
+				desiredpriammo = AIBOTPREFS(weaponnums[i]).criticalammopri;
 
 				if (desiredpriammo > 1) {
 					desiredpriammo = 1;
 				}
 
-				desiredsecammo = g_AibotWeaponPreferences[weaponnums[i]].criticalammosec;
+				desiredsecammo = AIBOTPREFS(weaponnums[i]).criticalammosec;
 
 				if (desiredsecammo > 1) {
 					desiredsecammo = 1;
@@ -2228,9 +2343,9 @@ struct prop *botFindPickup(struct chrdata *chr, s32 criteria)
 				desiredsecammo = bgunGetCapacityByAmmotype(botactGetAmmoTypeByFunction(weaponnums[i], FUNC_SECONDARY));
 
 				// If bot has max ammo for both weapon's functions
-				if ((g_AibotWeaponPreferences[weaponnums[i]].haspriammogoal == false
+				if ((AIBOTPREFS(weaponnums[i]).haspriammogoal == false
 							|| botactGetAmmoQuantityByWeapon(aibot, weaponnums[i], FUNC_PRIMARY, false) >= desiredpriammo)
-						&& (g_AibotWeaponPreferences[weaponnums[i]].hassecammogoal == false
+						&& (AIBOTPREFS(weaponnums[i]).hassecammogoal == false
 							|| botactGetAmmoQuantityByWeapon(aibot, weaponnums[i], FUNC_SECONDARY, false) >= desiredsecammo)) {
 					// Consider next weapon
 					continue;
@@ -2239,8 +2354,8 @@ struct prop *botFindPickup(struct chrdata *chr, s32 criteria)
 				include_equipped = false;
 			} else if (criteria == PICKUPCRITERIA_DEFAULT) {
 				// Default - use the target ammo amount
-				desiredpriammo = g_AibotWeaponPreferences[weaponnums[i]].targetammopri;
-				desiredsecammo = g_AibotWeaponPreferences[weaponnums[i]].targetammosec;
+				desiredpriammo = AIBOTPREFS(weaponnums[i]).targetammopri;
+				desiredsecammo = AIBOTPREFS(weaponnums[i]).targetammosec;
 
 				if (HASENOUGHPRI(aibot, weaponnums[i], desiredpriammo) || HASENOUGHSEC(aibot, weaponnums[i], desiredsecammo)) {
 					done = true;
@@ -2248,8 +2363,8 @@ struct prop *botFindPickup(struct chrdata *chr, s32 criteria)
 				}
 			} else if (criteria == PICKUPCRITERIA_CRITICAL) {
 				// Critical - use the critical ammo amount
-				desiredpriammo = g_AibotWeaponPreferences[weaponnums[i]].criticalammopri;
-				desiredsecammo = g_AibotWeaponPreferences[weaponnums[i]].criticalammosec;
+				desiredpriammo = AIBOTPREFS(weaponnums[i]).criticalammopri;
+				desiredsecammo = AIBOTPREFS(weaponnums[i]).criticalammosec;
 
 				if (HASENOUGHPRI(aibot, weaponnums[i], desiredpriammo) || HASENOUGHSEC(aibot, weaponnums[i], desiredsecammo)) {
 					done = true;
@@ -2490,6 +2605,20 @@ s32 botGetNumOpponentsInHill(struct chrdata *chr)
  * - Decide whether to switch weapons (via botinvTick)
  * - Decide whether to discharge a shot on this tick
  */
+#ifndef PLATFORM_N64
+// MOD: frame-time log - timed
+void botTickUnpausedPerfInner(struct chrdata *chr);
+
+void botTickUnpaused(struct chrdata *chr)
+{
+	PERF_BEGIN(PERF_BOTS);
+	botTickUnpausedPerfInner(chr);
+	PERF_END(PERF_BOTS);
+}
+
+#define botTickUnpaused botTickUnpausedPerfInner
+#endif
+
 void botTickUnpaused(struct chrdata *chr)
 {
 	s32 newaction = -1;
@@ -2520,7 +2649,12 @@ void botTickUnpaused(struct chrdata *chr)
 				if (aibot->timeuntilreload60[i] <= 0) {
 					botactReload(chr, i, true);
 				}
+#ifdef PD_MODS
+			} else if (!botactIsWeaponThrowable(aibot->weaponnum, aibot->gunfunc)
+					&& !MODWEAPONSTREAM(aibot->weaponnum)) { // MOD: mods - a bottomless clip (above)
+#else
 			} else if (!botactIsWeaponThrowable(aibot->weaponnum, aibot->gunfunc)) {
+#endif
 				// If the weapon is reloadable, schedule a reload if bot is out
 				// of ammo or has less than half a clip and last saw their
 				// target 2 seconds ago
@@ -2572,9 +2706,22 @@ void botTickUnpaused(struct chrdata *chr)
 		}
 
 		// The laser has unlimited ammo
-		if (aibot->weaponnum == WEAPON_LASER) {
+#ifdef PD_MODS
+		// MOD: mods - another game's with ammo (the watch laser) uses it
+		if (WEAPONKIND(aibot->weaponnum) == WEAPON_LASER
+				&& !(modweaponIsExtra(aibot->weaponnum) && botactGetAmmoTypeByFunction(aibot->weaponnum, aibot->gunfunc) > 0)) {
+#else
+		if (WEAPONKIND(aibot->weaponnum) == WEAPON_LASER) {
+#endif
 			chr->aibot->loadedammo[HAND_RIGHT] = 999;
 		}
+#ifdef PD_MODS
+		else if (MODWEAPONSTREAM(aibot->weaponnum)) {
+			// MOD: mods - a laser stream with ammo (the watch laser) has a bottomless clip: kept
+			// full from the reserve (no reload, no sound) until the reserve runs out
+			botactReload(chr, HAND_RIGHT, false);
+		}
+#endif
 
 		// Consider starting or stopping cloak
 		if (aibot->ammoheld[AMMOTYPE_CLOAK] > 0
@@ -3278,7 +3425,11 @@ void botTickUnpaused(struct chrdata *chr)
 			if (chr->actiontype != ACT_GOPOS
 					|| aibot->gotoprop == NULL
 					|| aibot->gotoprop->parent
-					|| aibot->gotoprop->timetoregen != 0) {
+					|| aibot->gotoprop->timetoregen != 0
+#ifndef PLATFORM_N64
+					|| mpextrasPickupCoolingDown(aibot->gotoprop, chr) // MOD: persistent spawns
+#endif
+					) {
 				chr->myaction = MA_AIBOTMAINLOOP;
 			}
 		} else if (chr->myaction == MA_AIBOTATTACK) {
@@ -3539,6 +3690,25 @@ void botTickUnpaused(struct chrdata *chr)
 												aibot->punchtimer60[0] = TICKS(30);
 											}
 
+#ifdef PD_MODS
+											{
+												// MOD: classic melee - its game's punches with its slappers
+												// (GoldenEye X's: a longer wait from Normal up, one hand only)
+												s32 cool, single;
+
+												if (aibot->weaponnum == WEAPON_UNARMED && modweaponsBotPunch(&cool, &single)) {
+													if (cool && chr->aibot->config->difficulty != BOTDIFF_MEAT
+															&& chr->aibot->config->difficulty != BOTDIFF_EASY) {
+														aibot->punchtimer60[0] = TICKS(cool);
+													}
+
+													if (single) {
+														break;
+													}
+												}
+											}
+#endif
+
 											if (rngRandom() % 3 == 0) {
 												aibot->punchtimer60[1] = aibot->punchtimer60[0] - TICKS(20);
 											}
@@ -3659,6 +3829,11 @@ void botTickUnpaused(struct chrdata *chr)
 								firing = true;
 							} else if (chr->target != -1
 									&& aibot->targetinsight
+#ifdef PD_MODS
+									// MOD: mods - a laser stream (the watch laser): only within its stream's reach (MODWEAPONSTREAM_BOTRANGE)
+									&& (!MODWEAPONSTREAM(aibot->weaponnum)
+										|| chrGetDistanceToCoord(chr, &chrGetTargetProp(chr)->pos) < MODWEAPONSTREAM_BOTRANGE)
+#endif
 									&& aibot->shootdelaytimer60 >= g_BotDifficulties[aibot->config->difficulty].shootdelay
 									&& (botIsDizzy(chr) || chrIsTargetInFov(chr, 45, false))
 									&& !chrIsDead(chrGetTargetProp(chr)->chr)) {
@@ -3733,6 +3908,9 @@ void botTickUnpaused(struct chrdata *chr)
 		}
 	}
 }
+#ifndef PLATFORM_N64
+#undef botTickUnpaused
+#endif
 
 void botCheckFetch(struct chrdata *chr)
 {

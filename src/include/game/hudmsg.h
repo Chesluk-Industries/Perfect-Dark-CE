@@ -29,6 +29,12 @@ void hudmsgsSetOn(u32 reason);
 void hudmsgsSetOff(u32 reason);
 void hudmsgsRemoveForDeadPlayer(s32 playernum);
 Gfx *hudmsgsRender(Gfx *gdl);
+#ifndef PLATFORM_N64
+void hudmsgKillFeedAdd(s32 aplayernum, s32 vplayernum); // MOD: kill feed
+void hudmsgKillFeedClear(void);
+Gfx *hudmsgRenderKillFeed(Gfx *gdl);
+Gfx *hudmsgRenderSplitScreenHud(Gfx *gdl); // MOD: split-screen hud - drawn once over the windows (lv.c)
+#endif
 void hudmsgsStop(void);
 
 #endif

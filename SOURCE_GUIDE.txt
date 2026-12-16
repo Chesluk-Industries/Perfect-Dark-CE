@@ -15,8 +15,8 @@ This build changes the Perfect Dark PC port (fgsfdsfgs/perfect_dark, branch
      Changes from the original game that aren't part of the ragdoll module:
      improvements and new options (5.1 output, unlimited decals, decals
      clamped to their surface, full effects in co-op, light glares in split
-     screen, more sounds at once, crash logs) and two bugs of the original game fixed (the knockout fix
-     and the roll fix).
+     screen, more sounds at once, crash logs) and two bugs of the original
+     game fixed (the knockout fix and the roll fix).
 
   R  RAGDOLL / PHYSICS
      The ragdoll module and everything built on it: ragdolls,
@@ -30,13 +30,13 @@ WHERE TO FIND THEM
 In the code
   - Every change carries a comment "MOD: <tag>". tools/mod_categories.txt
     gives each tag's category (F, N or R) and what it is.
-  - Ragdoll / physics code is inside #ifdef PD_PHYSICS (the accurate
-    collision inside #ifdef PD_CLIPCHECK). Code outside those blocks is F or
-    N.
+  - Ragdoll / physics code (the accurate collision and the gravity settings
+    too) is inside #ifdef PD_PHYSICS. Code outside those blocks is F or N.
   - Port-only code is inside #ifndef PLATFORM_N64: the N64 build is unchanged.
   - Files that are R only: physics/, port/src/ragdoll.c, port/src/ragdoll/,
     port/src/clipcheck.c, port/src/clipcheck/, port/src/bloodwrap.c,
-    port/include/ragdoll.h, port/include/clipcheck.h, and port/data/ (the
+    port/include/ragdoll.h, port/include/clipcheck.h, port/include/geomtri.h
+    (triangle helpers both use), and port/data/ (the
     ragdolls' sound files, copied to the game's data folder by
     build_windows.sh).
 
@@ -44,7 +44,8 @@ In a release's source folder
   - CHANGED_FILES.txt: each new or modified file with the kinds of change in
     it (F, N, R).
   - MOD_INDEX.txt: each tag, its category, what it is and the files it's in.
-  - patches/fixes.patch: upstream -> F + N (builds without the ragdoll module).
+  - patches/fixes.patch: upstream -> F + N (builds without the ragdoll
+    module).
   - patches/ragdoll.patch: F + N -> F + N + R (the full source).
   - patches/README.txt: how to apply and build them.
 
@@ -84,6 +85,84 @@ THE NON-VANILLA CHANGES (N)
     (guards' roll animations no longer swing through wrong poses), full
     effects in co-op and counter-op, more sounds at once, smooth panning,
     crash logs, GUI texture filtering off by default.
+  Mods (#ifdef PD_MODS, CMake option PD_MODS):
+    The mods folder and custom levels: port/src/modloader.c and
+    port/include/modloader.h, hooked into the file table (romdata.c,
+    file.c), the stage table (stagetable.c), the mission list and the
+    difficulty unlocks (mainmenu.c), the end screen's records (endscreen.c),
+    the text (lang.c) and stage changes (pdmain.c). Custom levels' records
+    (best times, co-op completions) are kept by modloader.c in
+    modrecords.ini, read by the mission list and difficulty menu
+    (mainmenu.c) and written by the end screen (endscreen.c), never in the
+    game's save. A custom level runs as
+    its base stage with the mod's files (setup, and optionally bg, tiles,
+    pads) swapped in while it plays; the collision cache is kept per custom
+    level (clipcheck.c). A custom level's own music is picked in
+    stagemusic.c; its intro settings ([intro]) hold the cutscene camera
+    still and set the facing at the hand-over (player.c) and move the
+    listed cutscene animations' absolute positions (anim.c,
+    animGetRotTranslateScale). tools/modsetup/build_setup.sh builds a setup
+    written in C; tools/modlevel/ builds a level's geometry (see its
+    README); port/mods/ is the mods folder shipped with the game (its README).
+    ROM patch mods: port/src/modrom.c and port/include/modrom.h (a VCDIFF
+    decoder for xdelta files, and the comparison of the patched ROM with
+    the game's: files, textures, animations, music). What a patch changes is
+    swapped in by modloaderEnterStage while one of its levels plays: files
+    through romdataFileLoad/romdataFileGetSize (romdata.c), textures in
+    texLoad (texdecompress.c; texinit.c makes room for MODTEXTURES_EXTRA
+    more, constants.h), animations through the replacement table (anim.c,
+    copied into the caches), music sequences and the music bank (snd.c).
+    Custom levels get stage numbers no stage uses; past the first 29 they
+    share one (MODSTAGE_SHARED_ID), told apart by the mission list row
+    (g_MissionConfig.stageindex): stageGetIndex (stagetable.c) has that
+    number's stage table row filled with the picked level's files. A patch
+    keeps only the pieces it changes (modromCompact), not the patched ROM.
+    A patch level's mission list picture is the patch's version of its base
+    stage's picture, under a texture number of its own (mainmenu.c,
+    modloaderGetThumbnail); a patch without a mod.ini gets one written by
+    modloaderWritePatchIni from the patch's header and contents.
+    Setup Editor projects (.pgproj) are read by modloader.c, which also
+    writes the game's ROM path into them; build_windows.sh keeps a mod
+    folder's existing .pgproj files.
+    Another game's content (GoldenEye X): port/src/modweapons.c (its
+    weapons, ammo, sounds and music added next to the game's), with its
+    hooks in bondgun.c, propobj.c, the bot files and the Combat Simulator's
+    menus (mplayer/). The All in One Mod: port/src/modaio.c, its tables
+    written by tools/aio/aio_extract.py from the mod's source
+    (port/src/modaio_tables.c).
+  HD text (PD_HDTEXT, "hd text"):
+    port/src/hdtext.c draws the game's letters from a font file
+    (port/data/fonts, read with port/include/stb_truetype.h) at the
+    screen's resolution. The game lays its text out as always: textRender
+    and textRenderProjected (src/game/game_1531a0.c) tell it the string and
+    the code unit being drawn, and where a whole letter would be drawn
+    (textRenderChar, text0f15568c) it draws its own instead, each word
+    spaced by the font file and stretched to the width the game's letters
+    give it. A letter is drawn with gSPHdTextRectangleEXT (gbiex.h,
+    gfx_pc.cpp: one texel a screen pixel, the pen and the baseline on whole
+    pixels); textRender's two colours come from two textures, the letter
+    and its outline. The menus' side labels (g_TextRotated90) are turned a
+    quarter in hdtext.c and drawn with the command's rot bit. Each font
+    file has its own id in the glyph cache, so switching fonts reuses what
+    was drawn before. The font list and the Handel Gothic note are in
+    optionsmenu.c; Noto Sans CJK JP isn't in the list (it's only for the
+    Japanese characters). Japanese: the same hooks in the JPN version's text code
+    (tools/mkjpntext.py copies them into port/src/modjpntext.c, with
+    hdtext.h); a character's code is turned into its code point with
+    modjpn_chars.c's table and drawn from NotoSansCJKjp-Medium-PD.otf (Noto
+    Sans CJK JP Medium cut down to the game's characters, ASCII and the
+    full-width forms with fontTools' subsetter). Everything for it is those files and the lines tagged
+    "MOD: hd text": built with -DPD_HDTEXT=OFF none of it is there.
+  Languages (MODLANG: the NTSC build only):
+    port/src/modlang.c reads the PAL ROM's and the JPN ROM's text files and
+    fonts; port/src/modlang_map.c (written by tools/mklanglink.py) matches
+    each NTSC text with theirs. Japanese runs the JPN version's text code
+    (port/src/modjpntext.c, written by tools/mkjpntext.py from
+    src/game/game_1531a0.c) and lays the menus and HUD out as the JPN
+    version does (JPNSEL and JPNLAYOUT, constants.h). port/src/modjpn.c has
+    the port's own menu text in each language (its Japanese characters in
+    port/src/modjpn_chars.c, written by tools/mkjpnchars.py). Run the tools
+    again after changing what they read.
 
 
 THE RAGDOLL / PHYSICS CHANGES (R)

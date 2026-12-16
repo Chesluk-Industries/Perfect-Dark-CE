@@ -18,10 +18,17 @@
 #include "lib/collision.h"
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modweapons.h" // MOD: mods - another game's weapons
+#endif
 
 s32 botactGetAmmoTypeByFunction(s32 weaponnum, s32 funcnum)
 {
-	if (weaponnum >= WEAPON_FALCON2 && weaponnum <= WEAPON_SUICIDEPILL) {
+	if ((weaponnum >= WEAPON_FALCON2 && weaponnum <= WEAPON_SUICIDEPILL)
+#ifdef PD_MODS
+			|| modweaponIsExtra(weaponnum) // MOD: mods
+#endif
+			) {
 		struct inventory_ammo *ammo = weaponGetAmmoByFunction(weaponnum, funcnum);
 
 		if (ammo) {
@@ -34,7 +41,11 @@ s32 botactGetAmmoTypeByFunction(s32 weaponnum, s32 funcnum)
 
 s32 botactGetClipCapacityByFunction(s32 weaponnum, u32 funcnum)
 {
-	if (weaponnum >= WEAPON_FALCON2 && weaponnum <= WEAPON_SUICIDEPILL) {
+	if ((weaponnum >= WEAPON_FALCON2 && weaponnum <= WEAPON_SUICIDEPILL)
+#ifdef PD_MODS
+			|| modweaponIsExtra(weaponnum) // MOD: mods
+#endif
+			) {
 		struct inventory_ammo *ammo = weaponGetAmmoByFunction(weaponnum, funcnum);
 
 		if (ammo) {
@@ -287,7 +298,7 @@ s32 botactGetWeaponModel(s32 weapon)
 
 bool botactIsWeaponThrowable(s32 weaponnum, bool is_secondary)
 {
-	switch (weaponnum) {
+	switch (WEAPONKIND(weaponnum)) {
 	case WEAPON_LAPTOPGUN:
 	case WEAPON_DRAGON:
 	case WEAPON_COMBATKNIFE:
@@ -305,7 +316,7 @@ bool botactIsWeaponThrowable(s32 weaponnum, bool is_secondary)
 
 u32 botactGetProjectileThrowInterval(u32 weapon)
 {
-	switch (weapon) {
+	switch (WEAPONKIND(weapon)) {
 	case WEAPON_COMBATKNIFE:
 		return TICKS(120);
 	case WEAPON_GRENADE:
@@ -322,7 +333,19 @@ u32 botactGetProjectileThrowInterval(u32 weapon)
 	}
 }
 
+#ifdef PD_MODS
+static s32 botactGetWeaponByAmmoTypeGame(s32 ammotype);
+
+// MOD: mods - another game's knife or mine in this match instead of the game's
 s32 botactGetWeaponByAmmoType(s32 ammotype)
+{
+	return modweaponsThrownWeapon(botactGetWeaponByAmmoTypeGame(ammotype));
+}
+
+static s32 botactGetWeaponByAmmoTypeGame(s32 ammotype)
+#else
+s32 botactGetWeaponByAmmoType(s32 ammotype)
+#endif
 {
 	switch (ammotype) {
 	case AMMOTYPE_NBOMB:       return WEAPON_NBOMB;
@@ -357,7 +380,7 @@ void botactThrow(struct chrdata *chr)
 		sp56.x = target->pos.x;
 		sp56.z = target->pos.z;
 
-		if (chr->aibot->weaponnum == WEAPON_GRENADE || chr->aibot->weaponnum == WEAPON_NBOMB) {
+		if (WEAPONKIND(chr->aibot->weaponnum) == WEAPON_GRENADE || chr->aibot->weaponnum == WEAPON_NBOMB) {
 			sp56.y = target->chr->manground;
 		} else {
 			sp56.y = target->pos.y;
@@ -385,7 +408,7 @@ void botactThrow(struct chrdata *chr)
 
 	mtx4LoadIdentity(&sp164);
 
-	if (chr->aibot->weaponnum == WEAPON_COMBATKNIFE) {
+	if (WEAPONKIND(chr->aibot->weaponnum) == WEAPON_COMBATKNIFE) {
 		mtx4LoadZRotation(M_BADPI * 1.5f, &sp164);
 		mtx4LoadXRotation(M_BADPI, &sp84);
 		mtx4MultMtx4InPlace(&sp84, &sp164);
@@ -398,7 +421,7 @@ void botactThrow(struct chrdata *chr)
 
 	bgunCreateThrownProjectile2(chr, &gset, &prop->pos, prop->rooms, &sp164, &sp228);
 
-	if (gset.weaponnum == WEAPON_REMOTEMINE) {
+	if (WEAPONKIND(gset.weaponnum) == WEAPON_REMOTEMINE) {
 		chr->aibot->flags |= BOTFLAG_THREWREMOTEMINE;
 	}
 }

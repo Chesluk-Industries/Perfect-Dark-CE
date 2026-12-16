@@ -23,6 +23,10 @@
 #include "lib/anim.h"
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "system.h"
+#include "modweapons.h" // MOD: Enemy GoldenEye Weapons
+#endif
 
 void playerInitEyespy(void)
 {
@@ -123,6 +127,10 @@ void playerReset(void)
 	struct chrdata *chr;
 	s32 bodynum;
 	s32 headnum;
+#if defined(PD_MODS) && !defined(PLATFORM_N64)
+	s32 classicswaps[8][2]; // MOD: Enemy GoldenEye Weapons - starting weapons swapped (the setup's, its counterpart)
+	s32 numclassicswaps = 0;
+#endif
 
 	playerResetLoResIf4Mb();
 	func0f18e558();
@@ -168,6 +176,12 @@ void playerReset(void)
 			switch (cmd->type) {
 			case INTROCMD_SPAWN:
 				if (cmd->param2 == 0) {
+#ifdef PD_MODS
+					// MOD: mods - a setup with more spawn points than there's room for keeps the first ones
+					if (g_NumSpawnPoints >= MAX_SPAWNPOINTS) {
+						sysLogPrintf(LOG_WARNING, "MP: more than %d spawn points, pad %d left out", MAX_SPAWNPOINTS, cmd->param1);
+					} else
+#endif
 					g_SpawnPoints[g_NumSpawnPoints++] = cmd->param1;
 				}
 				cmd = (struct cmd32 *)((uintptr_t)cmd + 12);
@@ -180,6 +194,43 @@ void playerReset(void)
 				cmd = (struct cmd32 *)((uintptr_t)cmd + 8);
 				break;
 			case INTROCMD_WEAPON:
+#if defined(PD_MODS) && !defined(PLATFORM_N64)
+				if (cmd->param3 == 0 && g_Vars.currentplayer != g_Vars.anti) {
+					// MOD: Enemy GoldenEye Weapons - the starting weapons are GoldenEye X's
+					// counterparts (their ammo is given below, after the setup's ammo)
+					s32 weap1 = modweaponsEnemyClassicNum(cmd->param1);
+					s32 weap2 = cmd->param2 >= 0 ? modweaponsEnemyClassicNum(cmd->param2) : cmd->param2;
+
+					if (weap1 != cmd->param1 && numclassicswaps < ARRAYCOUNT(classicswaps)) {
+						classicswaps[numclassicswaps][0] = cmd->param1;
+						classicswaps[numclassicswaps][1] = weap1;
+						numclassicswaps++;
+					}
+
+					modelmgrLoadProjectileModeldefs(weap1);
+
+					if (weap2 >= 0) {
+						modelmgrLoadProjectileModeldefs(weap2);
+						invGiveDoubleWeapon(weap1, weap2);
+					} else {
+						invGiveSingleWeapon(weap1);
+					}
+
+					if (!hasdefaultweapon) {
+						g_DefaultWeapons[HAND_RIGHT] = weap1;
+
+						if (weap2 >= 0) {
+							g_DefaultWeapons[HAND_LEFT] = weap2;
+						}
+
+						hasdefaultweapon = true;
+					}
+
+					if (weap1 == WEAPON_EYESPY) {
+						haseyespy = true;
+					}
+				}
+#else
 				if (cmd->param3 == 0 && g_Vars.currentplayer != g_Vars.anti) {
 					modelmgrLoadProjectileModeldefs(cmd->param1);
 
@@ -204,6 +255,7 @@ void playerReset(void)
 						haseyespy = true;
 					}
 				}
+#endif
 				cmd = (struct cmd32 *)((uintptr_t)cmd + 16);
 				break;
 			case INTROCMD_AMMO:
@@ -250,6 +302,24 @@ void playerReset(void)
 	}
 
 	invGiveSingleWeapon(WEAPON_UNARMED);
+
+#if defined(PD_MODS) && !defined(PLATFORM_N64)
+	// MOD: Enemy GoldenEye Weapons - a starting weapon's counterpart with its own kind of ammo gets
+	// as much of it as the setup gave of the weapon's
+	for (i = 0; i < numclassicswaps; i++) {
+		s32 oldtype = bgunGetAmmoTypeForWeapon(classicswaps[i][0], FUNC_PRIMARY);
+		s32 newtype = bgunGetAmmoTypeForWeapon(classicswaps[i][1], FUNC_PRIMARY);
+
+		if (oldtype > 0 && newtype > 0 && newtype != oldtype
+				&& bgunGetReservedAmmoCount(oldtype) > bgunGetReservedAmmoCount(newtype)) {
+			bgunSetAmmoQuantity(newtype, bgunGetReservedAmmoCount(oldtype));
+		}
+
+		if (newtype > 0 && modweaponHasBehaviour(classicswaps[i][1], MWB_LASERSTREAM)) {
+			bgunSetAmmoQuantity(newtype, bgunGetCapacityByAmmotype(newtype)); // the watch laser: full
+		}
+	}
+#endif
 
 	if (cheatIsActive(CHEAT_TRENTSMAGNUM)) {
 		invGiveSingleWeapon(WEAPON_DY357LX);

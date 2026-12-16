@@ -18,6 +18,14 @@ s32 romdataFileGetSize(s32 fileNum);
 
 s32 romdataFileGetNumForName(const char *name);
 
+#ifdef PD_MODS
+s32 romdataFileRegister(const char *name, u8 *data, u32 size); // MOD: mods
+const char *romdataGetRomName(void); // MOD: mods (xdelta)
+s32 romdataSegGetRomOffset(const char *segName); // where a segment is in the ROM file, -1 if not from it
+s32 romdataReadFileTable(const u8 *rom, u32 romsize, u32 *offsets, s32 maxoffsets);
+u8 *romdataInflateDataSeg(const u8 *rom, u32 romsize, u32 *outlen);
+#endif
+
 u8 *romdataSegGetData(const char *segName);
 u8 *romdataSegGetDataEnd(const char *segName);
 u32 romdataSegGetSize(const char *segName);

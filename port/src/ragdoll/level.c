@@ -58,27 +58,6 @@ static void mbAddFan(struct meshbuilder *mb, s32 first, s32 count)
 	}
 }
 
-// The triangles a G_TRI1/G_TRI4 command draws (vertex slots); 0 for other commands
-static s32 rdGdlTris(const Gfx *iter, s32 tris[4][3])
-{
-	if (iter->dma.cmd == G_TRI1) {
-		tris[0][0] = iter->tri.tri.v[GFX_TRI_VTX(0)] / 10;
-		tris[0][1] = iter->tri.tri.v[GFX_TRI_VTX(1)] / 10;
-		tris[0][2] = iter->tri.tri.v[GFX_TRI_VTX(2)] / 10;
-		return 1;
-	}
-
-	if (iter->dma.cmd == G_TRI4) {
-		tris[0][0] = iter->tri4.x1; tris[0][1] = iter->tri4.y1; tris[0][2] = iter->tri4.z1;
-		tris[1][0] = iter->tri4.x2; tris[1][1] = iter->tri4.y2; tris[1][2] = iter->tri4.z2;
-		tris[2][0] = iter->tri4.x3; tris[2][1] = iter->tri4.y3; tris[2][2] = iter->tri4.z3;
-		tris[3][0] = iter->tri4.x4; tris[3][1] = iter->tri4.y4; tris[3][2] = iter->tri4.z4;
-		return 4;
-	}
-
-	return 0;
-}
-
 /**
  * Converts one room's collision geometry (the same data the game's own
  * collision code in src/lib/collision.c walks) into triangles.
@@ -175,7 +154,8 @@ void ragdollBuildRoom(struct meshbuilder *mbfloor, struct meshbuilder *mbwall, s
  * high up), so bodies flew through those. They come from the room's render
  * geometry instead: every opaque triangle that isn't facing up (walls,
  * overhangs, ceilings). Up-facing render triangles are left to the collision
- * floors, so stairs stay the smooth ramps the game walks on.
+ * floors, so stairs stay the smooth ramps the game walks on, except where
+ * there's no collision floor near them (rdRenderUpUncovered).
  * That data is only in memory while a room is loaded (visible or recently
  * visible), so each room's geometry is added the first time it's seen loaded
  * and then kept until the stage ends.
@@ -238,40 +218,72 @@ static bool rdRenderTriPassable(const f32 *a, const f32 *b, const f32 *c, const 
 	return false;
 }
 
+/**
+ * MOD: shots through light beams - bg.c's bullet test hit a translucent triangle: is it one
+ * the player walks through (a light beam: no collision of the game's own at it)? Then
+ * shots go through it too. Its answer is kept for the triangle (by its display list
+ * command and its place in it).
+ */
+s32 ragdollShotPassesTri(const void *key, s32 sub, const f32 *a, const f32 *b, const f32 *c)
+{
+	static struct { const void *key; s32 sub; s8 passes; } cache[64];
+	static s32 next = 0;
+	f32 e1[3], e2[3], n[3];
+	s32 i;
+
+	if (!pdphysIsReady() || g_Vars.stagenum >= STAGE_TITLE) {
+		return false;
+	}
+
+	for (i = 0; i < ARRAYCOUNT(cache); i++) {
+		if (cache[i].key == key && cache[i].sub == sub) {
+			return cache[i].passes;
+		}
+	}
+
+	rdVecSub(b, a, e1);
+	rdVecSub(c, a, e2);
+	rdVecCross(e1, e2, n);
+
+	if (rdVecLen(n) < 0.0001f) {
+		return false;
+	}
+
+	rdVecNorm(n);
+
+	cache[next].key = key;
+	cache[next].sub = sub;
+	cache[next].passes = rdRenderTriPassable(a, b, c, n);
+	i = next;
+	next = (next + 1) % ARRAYCOUNT(cache);
+
+	return cache[i].passes;
+}
+
 static u8 *g_RdCeilingDone = NULL;
 s32 g_RdCeilingRooms = 0;
 s32 g_RdCeilingTris = 0;
 
-static void ragdollAddRoomCeiling(struct meshbuilder *mb, s32 roomnum)
+/**
+ * Every rendered triangle of a room (opaque and translucent, any direction):
+ * fn(a, b, c, batch type, ctx), its vertices in world space. The vertex fetch
+ * is bgTestHitInVtxBatch's (the game's bullet tests).
+ */
+static void rdForEachRenderTri(s32 roomnum, void (*fn)(f32 *a, f32 *b, f32 *c, s32 batchtype, void *ctx), void *ctx)
 {
 	struct vtxbatch *batch = g_Rooms[roomnum].vtxbatches;
-	s32 numbatches = g_Rooms[roomnum].numvtxbatches;
 	f32 slots[16][3];
-	s32 numdown = 0;
-	s32 numwall = 0;
-	s32 numup = 0;
-	s32 numpassable = 0;
-	f32 sumdown = 0.0f;
-	f32 sumup = 0.0f;
 	s32 b;
 
-	mbReset(mb);
-
-	for (b = 0; b < numbatches; b++, batch++) {
+	for (b = 0; b < g_Rooms[roomnum].numvtxbatches; b++, batch++) {
 		Gfx *iter;
 		Vtx *vtx;
-		s32 n;
-		s32 k;
+		s32 n, k;
 
 		if (batch->gdl == NULL) {
 			continue;
 		}
 
-		// Translucent batches (glass, grilles) count too: glass the player
-		// can't reach has no collision of its own, and bodies went through
-		// it (e.g. above Defection's lobby entrance)
-
-		// Same vertex fetch as bgTestHitInVtxBatch (the game's bullet tests)
 		vtx = bgFindVerticesForGdl(roomnum, batch->gdl);
 
 		if (vtx == NULL) {
@@ -295,15 +307,10 @@ static void ragdollAddRoomCeiling(struct meshbuilder *mb, s32 roomnum)
 
 		for (iter++; iter->dma.cmd != G_VTX && iter->dma.cmd != G_ENDDL; iter++) {
 			s32 tris[4][3];
-			s32 numtris = rdGdlTris(iter, tris);
+			s32 numtris = gdlTris(iter, tris);
 			s32 t;
 
-
 			for (t = 0; t < numtris; t++) {
-				f32 *a, *bb, *c;
-				f32 e1[3], e2[3], nrm[3];
-				f32 len;
-
 				if (tris[t][0] == 0 && tris[t][1] == 0 && tris[t][2] == 0) {
 					continue;
 				}
@@ -312,61 +319,127 @@ static void ragdollAddRoomCeiling(struct meshbuilder *mb, s32 roomnum)
 					continue;
 				}
 
-				a = slots[tris[t][0]];
-				bb = slots[tris[t][1]];
-				c = slots[tris[t][2]];
-				rdVecSub(bb, a, e1);
-				rdVecSub(c, a, e2);
-				nrm[0] = e1[1] * e2[2] - e1[2] * e2[1];
-				nrm[1] = e1[2] * e2[0] - e1[0] * e2[2];
-				nrm[2] = e1[0] * e2[1] - e1[1] * e2[0];
-				len = rdVecLen(nrm);
-
-				if (len < 0.01f) {
-					continue;
-				}
-
-				rdVecDiv(nrm, len);
-
-				if (nrm[1] < RD_RENDER_MAXUP && batch->type != RD_VTXBATCHTYPE_OPA
-						&& nrm[1] > -RD_CEIL_MINDOWN && rdRenderTriPassable(a, bb, c, nrm)) {
-					numpassable++;
-				} else if (nrm[1] < RD_RENDER_MAXUP) {
-					s32 first = mb->numverts;
-
-					mbAddVert(mb, a[0], a[1], a[2]);
-					mbAddVert(mb, bb[0], bb[1], bb[2]);
-					mbAddVert(mb, c[0], c[1], c[2]);
-					mbAddTri(mb, first, first + 1, first + 2);
-
-					if (nrm[1] <= -RD_CEIL_MINDOWN) {
-						numdown++;
-						sumdown += (a[1] + bb[1] + c[1]) / 3.0f;
-					} else {
-						numwall++;
-					}
-				} else {
-					numup++;
-					sumup += (a[1] + bb[1] + c[1]) / 3.0f;
-				}
+				fn(slots[tris[t][0]], slots[tris[t][1]], slots[tris[t][2]], batch->type, ctx);
 			}
 		}
 	}
+}
+
+struct rdceilctx {
+	struct meshbuilder *mb;
+	s32 numdown, numwall, numup, numpassable, numupadded;
+	f32 sumdown, sumup;
+};
+
+#define RD_UPCOVER 40.0f // a collision floor this close above or below a drawn floor stands for it
+
+/**
+ * A drawn floor the game's collision floors don't cover: a strip of deck
+ * along a hut's wall (Cradle), the top of a pipe or tank. The player can't
+ * stand there (the wall's collision keeps them off), so the game has no
+ * floor tile for it, and bodies sank through. Points spread over the
+ * triangle with no collision floor within RD_UPCOVER above or below; stairs
+ * keep the smooth ramps the game walks on (their steps are within reach of
+ * the ramp).
+ */
+static bool rdRenderUpUncovered(const f32 *a, const f32 *b, const f32 *c)
+{
+	static const f32 weights[5][3] = {
+		{ 0.334f, 0.333f, 0.333f },
+		{ 0.8f, 0.1f, 0.1f },
+		{ 0.1f, 0.8f, 0.1f },
+		{ 0.1f, 0.1f, 0.8f },
+		{ 0.45f, 0.45f, 0.1f },
+	};
+	s32 i, k;
+
+	for (i = 0; i < ARRAYCOUNT(weights); i++) {
+		f32 p[3], from[3], to[3], hit[3], hitn[3];
+
+		for (k = 0; k < 3; k++) {
+			p[k] = a[k] * weights[i][0] + b[k] * weights[i][1] + c[k] * weights[i][2];
+		}
+
+		from[0] = p[0]; from[1] = p[1] + RD_UPCOVER; from[2] = p[2];
+		to[0] = p[0]; to[1] = p[1] - RD_UPCOVER; to[2] = p[2];
+
+		if (!pdphysRaycastLevelGroups(from, to, 1u << RD_GROUP_FLOORS, hit, hitn)) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+// Translucent batches (glass, grilles) count too: glass the player can't
+// reach has no collision of its own, and bodies went through it (e.g. above
+// Defection's lobby entrance)
+static void rdCeilingTri(f32 *a, f32 *bb, f32 *c, s32 batchtype, void *arg)
+{
+	struct rdceilctx *ctx = arg;
+	struct meshbuilder *mb = ctx->mb;
+	f32 nrm[3];
+	f32 len = triCross(a, bb, c, nrm);
+
+	if (len < 0.01f) {
+		return;
+	}
+
+	rdVecDiv(nrm, len);
+
+	if (nrm[1] < RD_RENDER_MAXUP && batchtype != RD_VTXBATCHTYPE_OPA
+			&& nrm[1] > -RD_CEIL_MINDOWN && rdRenderTriPassable(a, bb, c, nrm)) {
+		ctx->numpassable++;
+	} else if (nrm[1] < RD_RENDER_MAXUP) {
+		s32 first = mb->numverts;
+
+		mbAddVert(mb, a[0], a[1], a[2]);
+		mbAddVert(mb, bb[0], bb[1], bb[2]);
+		mbAddVert(mb, c[0], c[1], c[2]);
+		mbAddTri(mb, first, first + 1, first + 2);
+
+		if (nrm[1] <= -RD_CEIL_MINDOWN) {
+			ctx->numdown++;
+			ctx->sumdown += (a[1] + bb[1] + c[1]) / 3.0f;
+		} else {
+			ctx->numwall++;
+		}
+	} else if (batchtype == RD_VTXBATCHTYPE_OPA && rdRenderUpUncovered(a, bb, c)) {
+		// a drawn floor with no collision floor of the game's
+		s32 first = mb->numverts;
+
+		mbAddVert(mb, a[0], a[1], a[2]);
+		mbAddVert(mb, bb[0], bb[1], bb[2]);
+		mbAddVert(mb, c[0], c[1], c[2]);
+		mbAddTri(mb, first, first + 1, first + 2);
+		ctx->numupadded++;
+	} else {
+		ctx->numup++;
+		ctx->sumup += (a[1] + bb[1] + c[1]) / 3.0f;
+	}
+}
+
+static void ragdollAddRoomCeiling(struct meshbuilder *mb, s32 roomnum)
+{
+	struct rdceilctx ctx = { mb };
+
+	mbReset(mb);
+	rdForEachRenderTri(roomnum, rdCeilingTri, &ctx);
 
 	if (mb->numtris > 0) {
 		pdphysLevelAddRoomGroup(roomnum, RD_GROUP_RENDER, mb->verts, mb->numverts, mb->indices, mb->numtris);
 		g_RdCeilingTris += mb->numtris;
 	}
 
-	if (numpassable > 0) {
-		sysLogPrintf(LOG_NOTE, "PHYSICS: room %d: %d translucent render tris the player can walk through left out (light beams)", roomnum, numpassable);
+	if (ctx.numpassable > 0) {
+		sysLogPrintf(LOG_NOTE, "PHYSICS: room %d: %d translucent render tris the player can walk through left out (light beams)", roomnum, ctx.numpassable);
 	}
 
 	g_RdCeilingRooms++;
 
 	if (g_RdCeilingRooms <= 3) {
-		sysLogPrintf(LOG_NOTE, "PHYSICS: room %d render geometry: %d ceiling tris (avg y %.0f), %d wall tris added; %d up-facing skipped (avg y %.0f), room y %.0f..%.0f",
-				roomnum, numdown, numdown ? sumdown / numdown : 0.0f, numwall, numup, numup ? sumup / numup : 0.0f,
+		sysLogPrintf(LOG_NOTE, "PHYSICS: room %d render geometry: %d ceiling tris (avg y %.0f), %d wall tris added, %d floor tris without collision added; %d up-facing skipped (avg y %.0f), room y %.0f..%.0f",
+				roomnum, ctx.numdown, ctx.numdown ? ctx.sumdown / ctx.numdown : 0.0f, ctx.numwall, ctx.numupadded, ctx.numup, ctx.numup ? ctx.sumup / ctx.numup : 0.0f,
 				g_Rooms[roomnum].bbmin[1], g_Rooms[roomnum].bbmax[1]);
 	}
 }
@@ -408,7 +481,8 @@ s32 g_RdInvisibleTiles = 0;
 s32 g_RdInvisLowered = 0; // partly drawn walls cut down to what's drawn (railings)
 static s16 *g_RdInvisDropped = NULL; // per room: walls dropped at the last check, -1 = not checked yet
 static u32 *g_RdInvisSig = NULL;     // per room: signature of the walls built at the last check
-static s32 g_RdRoomArraysCount = 0;   // entries in g_RdCeilingDone, g_RdInvisDropped and g_RdInvisSig
+static u8 *g_RdPitPending = NULL;    // per room: the pit check waits for the rooms around it
+static s32 g_RdRoomArraysCount = 0;   // entries in g_RdCeilingDone, g_RdInvisDropped, g_RdInvisSig and g_RdPitPending
 
 void rdFreeRoomArrays(void)
 {
@@ -418,6 +492,8 @@ void rdFreeRoomArrays(void)
 	g_RdInvisDropped = NULL;
 	free(g_RdInvisSig);
 	g_RdInvisSig = NULL;
+	free(g_RdPitPending);
+	g_RdPitPending = NULL;
 	g_RdRoomArraysCount = 0;
 }
 
@@ -433,6 +509,7 @@ bool rdEnsureRoomArrays(void)
 	u8 *ceil;
 	s16 *dropped;
 	u32 *sig;
+	u8 *pit;
 	s32 i;
 
 	if (g_TileNumRooms > want) {
@@ -441,7 +518,7 @@ bool rdEnsureRoomArrays(void)
 
 	want++;
 
-	if (want <= old && g_RdCeilingDone && g_RdInvisDropped && g_RdInvisSig) {
+	if (want <= old && g_RdCeilingDone && g_RdInvisDropped && g_RdInvisSig && g_RdPitPending) {
 		return true;
 	}
 
@@ -451,8 +528,10 @@ bool rdEnsureRoomArrays(void)
 	if (dropped) g_RdInvisDropped = dropped;
 	sig = realloc(g_RdInvisSig, want * sizeof(u32));
 	if (sig) g_RdInvisSig = sig;
+	pit = realloc(g_RdPitPending, want * sizeof(u8));
+	if (pit) g_RdPitPending = pit;
 
-	if (!ceil || !dropped || !sig) {
+	if (!ceil || !dropped || !sig || !pit) {
 		rdFreeRoomArrays();
 		return false;
 	}
@@ -461,6 +540,7 @@ bool rdEnsureRoomArrays(void)
 		g_RdCeilingDone[i] = 0;
 		g_RdInvisDropped[i] = -1; // not checked
 		g_RdInvisSig[i] = 0;
+		g_RdPitPending[i] = 0;
 	}
 
 	g_RdRoomArraysCount = want;
@@ -546,72 +626,20 @@ static void rdTriListAdd(struct rdtrilist *list, const f32 *a, const f32 *b, con
 	}
 }
 
-/**
- * Every rendered triangle of a loaded room (opaque and translucent, any
- * direction), parsed like ragdollAddRoomCeiling.
- */
+static void rdGatherTri(f32 *a, f32 *b, f32 *c, s32 batchtype, void *list)
+{
+	rdTriListAdd(list, a, b, c);
+}
+
+// Every rendered triangle of a loaded room (opaque and translucent, any direction)
 static void rdGatherRenderTris(s32 roomnum, struct rdtrilist *list)
 {
-	struct vtxbatch *batch;
-	f32 slots[16][3];
-	s32 b;
-
 	if (roomnum <= 0 || roomnum >= g_Vars.roomcount || !g_Rooms[roomnum].loaded240
 			|| !g_Rooms[roomnum].gfxdata || !g_Rooms[roomnum].vtxbatches) {
 		return;
 	}
 
-	batch = g_Rooms[roomnum].vtxbatches;
-
-	for (b = 0; b < g_Rooms[roomnum].numvtxbatches; b++, batch++) {
-		Gfx *iter;
-		Vtx *vtx;
-		s32 n, k;
-
-		if (batch->gdl == NULL) {
-			continue;
-		}
-
-		vtx = bgFindVerticesForGdl(roomnum, batch->gdl);
-
-		if (vtx == NULL) {
-			continue;
-		}
-
-		iter = &batch->gdl[batch->gbicmdindex];
-
-		if (iter->dma.cmd != G_VTX) {
-			continue;
-		}
-
-		vtx = (Vtx *)((UNSEGADDR(iter->words.w1) & 0xffffff) + (uintptr_t) vtx);
-		n = (((u32) iter->bytes[GFX_W0_BYTE(1)] >> 4) & 0xf) + 1;
-
-		for (k = 0; k < n && k < 16; k++) {
-			slots[k][0] = g_BgRooms[roomnum].pos.x + vtx[k].x;
-			slots[k][1] = g_BgRooms[roomnum].pos.y + vtx[k].y;
-			slots[k][2] = g_BgRooms[roomnum].pos.z + vtx[k].z;
-		}
-
-		for (iter++; iter->dma.cmd != G_VTX && iter->dma.cmd != G_ENDDL; iter++) {
-			s32 tris[4][3];
-			s32 numtris = rdGdlTris(iter, tris);
-			s32 t;
-
-
-			for (t = 0; t < numtris; t++) {
-				if (tris[t][0] == 0 && tris[t][1] == 0 && tris[t][2] == 0) {
-					continue;
-				}
-
-				if (tris[t][0] >= n || tris[t][1] >= n || tris[t][2] >= n) {
-					continue;
-				}
-
-				rdTriListAdd(list, slots[tris[t][0]], slots[tris[t][1]], slots[tris[t][2]]);
-			}
-		}
-	}
+	rdForEachRenderTri(roomnum, rdGatherTri, list);
 }
 
 /**
@@ -1316,14 +1344,8 @@ static f32 rdPolyVisibleFrac(const struct rdtrigrid *grid, const struct rdtrilis
 
 	for (i = 1; i + 1 < n; i++) {
 		f32 *a = v[0], *b = v[i], *c = v[i + 1];
-		f32 e1[3], e2[3], cr[3], area;
-
-		rdVecSub(b, a, e1);
-		rdVecSub(c, a, e2);
-		cr[0] = e1[1] * e2[2] - e1[2] * e2[1];
-		cr[1] = e1[2] * e2[0] - e1[0] * e2[2];
-		cr[2] = e1[0] * e2[1] - e1[1] * e2[0];
-		area = rdVecLen(cr) * 0.5f;
+		f32 cr[3];
+		f32 area = triCross(a, b, c, cr) * 0.5f;
 
 		if (area < 1.0f) {
 			continue;
@@ -1555,6 +1577,162 @@ static void ragdollDropInvisibleWalls(s32 roomnum)
 	}
 }
 
+#define RD_PITFLOOR_BELOW 200.0f // a room's collision floor this far below all it draws: a pit's
+#define RD_PITFLOOR_NEAR  60.0f  // drawn floors this close above or below a collision floor show it
+#define RD_PITFLOOR_PROP  200.0f // objects this close to a collision floor may be what's drawn there
+
+/**
+ * Whether something drawn shows a collision floor: a drawn surface facing up or down (a
+ * floor, a ramp, steps) over it at about its height, or an object at it (a platform)
+ */
+static bool rdPitFloorShown(const f32 *a, const f32 *b, const f32 *c, const struct rdtrilist *list)
+{
+	f32 lo[3], hi[3];
+	struct prop *pp;
+	s32 i, k, lst;
+
+	for (k = 0; k < 3; k++) {
+		lo[k] = MIN(a[k], MIN(b[k], c[k]));
+		hi[k] = MAX(a[k], MAX(b[k], c[k]));
+	}
+
+	for (i = 0; i < list->num; i++) {
+		const struct rdtri *t = &list->tris[i];
+		f32 e1[3], e2[3], nx, ny, nz;
+
+		if (t->max[1] < lo[1] - RD_PITFLOOR_NEAR || t->min[1] > hi[1] + RD_PITFLOOR_NEAR
+				|| t->max[0] < lo[0] - 20.0f || t->min[0] > hi[0] + 20.0f
+				|| t->max[2] < lo[2] - 20.0f || t->min[2] > hi[2] + 20.0f) {
+			continue;
+		}
+
+		for (k = 0; k < 3; k++) {
+			e1[k] = t->v[1][k] - t->v[0][k];
+			e2[k] = t->v[2][k] - t->v[0][k];
+		}
+
+		nx = e1[1] * e2[2] - e1[2] * e2[1];
+		ny = e1[2] * e2[0] - e1[0] * e2[2];
+		nz = e1[0] * e2[1] - e1[1] * e2[0];
+
+		if (ny * ny > 0.25f * (nx * nx + ny * ny + nz * nz)) {
+			return true;
+		}
+	}
+
+	for (lst = 0; lst < 2; lst++) {
+		for (pp = lst ? g_Vars.pausedprops : g_Vars.activeprops; pp && (lst || pp != g_Vars.pausedprops); pp = pp->next) {
+			if (pp->type == PROPTYPE_OBJ
+					&& pp->pos.x > lo[0] - RD_PITFLOOR_PROP && pp->pos.x < hi[0] + RD_PITFLOOR_PROP
+					&& pp->pos.y > lo[1] - RD_PITFLOOR_PROP && pp->pos.y < hi[1] + RD_PITFLOOR_PROP
+					&& pp->pos.z > lo[2] - RD_PITFLOOR_PROP && pp->pos.z < hi[2] + RD_PITFLOOR_PROP) {
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
+/**
+ * Collision floors with nothing drawn at them (a pit's bottom, which the game uses to catch
+ * whoever falls: Cradle's) aren't floors for the bodies: they fall through and are removed
+ * (ragdoll.c, below everything drawn there) instead of lying on nothing. Those far below
+ * all the room draws go once its geometry is loaded; the others once every room around it
+ * has been seen (what's drawn over a floor can belong to the next room): until then false.
+ */
+static bool ragdollDropPitFloors(s32 roomnum)
+{
+	static struct meshbuilder mbfloor, mbwall, mbkept;
+	static struct rdtrilist list;
+	struct geostats stats;
+	bool ready = true;
+	f32 limit;
+	s32 i;
+
+	if (roomnum <= 0 || roomnum >= g_TileNumRooms || roomnum >= g_Vars.roomcount
+			|| g_Rooms[roomnum].bbmin[1] >= g_Rooms[roomnum].bbmax[1]) {
+		return true;
+	}
+
+	// What's drawn around it (every room whose bounds touch this one), if all seen yet
+	list.num = 0;
+
+	for (i = 1; i < g_Vars.roomcount; i++) {
+		if (i == roomnum || rdRoomsOverlap(roomnum, i, 50.0f)) {
+			if (!g_Rooms[i].loaded240 && (g_RdRoomTris == NULL || i >= g_RdRoomTrisCount || g_RdRoomTris[i].max == 0)) {
+				ready = false;
+			}
+
+			rdAddRoomTris(i, &list);
+		}
+	}
+
+	limit = g_Rooms[roomnum].bbmin[1] - RD_PITFLOOR_BELOW;
+	memset(&stats, 0, sizeof(stats));
+	mbReset(&mbfloor);
+	mbReset(&mbwall);
+	mbReset(&mbkept);
+	ragdollBuildRoom(&mbfloor, &mbwall, roomnum, &stats);
+
+	for (i = 0; i < mbfloor.numtris; i++) {
+		const s32 *t = &mbfloor.indices[i * 3];
+		const f32 *a = &mbfloor.verts[t[0] * 3];
+		const f32 *b = &mbfloor.verts[t[1] * 3];
+		const f32 *c = &mbfloor.verts[t[2] * 3];
+
+		if (a[1] < limit && b[1] < limit && c[1] < limit) {
+			continue;
+		}
+
+		if (ready && !rdPitFloorShown(a, b, c, &list)) {
+			continue;
+		}
+
+		mbAddVert(&mbkept, a[0], a[1], a[2]);
+		mbAddVert(&mbkept, b[0], b[1], b[2]);
+		mbAddVert(&mbkept, c[0], c[1], c[2]);
+		mbAddTri(&mbkept, mbkept.numverts - 3, mbkept.numverts - 2, mbkept.numverts - 1);
+	}
+
+	if (mbkept.numtris < mbfloor.numtris) {
+		sysLogPrintf(LOG_NOTE, "PHYSICS: room %d: %d collision floor tris with nothing drawn at them (a pit's bottom) aren't floors for bodies",
+				roomnum, mbfloor.numtris - mbkept.numtris);
+		pdphysLevelRemoveRoomGroup(roomnum, RD_GROUP_FLOORS);
+
+		if (mbkept.numtris > 0) {
+			pdphysLevelAddRoomGroup(roomnum, RD_GROUP_FLOORS, mbkept.verts, mbkept.numverts, mbkept.indices, mbkept.numtris);
+		}
+	}
+
+	return ready;
+}
+
+// MOD: data folder mods - every room is being prepared in one go (clipcheck.c): the rooms
+// that dropped walls are checked again once at the end, not after every room
+static bool g_RdCeilBatch = false;
+
+void ragdollCeilingsBatch(s32 begin)
+{
+	s32 q;
+
+	g_RdCeilBatch = begin;
+
+	if (begin || g_RdCeilingDone == NULL || g_RdInvisDropped == NULL) {
+		return;
+	}
+
+	for (q = 1; q < g_Vars.roomcount && q < g_TileNumRooms; q++) {
+		if (g_RdInvisDropped[q] > 0) {
+			ragdollDropInvisibleWalls(q);
+		}
+
+		if (g_RdPitPending[q]) {
+			g_RdPitPending[q] = !ragdollDropPitFloors(q);
+		}
+	}
+}
+
 void ragdollUpdateCeilings(void)
 {
 	static struct meshbuilder mb;
@@ -1569,11 +1747,12 @@ void ragdollUpdateCeilings(void)
 		if (!g_RdCeilingDone[r] && g_Rooms[r].loaded240 && g_Rooms[r].gfxdata && g_Rooms[r].vtxbatches) {
 			g_RdCeilingDone[r] = 1;
 			ragdollAddRoomCeiling(&mb, r);
+			g_RdPitPending[r] = !ragdollDropPitFloors(r); // MOD: ragdoll physics - pits' bottoms
 			ragdollDropInvisibleWalls(r);
 
 			// Rooms around it that dropped walls get checked again with
 			// this room's surfaces included
-			if (g_RdInvisDropped) {
+			if (g_RdInvisDropped && !g_RdCeilBatch) {
 				s32 q;
 
 				for (q = 1; q < g_Vars.roomcount && q < g_TileNumRooms; q++) {
@@ -1583,6 +1762,14 @@ void ragdollUpdateCeilings(void)
 				}
 			}
 
+			done++;
+		}
+	}
+
+	// Rooms whose pit check waited for the rooms around them to be seen
+	for (r = 1; r < g_Vars.roomcount && done < RD_CEIL_ROOMSPERTICK; r++) {
+		if (g_RdPitPending[r]) {
+			g_RdPitPending[r] = !ragdollDropPitFloors(r);
 			done++;
 		}
 	}

@@ -16,7 +16,7 @@
 #include "lib/mtx.h"
 #include "data.h"
 #include "types.h"
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 #include "gravity.h" // MOD: gravity
 #endif
 
@@ -68,7 +68,7 @@ void beamCreate(struct beam *beam, s32 weaponnum, struct coord *from, struct coo
 		}
 
 		beam->dist = 0;
-	} else if (weaponnum == WEAPON_LASER || weaponnum == WEAPON_WATCHLASER) {
+	} else if (WEAPONKIND(weaponnum) == WEAPON_LASER || weaponnum == WEAPON_WATCHLASER) {
 		beam->speed = 0.25f * distance;
 		beam->mindist = 0.6f * distance;
 
@@ -162,7 +162,7 @@ void beamCreateForHand(s32 handnum)
 		struct beam *beam;
 		s32 weaponnum = bgunGetWeaponNum(handnum);
 
-		if (hand->gset.weaponnum == WEAPON_LASER && hand->gset.weaponfunc == FUNC_SECONDARY) {
+		if (WEAPONKIND(hand->gset.weaponnum) == WEAPON_LASER && (hand->gset.weaponfunc == FUNC_SECONDARY || MODWEAPONSTREAM(hand->gset.weaponnum))) {
 			weaponnum = -2;
 		}
 
@@ -405,7 +405,7 @@ Gfx *beamRender(Gfx *gdl, struct beam *beam, bool arg2, u8 arg3)
 			colours[0].word = 0xffffffff;
 		}
 
-		if (beam->weaponnum == WEAPON_LASER) {
+		if (WEAPONKIND(beam->weaponnum) == WEAPON_LASER) {
 			// Laser primary
 			sp130 = 50.0f;
 			texconfig = &g_TexLaserConfigs[0];
@@ -472,7 +472,7 @@ Gfx *beamRender(Gfx *gdl, struct beam *beam, bool arg2, u8 arg3)
 		sp118.f[1] *= sp130;
 		sp118.f[2] *= sp130;
 
-		if (beam->weaponnum == WEAPON_LASER) {
+		if (WEAPONKIND(beam->weaponnum) == WEAPON_LASER) {
 			vertices = gfxAllocateVertices(8);
 		} else {
 			vertices = gfxAllocateVertices(4);
@@ -567,7 +567,7 @@ Gfx *beamRender(Gfx *gdl, struct beam *beam, bool arg2, u8 arg3)
 					vertices[3].t = texconfig->height * 32;
 					vertices[3].colour = 0;
 
-					if (beam->weaponnum == WEAPON_LASER) {
+					if (WEAPONKIND(beam->weaponnum) == WEAPON_LASER) {
 						f14 = campos->f[0] - sp138.f[0];
 						f16 = campos->f[1] - sp138.f[1];
 						f18 = campos->f[2] - sp138.f[2];
@@ -627,7 +627,7 @@ Gfx *beamRender(Gfx *gdl, struct beam *beam, bool arg2, u8 arg3)
 					gDPSetCombineMode(gdl++, G_CC_BLENDIA, G_CC_BLENDIA);
 					gSPColor(gdl++, osVirtualToPhysical(colours), 1);
 
-					if (beam->weaponnum == WEAPON_LASER) {
+					if (WEAPONKIND(beam->weaponnum) == WEAPON_LASER) {
 						texSelect(&gdl, &g_TexGroup03Configs[0], 4, arg2, 2, true, NULL);
 
 						gSPVertex(gdl++, osVirtualToPhysical(vertices), 8, 0);
@@ -762,6 +762,15 @@ void casingCreateForHand(s32 handnum, f32 ground, Mtxf *mtx)
 
 	mtx4Copy(mtx, &spec);
 
+#ifndef PLATFORM_N64
+	// MOD: left-handed - the gun's matrices are mirrored (bgun0f0a5550): the casing takes the
+	// matrix unmirrored (its own x flipped), else it was drawn inside out. Where it's thrown
+	// (mtx below) stays mirrored, to the left-handed gun's side.
+	if (bgunPlayerIsLeftHanded(g_Vars.currentplayernum)) {
+		mtx00015e24(-1, &spec);
+	}
+#endif
+
 	modeldef = bgunGetCartModeldef();
 
 	if (modeldef != NULL) {
@@ -804,7 +813,7 @@ void casingCreateForHand(s32 handnum, f32 ground, Mtxf *mtx)
 			sp5c = ((s32)((rngRandom() >> 24) * magic) >> 10) + magic;
 			f0 = (rngRandom() % sp5c) / PALUP((f32) (OS_CPU_COUNTER / 60));
 
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 			newyspeed = casing->speed.y - f0 * 0.2777778f * gravityScale(); // MOD: gravity
 #else
 			newyspeed = casing->speed.y - f0 * 0.2777778f;
@@ -832,7 +841,11 @@ void casingCreateForHand(s32 handnum, f32 ground, Mtxf *mtx)
 
 			casing->speed.z = 0.0f;
 
-			if (weaponnum == WEAPON_DY357MAGNUM || weaponnum == WEAPON_DY357LX) {
+			if (weaponnum == WEAPON_DY357MAGNUM || weaponnum == WEAPON_DY357LX
+#ifdef PD_MODS
+					|| modweaponsIsRevolver(weaponnum) // MOD: mods - another game's revolver: they drop out of it
+#endif
+					) {
 				casing->speed.x = 0.0f;
 				casing->speed.y = 0.0f;
 				casing->speed.z = -1.0f;
@@ -865,7 +878,7 @@ void casingCreateForHand(s32 handnum, f32 ground, Mtxf *mtx)
 			sp4c = ((s32) ((rngRandom() >> 24) * magic) >> 10) + magic;
 			f0 = (rngRandom() % sp4c) / PALUP((f32) (OS_CPU_COUNTER / 60));
 
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 			newyspeed = casing->speed.y - f0 * 0.2777778f * gravityScale(); // MOD: gravity
 #else
 			newyspeed = casing->speed.y - f0 * 0.2777778f;
@@ -955,6 +968,11 @@ void casingsRender(Gfx **gdlptr)
 		struct casing *end = g_Casings + ARRAYCOUNT(g_Casings);
 		struct casing *casing = g_Casings;
 
+#ifndef PLATFORM_N64
+		// MOD: two-sided casings - both faces drawn: thin casings showed through at some angles
+		gSPSetExtraGeometryModeEXT((*gdlptr)++, G_NO_CULLING_EXT);
+#endif
+
 		while (casing < end) {
 			if (casing->modeldef) {
 				casingRender(casing, gdlptr);
@@ -962,6 +980,10 @@ void casingsRender(Gfx **gdlptr)
 
 			casing++;
 		}
+
+#ifndef PLATFORM_N64
+		gSPClearExtraGeometryModeEXT((*gdlptr)++, G_NO_CULLING_EXT);
+#endif
 	}
 }
 

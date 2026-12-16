@@ -51,6 +51,10 @@
 #include "lib/libc/ll.h"
 #include "data.h"
 #include "types.h"
+#ifndef PLATFORM_N64
+#include "system.h" // MOD: body awareness - log
+#include "modweapons.h" // MOD: Enemy GoldenEye Weapons
+#endif
 
 /**
  * @cmd 0000
@@ -384,6 +388,33 @@ bool aiKneel(void)
 	return false;
 }
 
+#ifndef PLATFORM_N64
+/**
+ * MOD: body awareness - outside cutscenes a solo player has no body in the
+ * original (it's removed when the cutscene ends), so a level's AI animating or
+ * arming the player then did nothing. With the body kept (the first person
+ * view, a ragdoll) it showed: an intro's AI that keeps running after the intro
+ * ran to its end looped the player's animation and gun every frame (Horseshoe
+ * Valley). As in the original, such commands leave the kept body alone.
+ */
+static bool chraiIsKeptPlayerBody(struct chrdata *chr, const char *what, s32 num)
+{
+	static s32 logged = 0;
+
+	if (chr && chr->model && chr->prop && chr->prop->type == PROPTYPE_PLAYER
+			&& !g_Vars.in_cutscene && g_Vars.tickmode != TICKMODE_CUTSCENE && !g_Vars.mplayerisrunning) {
+		if (logged < 4) {
+			logged++;
+			sysLogPrintf(LOG_NOTE, "AI: %s (0x%x) for the player outside a cutscene ignored: the player has no body then", what, num);
+		}
+
+		return true;
+	}
+
+	return false;
+}
+#endif
+
 /**
  * @cmd 000b
  */
@@ -414,6 +445,12 @@ bool aiChrDoAnimation(void)
 	} else {
 		fendframe = endframe;
 	}
+
+#ifndef PLATFORM_N64
+	if (chraiIsKeptPlayerBody(chr, "an animation", anim_id)) { // MOD: body awareness
+		chr = NULL;
+	}
+#endif
 
 	if (chr && chr->model) {
 		f32 speed = 1.0f / (s32)cmd[11];
@@ -2085,6 +2122,12 @@ bool aiIfChrHasWeaponEquipped(void)
 		if (bgunGetWeaponNum(HAND_RIGHT) == cmd[3]) {
 			passes = true;
 		}
+#if defined(PD_MODS) && !defined(PLATFORM_N64)
+		// MOD: Enemy GoldenEye Weapons - or its counterpart
+		if (bgunGetWeaponNum(HAND_RIGHT) == modweaponsEnemyClassicNum(cmd[3])) {
+			passes = true;
+		}
+#endif
 
 		setCurrentPlayerNum(prevplayernum);
 	}
@@ -2334,6 +2377,7 @@ bool aiGiveObjectToChr(void)
 			propExecuteTickOperation(obj->prop, something);
 			playernum = playermgrGetPlayerNumByProp(chr->prop);
 			obj2->hidden = (playernum << 28) | (obj2->hidden & 0x0fffffff);
+			OBJSETOWNERHI(obj2, playernum); // MOD: 32 simulants - the owner's high bits
 			setCurrentPlayerNum(prevplayernum);
 		} else {
 			if (obj->prop->parent) {
@@ -3838,6 +3882,7 @@ bool aiPrint(void)
 
 	len = chraiGetCommandLength(g_Vars.ailist, g_Vars.aioffset);
 
+
 	g_Vars.aioffset += len;
 
 	return false;
@@ -4221,6 +4266,15 @@ bool aiTryEquipWeapon(void)
 				break;
 			}
 		} else {
+#if defined(PD_MODS) && !defined(PLATFORM_N64)
+			// MOD: Enemy GoldenEye Weapons - GoldenEye X's counterpart
+			s32 classicmodel;
+			s32 classicnum = modweaponsEnemyClassicChr(cmd[4], &classicmodel);
+
+			if (classicnum) {
+				prop = chrGiveWeapon(g_Vars.chrdata, classicmodel >= 0 ? classicmodel : model, classicnum, flags);
+			} else
+#endif
 			prop = chrGiveWeapon(g_Vars.chrdata, model, cmd[4], flags);
 		}
 	}
@@ -4461,6 +4515,7 @@ bool aiSpeak(void)
 	if (text && !sndIsFiltered(audio_id)) {
 		hudmsgCreateAsSubtitle(text, HUDMSGTYPE_INGAMESUBTITLE, cmd[8], channelnum);
 	}
+
 
 	setCurrentPlayerNum(prevplayernum);
 
@@ -5419,7 +5474,13 @@ bool aiChrDrawWeapon(void)
 		u32 prevplayernum = g_Vars.currentplayernum;
 		u32 playernum = playermgrGetPlayerNumByProp(chr->prop);
 		setCurrentPlayerNum(playernum);
+#if defined(PD_MODS) && !defined(PLATFORM_N64)
+		// MOD: Enemy GoldenEye Weapons - a weapon a level draws for the player (Villa's sniper
+		// rifle): its counterpart, the one given
+		bgunEquipWeapon2(0, modweaponsEnemyClassicNum((s8)cmd[3]));
+#else
 		bgunEquipWeapon2(0, (s8)cmd[3]);
+#endif
 		bgunEquipWeapon2(1, 0);
 		setCurrentPlayerNum(prevplayernum);
 	}
@@ -5441,7 +5502,11 @@ bool aiChrDrawWeaponInCutscene(void)
 		u32 prevplayernum = g_Vars.currentplayernum;
 		u32 playernum = playermgrGetPlayerNumByProp(chr->prop);
 		setCurrentPlayerNum(playernum);
+#if defined(PD_MODS) && !defined(PLATFORM_N64)
+		bgunEquipWeapon(modweaponsEnemyClassicNum((s8)cmd[3])); // MOD: Enemy GoldenEye Weapons
+#else
 		bgunEquipWeapon((s8)cmd[3]);
+#endif
 		setCurrentPlayerNum(prevplayernum);
 	}
 
@@ -9402,8 +9467,22 @@ bool aiChrSetCutsceneWeapon(void)
 {
 	u8 *cmd = g_Vars.ailist + g_Vars.aioffset;
 	struct chrdata *chr = chrFindById(g_Vars.chrdata, cmd[2]);
-	s32 model_id = playermgrGetModelOfWeapon(cmd[3]);
-	s32 fallback_model_id = playermgrGetModelOfWeapon(cmd[4]);
+#if defined(PD_MODS) && !defined(PLATFORM_N64)
+	// MOD: Enemy GoldenEye Weapons - the weapon held in the cutscene is the counterpart too
+	s32 weap3 = cmd[3] == 0xff ? 0xff : modweaponsEnemyClassicNum(cmd[3]);
+	s32 weap4 = cmd[4] == 0xff ? 0xff : modweaponsEnemyClassicNum(cmd[4]);
+#else
+	s32 weap3 = cmd[3];
+	s32 weap4 = cmd[4];
+#endif
+	s32 model_id = playermgrGetModelOfWeapon(weap3);
+	s32 fallback_model_id = playermgrGetModelOfWeapon(weap4);
+
+#ifndef PLATFORM_N64
+	if (chraiIsKeptPlayerBody(chr, "a cutscene weapon", cmd[3])) { // MOD: body awareness
+		chr = NULL;
+	}
+#endif
 
 	if (chr) {
 		if (cmd[3] == 0xff) {
@@ -9432,7 +9511,7 @@ bool aiChrSetCutsceneWeapon(void)
 				}
 			} else {
 				if (chr->weapons_held[0] == NULL && chr->weapons_held[1] == NULL && fallback_model_id >= 0) {
-					weaponCreateForChr(chr, fallback_model_id, cmd[4], 0, NULL, NULL);
+					weaponCreateForChr(chr, fallback_model_id, weap4, 0, NULL, NULL);
 				}
 			}
 		} else {
@@ -9440,11 +9519,11 @@ bool aiChrSetCutsceneWeapon(void)
 			weaponDeleteFromChr(chr, HAND_RIGHT);
 
 			if (model_id >= 0) {
-				weaponCreateForChr(chr, model_id, cmd[3], 0, NULL, NULL);
+				weaponCreateForChr(chr, model_id, weap3, 0, NULL, NULL);
 			}
 
 			if (fallback_model_id >= 0) {
-				weaponCreateForChr(chr, fallback_model_id, cmd[4], OBJFLAG_WEAPON_LEFTHANDED, NULL, NULL);
+				weaponCreateForChr(chr, fallback_model_id, weap4, OBJFLAG_WEAPON_LEFTHANDED, NULL, NULL);
 			}
 		}
 	}
@@ -9855,6 +9934,11 @@ bool aiRemoveWeaponFromInventory(void)
 {
 	u8 *cmd = g_Vars.ailist + g_Vars.aioffset;
 	invRemoveItemByNum(cmd[2]);
+#if defined(PD_MODS) && !defined(PLATFORM_N64)
+	if (modweaponsEnemyClassicNum(cmd[2]) != cmd[2]) {
+		invRemoveItemByNum(modweaponsEnemyClassicNum(cmd[2])); // MOD: Enemy GoldenEye Weapons - its counterpart
+	}
+#endif
 	g_Vars.aioffset += 3;
 
 	return false;

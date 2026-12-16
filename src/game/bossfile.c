@@ -20,6 +20,9 @@
 #include "lib/snd.h"
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modloader.h" // MOD: mods - music.ini
+#endif
 
 u8 var800a22d0[0x5b];
 u8 g_AltTitleUnlocked;
@@ -131,9 +134,18 @@ void bossfileLoad(void)
 			g_BossFile.tracknum = tracknum;
 		}
 
+#ifdef PD_MODS
+		// MOD: mods - the game's 48 tracks' bits here; the others (and a track past them) in music.ini
+		for (i = 0; i < MPTRACKS_SAVED / 8; i++) {
+			g_BossFile.multipletracknums[i] = savebufferReadBits(&buffer, 8);
+		}
+
+		modloaderMusicLoad(&g_BossFile.tracknum, g_BossFile.multipletracknums, ARRAYCOUNT(g_BossFile.multipletracknums));
+#else
 		for (i = 0; i < ARRAYCOUNT(g_BossFile.multipletracknums); i++) {
 			g_BossFile.multipletracknums[i] = savebufferReadBits(&buffer, 8);
 		}
+#endif
 
 		g_BossFile.usingmultipletunes = savebufferReadBits(&buffer, 1);
 		g_AltTitleUnlocked = savebufferReadBits(&buffer, 1);
@@ -169,6 +181,21 @@ void bossfileSave(void)
 		savebufferWriteString(&buffer, g_BossFile.teamnames[i]);
 	}
 
+#ifdef PD_MODS
+	// MOD: mods - a track past the game's 48 is saved as random (it's kept in music.ini), and the
+	// game's 48 tracks' bits only
+	if (g_BossFile.tracknum < 0 || g_BossFile.tracknum >= MPTRACKS_SAVED) {
+		savebufferOr(&buffer, 0xff, 8);
+	} else {
+		savebufferOr(&buffer, g_BossFile.tracknum, 8);
+	}
+
+	for (i = 0; i < MPTRACKS_SAVED / 8; i++) {
+		savebufferOr(&buffer, g_BossFile.multipletracknums[i], 8);
+	}
+
+	modloaderMusicSave(g_BossFile.tracknum, g_BossFile.multipletracknums, ARRAYCOUNT(g_BossFile.multipletracknums));
+#else
 	if (g_BossFile.tracknum == -1) {
 		savebufferOr(&buffer, 0xff, 8);
 	} else {
@@ -178,6 +205,7 @@ void bossfileSave(void)
 	for (i = 0; i < ARRAYCOUNT(g_BossFile.multipletracknums); i++) {
 		savebufferOr(&buffer, g_BossFile.multipletracknums[i], 8);
 	}
+#endif
 
 	savebufferOr(&buffer, g_BossFile.usingmultipletunes, 1);
 	savebufferOr(&buffer, g_AltTitleUnlocked, 1);

@@ -5,6 +5,7 @@
 #include "game/game_00b820.h"
 #include "game/playerreset.h"
 #include "game/body.h"
+#include "game/chr.h"
 #include "game/setuputils.h"
 #include "bss.h"
 #include "lib/memp.h"
@@ -123,8 +124,22 @@ void stageAllocateBgChrs(void)
 		}
 	}
 
+#ifndef PLATFORM_N64
+	{
+		// MOD: chr lists - room for every chr slot (each in every team, all in one squadron)
+		extern s32 g_TeamListLen;
+		extern s32 g_SquadronListLen;
+		const s32 teamlen = MAX_TEAMS + MAX_TEAMS * (chrsGetNumSlots() + 1);
+		const s32 squadlen = MAX_SQUADRONS * 2 + chrsGetNumSlots();
+		g_TeamListLen = teamlen > (MAX_CHRSPERTEAM + 1) * MAX_TEAMS ? teamlen : (MAX_CHRSPERTEAM + 1) * MAX_TEAMS;
+		g_SquadronListLen = squadlen > (MAX_CHRSPERSQUADRON + 1) * MAX_SQUADRONS ? squadlen : (MAX_CHRSPERSQUADRON + 1) * MAX_SQUADRONS;
+		g_TeamList = mempAlloc(ALIGN16(g_TeamListLen * sizeof(s16)), MEMPOOL_STAGE);
+		g_SquadronList = mempAlloc(ALIGN16(g_SquadronListLen * sizeof(s16)), MEMPOOL_STAGE);
+	}
+#else
 	g_TeamList = mempAlloc((MAX_CHRSPERTEAM + 1) * MAX_TEAMS * sizeof(s16), MEMPOOL_STAGE);
 	g_SquadronList = mempAlloc((MAX_CHRSPERSQUADRON + 1) * MAX_SQUADRONS * sizeof(s16), MEMPOOL_STAGE);
+#endif
 }
 
 void stageLoadAllAilistModels(void)

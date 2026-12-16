@@ -22,9 +22,16 @@ void bodiesReset(s32 stagenum)
 	s32 whichteamlist = 1;
 	s32 index;
 
+#ifdef PD_MODS
+	// MOD: All in One - the All in One Mod's come after the game's list end (an empty entry)
+	for (i = 0; i < NUM_HEADSBODIES; i++) {
+		g_HeadsAndBodies[i].modeldef = NULL;
+	}
+#else
 	for (i = 0; g_HeadsAndBodies[i].filenum != 0; i++) {
 		g_HeadsAndBodies[i].modeldef = NULL;
 	}
+#endif
 
 	var80062c80 = rngRandom() % g_NumBondBodies;
 	var80062b14 = 0;

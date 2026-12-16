@@ -1,0 +1,301 @@
+MAKING MODS
+===========
+(For players, the mods folder's README.txt is all that's needed.)
+
+Put this "mods" folder next to the game's exe (or in the folder you start the
+game from). Every folder inside it with a mod.ini is a mod, loaded when the
+game starts (a folder with only a ROM patch or a Setup Editor project in it
+works too, see below). To remove a mod, delete its folder, move it out, or set
+"enabled = 0" in its mod.ini. A folder whose name starts with "_" is skipped.
+If the mods folder has no mods but a "mods" folder in it (one unpacked
+into the other), the mods are looked for in that one.
+
+Mods never replace the game's own levels or files. A custom level gets one of
+the game's unused stage slots (more are added when those run out, up to 200
+custom levels in all) and shows up
+on the "Custom Missions" page next to Mission Select (push left or right in
+the mission list). It can be played in solo, co-op and counter-op. Custom
+levels unlock nothing. Their best times and co-op completions are kept apart
+from the game's save, in modrecords.ini in the save folder (one section per
+mod folder; deleting it clears only these).
+
+
+mod.ini
+-------
+
+  [mod]
+  name = My Level            ; shown in the log
+  author = Me
+  enabled = 1
+
+  [stage]
+  base = 0x30                ; the stage the level is built on (0x30 = Defection)
+  setup = setup.bin          ; the level's setup file, in this folder
+  bg = bg.bin                ; optional: the level's own geometry (a BG file),
+  tiles = tiles.bin          ;   its collision
+  pads = pads.bin            ;   and its pads and AI navigation
+  slot = auto                ; or one of the unused stage numbers: 0x24, 0x2b, 0x28
+  name = Tower Lockdown      ; mission list, first line (up to 40 characters)
+  subtitle = The Roof        ; mission list, second line
+  title = Tower Lockdown: The Roof       ; briefing, pause menu, end screen
+  music = 58                 ; optional: the level's music, its X music (alarms,
+  xmusic = 58                ;   the big fights) and its background sound, as the
+  ambient = 8                ;   game's sequence numbers (below); -1 = none
+  camspy_min_height = 30     ; optional: how low the CamSpy goes (the game's 80)
+
+  [intro]                    ; optional: an intro made of the base stage's cutscene
+  camera = x y z             ;   animations: the camera stays here,
+  target = x y z             ;   looking at this point,
+  fov = 60                   ;   with this field of view
+  face = x y z               ; the player faces this point when the camera moves in
+  anim = 0x156 x y z         ; moves a cutscene animation (its positions are absolute,
+  anim = 0x10d x y z         ;   made for a place in the base stage) by x y z; one
+                             ;   line per animation, up to 8
+
+  [text]
+  0 = ...                    ; the level's own text: 0 to 255, "\n" for a new line
+
+The level is played on its base stage, so the sky, lighting and everything
+else tied to that stage are the base stage's (the music too, unless the
+mod.ini sets it). Music numbers: 9 Defection, 15 G5 Building, 46 G5 Building
+intro, 58 Dark Combat, 59 Skedar Mystery, 61 CI Operative, 62 dataDyne Action,
+63 Maian Tears, 64 Alien Conflict (the list: src/assets/<rom>/sequences.json,
+in order from 0). Without bg, tiles and pads it also uses the base stage's
+geometry; with them, its own (all three go together: the pads and collision
+must match the rooms). Its textures are the base stage's.
+
+Geometry is built with tools/modlevel in the source (see its README.txt):
+rooms described in Python, with the base stage's textures, windows, stairs,
+doors and pieces copied from the original level.
+
+
+Setup files
+-----------
+
+A setup file holds a level's objects, characters, objectives, patrol paths and
+AI scripts, in the game's format. Write it as C like the game's own setups
+(src/setups/*.c in the source) and build it with
+
+  tools/modsetup/build_setup.sh <setup.c> <setup.bin>
+
+(needs clang and ld.lld, and a normal build of the game first). In the source,
+MODTEXT(n) is line n of the mod's [text] section. The "struct stagesetup
+setup" must be the first thing in the file. Background AI lists (0x1000 and
+up) must not use the same number as a counter-op list minus 0x400 (0x1001 and
+0x1401 share a slot). A level starts in cutscene mode (no gun, no firing)
+until a script runs enter_firstperson: without an intro cutscene, use a
+background list that does just that. An intro made of the base stage's
+cutscene shots plays them one after the other, each moved by the mod.ini's
+[intro] anim lines and framed by its camera.
+
+
+Perfect Gold Setup Editor projects
+----------------------------------
+
+A custom level's files are in the formats SubDrag's Perfect Gold Setup Editor
+keeps a level in: setup, pads and clipping (tiles) as the game's but not
+zipped, and the BG file as in the ROM. So a mod folder can be an editor
+project (.pgproj).
+
+  - Start the game once with the mod in place: it writes the path of its own
+    ROM into the project (the editor reads textures and objects from it).
+  - Drop the .pgproj on the editor (or open it from the command line).
+  - Edit the setup, or the rooms: File > Save as Project + Reexport Rooms
+    writes the rooms out as models to edit in Blender or any 3D program, and
+    the editor's level import puts them back.
+  - Save the project into the same folder, under the same name (or delete the
+    old .pgproj, or name the one to use with "project = X.pgproj" in [stage]).
+    The game loads the files the project names (setup.set, pads.pad,
+    clipping.clp, bgfile.bgf...) instead of the ones in mod.ini.
+
+A folder with a .pgproj and no mod.ini is a mod too: its level is named after
+the project, and its stage (selectLevelFile, a row in the stage table) is the
+base stage. The editor's own "inject into ROM" and xdelta tools work on the
+same project and put the level where its base stage is.
+
+
+ROM patches (xdelta)
+--------------------
+
+ROM hacks are usually shared as xdelta files: a patch from the original ROM
+(NTSC 1.1, the one the game uses) to the hacked ROM. Put the .xdelta in the
+mods folder (on its own, or in a folder of its own, with or without a
+mod.ini). The game applies it in memory when it starts and compares the
+patched ROM with its own, file by file; the ROM on disk is never changed.
+Only what the patch changes is kept in memory (from a few KB to a few MB).
+
+  - Every single-player level the patch changes becomes a custom level on the
+    Custom Missions page, with its own stage slot and records, named as in the
+    patched ROM (for example "Suburb - Entrance"), with the patch's picture
+    in the mission list if it changes the base stage's. The original level
+    stays as it is.
+  - A patch without a mod.ini gets one, written by the game from what the
+    patch holds: its levels' names, the ROM files it was made from and to,
+    what it changes and what isn't supported. A patch put straight into the
+    mods folder is first moved into a folder of its own (mods/<name>/). The
+    game never rewrites a mod.ini, so edit it freely.
+  - While one of its levels is played, the rest of what it changes is used
+    too: the level's text (objectives, briefing, messages) and voice lines,
+    models, textures (changed and new ones), animations (its cutscenes),
+    music and the music's instruments. Other levels never see any of it.
+    Animations may be bigger than the game's own (a new gun's reload). Some
+    hacks' tools re-encode every animation: the ones that only differ in their
+    encoding are left as the game's, and the log names the ones really
+    changed.
+  - Some hacks ship several levels (a later part of a hack often includes the
+    earlier ones). The same level from two patches is listed once; a copy
+    that differs is listed twice unless one patch's mod.ini skips it. A level
+    whose setup changed but which keeps its name and text is taken as a side
+    effect of the hack (some trim other levels to make room) and not listed.
+  - Its changes to the weapons are used with its levels too: damage, fire
+    rate, clip size, ammo, aiming, recoil, gun models and positions, firing
+    modes (an automatic made single-shot, a function removed), and the guns'
+    scripts (equipping, firing, reloading animations and sounds) and visible
+    parts. So are the game-wide text it changes (weapon names, menus) and the
+    texture configs and the screens' picture lists (the pictures on screens
+    and monitors, effects).
+    So are its sound effects: if any of its sounds changed (the log names
+    them), its whole sound effects bank is used while its levels are played.
+    So are its stage settings: sky colour, fog, clouds, water, suns and the
+    stage's music tracks.
+    The log lists every change.
+  - Its multiplayer arenas: an arena the patch replaces and renames is added
+    to the Combat Simulator's arena list (a "Custom" group before Random),
+    with its own stage slot, and played with the patch's geometry, setup and
+    stage settings. The game's arena is unchanged. An arena it changed that
+    keeps a game arena's name is taken as a side effect and not listed (as
+    for levels). "skip =" leaves out its arena on that stage too. Random
+    picks from every arena, custom ones too.
+  - Not used (the log says so): changes to the game's code (only the few the
+    game recognises, which the log lists).
+
+  [mod]
+  name = Suburb
+  [patch]
+  xdelta = SuburbV1_1.xdelta  ; or: rom = Suburb.z64 (an already patched ROM)
+  skip = 0x30                 ; optional: don't list its level on these stages
+  camspy_min_height = 0x33 30 ; optional: how low the CamSpy goes (the game's
+                              ;   80; G5 Building's 30), for its level on that
+                              ;   stage, or "= 30" for all its levels. Read
+                              ;   from the hack's code when it changes it there
+                              ;   (the log says so); this overrides it
+  [stage]
+  name = ...                  ; optional: the first level's names, slot, music
+                              ;   and [intro], as for any custom level
+
+Patches with secondary compression (xdelta3 -S djw/lzma) are not supported:
+make the patch with "xdelta3 -S none", or patch the ROM with any xdelta tool
+and use "rom =" with the patched ROM instead.
+
+
+Data folder maps (files/, ext_tex/)
+-----------------------------------
+Some maps are made for the PC port as a data folder: a "files" folder with
+the game's files they change (bgdata/bg_*.seg and its pads and tiles, the
+setup, models, text) and an "ext_tex" folder with PNG textures named by
+texture number (0e10.png). Put the contents of the map's "data" folder in a
+folder of its own here (mods/PD_Clocktown/files, mods/PD_Clocktown/ext_tex;
+a "data" folder inside it works too). No mod.ini is needed.
+
+  - Its files are compared with the game's like a ROM patch's: a stage whose
+    geometry and multiplayer setup it changes becomes an arena in the Combat
+    Simulator's "Custom" group (named after the text it adds to the
+    multiplayer menus, else after its folder), a single-player level it
+    changes a custom level.
+  - Everything else it changes (models, text) is used only while its map is
+    played, so the game's own levels keep theirs.
+  - Its PNGs are its textures past the game's own numbers, drawn at their full
+    size (the map's UVs are made for a 16 by 16 texture, whatever the PNG's
+    size, as such maps are).
+    PNGs of the game's own texture numbers, model folders (ext_tex/P...) and
+    fonts (ext_tex/font...) are not used.
+  - A folder with a modconfig.txt is one of the All in One Mod's, not one of
+    these.
+  - With the All in One Mod on, an arena made for one of its arena sets (on
+    the stage and BG file its modconfig.txt gives one of its arenas, as
+    Clocktown on Kakariko Village's) is listed right after that arena, else
+    in "Custom".
+  - What a map's own build of the port had in its code for it goes in an
+    [arena] section of a mod.ini in its folder (the release has Clocktown's
+    in mods/PD_Clocktown: drop the map's files next to it):
+
+      [arena]
+      bg_scale = 1.0         ; the stage's BG to world scale (0x4c's is 0.5)
+      ; near far fogmin fogmax sky clouds_scale clouds_colour [water_scale]
+      fog = 5 30000 994 2000 0x0e1302 10000 0x787878
+      fog_alt = ...          ; the sky its script switches to (switch_to_alt_sky)
+      explosion = 236 25     ; props of model 236 explode as type 25 (HUGE25)
+      scroll = 0e28 s 1      ; BG texture 0e28 scrolls across (s) at speed 1 (the
+                             ;   game's rivers scroll along, t, at 10); up to 16
+
+      [surfaces]             ; what its textures are made of (bullet marks, hit
+      wood = 0e10 0e1f       ;   sounds): material = texture numbers (hex, as the
+      stone = 0e17 0e21      ;   PNGs are named); default, stone, wood, metal,
+                             ;   glass, shallowwater, snow, dirt, mud, tile...
+
+    Its PNGs are read while the arena loads (about a third of a second for
+    Clocktown's 309), so the first match doesn't stutter.
+
+
+Voice packs (XBLA voices)
+-------------------------
+A ROM patch that only replaces the game's voice lines, with no level of its
+own, is a voice pack: its lines are used in every level instead of the
+game's, and Options > Extended > Audio > XBLA Voices (Audio.VoicePack in
+pd.ini) turns it off and on. Subtitles last as long as its lines. The
+game's release includes one in mods/xbla_voices: Carnivorous's "Perfect Dark
+XBLA MP3" (the Xbox Live Arcade version's voice lines, in higher quality);
+delete that folder to remove it. Only the first voice pack found is used.
+
+
+Games of their own (GoldenEye X)
+--------------------------------
+A ROM patch that makes another game out of this one (its patched ROM has
+another game ID, as GoldenEye X's "NX7E") isn't loaded as custom levels.
+Drop it here like any patch, then tick "Enable <game> Content" in Options >
+Extended > Mods (Mods.GameWeapons) and restart. The patch's own code changes
+don't run (the port has its own code). Its content is used in the game
+itself: its weapons, music and weapon
+presets, and without the All in One Mod its Combat Simulator characters
+(bodies and heads past the game's, their textures in numbers of their own;
+choices kept in modchars.ini in the save folder) and arenas (a group with its
+name; while one is played its props, textures, sky and fog are used, the
+game's characters and weapons keep theirs). Its guns whose gun model is
+one of the game's classic weapons' take that weapon's place; its other guns
+are added (in the All Guns cheat's list and in the Combat Simulator, after
+"Disabled" in the weapon slots), with their models, textures, animations,
+sounds, ammo and names, and behave as the game's weapon most like them.
+Its knife, grenade and mines are thrown as the game's, with their own models
+and its sounds. Its weapons whose gun model is the game's (the game's weapons
+renamed) and its items are left out; the game's own weapons stay as they are.
+In the Combat Simulator's lists, its knife, mines and weapons named like one
+of the game's show its initials ("Remote Mine GE"); all of them, the ones
+taking the classic weapons' places too, are listed after "Disabled" in its
+order. Its body armour is listed after them (the game's shield with its model,
+worn as armour: no shield to see). Its music tracks are added to the Combat
+Simulator's music list as tracks of their own (played with its instruments);
+choices past the game's 48 tracks are kept in music.ini in the save folder. A
+level patch's own music (the main and X themes of its base stage that it
+changes) is added the same way, named after the level (before any " - "):
+"Offices" and "Offices X"; a name the list already has is skipped. The Combat
+Simulator's "Classic Weapons" (None; GoldenEye: Mods.GameWeaponsClassic, no
+reload animations, dual wielding; All: Mods.ClassicWeaponsAll, every gun) and
+the cheat "Classic Weapons" (the same as All, in solo missions).
+
+
+All in One Mod
+--------------
+jonaeru's All in One Mod is a build of the port with five mod folders:
+mod_allinone (Perfect Dark Plus, All Solos in Multi, Suburb, Training Day...),
+mod_gex (GoldenEye X), mod_kakariko, mod_dark_noon and mod_goldfinger_64.
+Put those folders here (or the mod's release folder, which has them in its
+own "mods" folder) and turn the mod on in Options > Extended > Mods (or
+Mods.AllInOne = 1 in pd.ini), then restart. The game's arena list becomes the
+mod's, and each of its arenas is played with its folder's files (files/),
+textures (textures/XXXX.bin) and stage settings (modconfig.txt), as in the
+mod. These folders have no mod.ini and are not loaded as mods themselves.
+Turned off, nothing of them is used. Its characters (files/C*, G*) and music
+(sequences/0077..0079.bin) are used from the arena's folder, or
+mod_allinone's. In solo missions, co-op and counter-op (not custom levels)
+mod_allinone's characters and textures are used too, as the mod does, and a
+counter-operative taking a Skedar's place plays as Perfect Dark Plus's Skedar.

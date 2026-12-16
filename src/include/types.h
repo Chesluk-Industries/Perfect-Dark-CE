@@ -1131,7 +1131,11 @@ struct chrdata {
 	/*0x002*/ s8 accuracyrating;
 	/*0x003*/ s8 speedrating; // 0-100
 	/*0x004*/ u8 firecount[2];
+#ifdef PD_MODS
+	/*0x006*/ s16 headnum; // MOD: All in One - its heads go past 0x7f
+#else
 	/*0x006*/ s8 headnum;
+#endif
 	/*0x007*/ s8 actiontype;
 	/*0x008*/ s8 sleep;
 	/*0x009*/ s8 invalidmove;
@@ -1495,6 +1499,9 @@ struct defaultobj {
 	/*0x54*/ u8 nextcol[4];
 	/*0x58*/ u16 floorcol;
 	/*0x5a*/ s8 geocount;
+#ifndef PLATFORM_N64
+	u8 ownerhi; // MOD: 32 simulants - the owner's number past hidden's 4 bits (OBJOWNER; in the padding)
+#endif
 };
 
 struct doorobj { // objtype 0x01
@@ -3153,9 +3160,15 @@ struct mpbody {
 };
 
 struct mptrack {
+#ifdef PD_MODS
+	u16 musicnum; // MOD: mods - more sequences than 7 bits (another game's tracks after the game's)
+	u16 duration;
+	u16 name;     // (a mod's text: 0xff00 on)
+#else
 	u16 musicnum : 7;
 	u16 duration : 9;
 	s16 name;
+#endif
 	s16 unlockstage;
 };
 
@@ -3323,8 +3336,8 @@ struct menuitemdata_scrollable {
 	s16 unk02; // unused
 	s16 maxscrolloffset;
 	s16 dialogheight;
-#if VERSION >= VERSION_PAL_BETA
-	s16 language;
+#if VERSION >= VERSION_PAL_BETA || !defined(PLATFORM_N64)
+	s16 language; // (MOD: languages - in the NTSC build too: modlang.c)
 #endif
 };
 
@@ -3685,6 +3698,7 @@ struct room {
 	// MOD: shiny alpha fix - port of the "/shinyalpha" fix by murkantor (perfect_dark_netplay, docs/PORT_SHINY_ALPHA.md)
 	// One bit per colour index: set if translucent (xlu layer) geometry uses it
 	u32 *shinyxlumask;
+	struct bgoctree *octree; // MOD: octree culling - by murkantor (Perfect Dark Kai): built when wanted (bg.c)
 #endif
 };
 
@@ -3891,7 +3905,9 @@ struct menumodel {
 	/*0x05e*/ s16 curanimnum;
 	/*0x060*/ struct model bodymodel;
 	/*0x084*/ struct anim bodyanim;
-#ifdef PLATFORM_64BIT
+#if defined(PD_MODS)
+	/*0x110*/ u32 rwdata[512]; // MOD: All in One - its bigger characters
+#elif defined(PLATFORM_64BIT)
 	/*0x110*/ u32 rwdata[256+128];
 #else
 	/*0x110*/ u32 rwdata[256];
@@ -3963,9 +3979,17 @@ struct menucolumn {
 };
 
 struct menu {
+#ifdef PLATFORM_N64
 	struct menudialog dialogs[VERSION >= VERSION_NTSC_1_0 ? 10 : 9];
+#else
+	struct menudialog dialogs[14]; // MOD: deeper menus - room for the longer PC menu paths
+#endif
 	/*0x460*/ s16 numdialogs;
+#ifdef PLATFORM_N64
 	/*0x464*/ struct menulayer layers[6];
+#else
+	struct menulayer layers[10]; // MOD: deeper menus - (Combat Simulator pause > Options > Extended > Bindings > player > device > key)
+#endif
 	/*0x4f4*/ s16 depth; // index into layers. 1-indexed?
 	/*0x4f8*/ struct menudialog *curdialog;
 #ifdef PLATFORM_N64
@@ -4121,15 +4145,21 @@ struct mpsetup {
 	 * Bits 0x000f are for players
 	 * Bits 0x0ff0 are for sims
 	 * Bits 0xf000 are probably not used
+	 *
+	 * MOD: 32 simulants - u64 on the port, sims in bits 4-35 (MPCHRSLOT())
 	 */
+#ifdef PLATFORM_N64
 	/*0x800acb9e*/ u16 chrslots;
+#else
+	u64 chrslots;
+#endif
 	/*0x800acba0*/ u8 weapons[NUM_MPWEAPONSLOTS];
 	/*0x800acba6*/ u8 paused;
 	/*0x800acba8*/ struct fileguid fileguid;
 #ifndef PLATFORM_N64
 	// Used to restore the non-player bits of chrslots upon entering Combat
 	// Simulator, after playing Co-Op/Counter-Op with a human sim.
-	u16 storedbotbits;
+	u64 storedbotbits;
 #endif
 };
 
@@ -4140,7 +4170,11 @@ struct bossfile {
 	/*0x62*/ u8 usingmultipletunes;
 	/*0x63*/ u8 unk8b;
 	/*0x64*/ s8 tracknum; // -1 = random
+#ifdef PD_MODS
+	/*0x8d*/ u8 multipletracknums[MAX_MPTRACKS / 8]; // MOD: mods - the first 6 bytes saved in the boss file, the others in music.ini
+#else
 	/*0x8d*/ u8 multipletracknums[6];
+#endif
 };
 
 struct savebuffer {
@@ -4163,13 +4197,21 @@ struct filelistfile {
 // This stores information about all files of a particular filetype across all
 // devices. For example, the copy file dialog might list all MP player files
 // from all devices in one listing, and that information is stored here.
+#ifdef PLATFORM_N64
+#define FILELIST_MAXFILES 30
+#define FILELIST_NUMDEVICES 5
+#else
+#define FILELIST_MAXFILES (30 + 64) // MOD: extended saves - and the Extended location's profiles
+#define FILELIST_NUMDEVICES SAVEDEVICE_COUNT
+#endif
+
 struct filelist {
-	/*0x000*/ struct filelistfile files[30];
+	/*0x000*/ struct filelistfile files[FILELIST_MAXFILES];
 	/*0x2d0*/ s16 numfiles;
-	/*0x2d2*/ s8 spacesfree[5]; // per device - controller paks then game pak
-	/*0x2d8*/ struct fileguid deviceguids[5];
-	/*0x300*/ s8 devicestartindexes[5]; // game pak then controller paks
-	/*0x308*/ s8 unk305[5]; // controller paks then game pak - error count?
+	/*0x2d2*/ s8 spacesfree[FILELIST_NUMDEVICES]; // per device - controller paks then game pak
+	/*0x2d8*/ struct fileguid deviceguids[FILELIST_NUMDEVICES];
+	/*0x300*/ s8 devicestartindexes[FILELIST_NUMDEVICES]; // game pak then controller paks
+	/*0x308*/ s8 unk305[FILELIST_NUMDEVICES]; // controller paks then game pak - error count?
 	/*0x30a*/ u8 numdevices;
 	/*0x30b*/ u8 filetype;
 	/*0x30c*/ u8 timeuntilupdate;
@@ -5046,7 +5088,7 @@ struct mpconfigsim {
 
 struct mpconfig {
 	struct mpsetup setup;
-	struct mpconfigsim simulants[MAX_BOTS];
+	struct mpconfigsim simulants[MAX_BOTS_PRESET]; // MOD: 32 simulants - the challenges have 8
 };
 
 struct mpweapon {
@@ -5063,13 +5105,20 @@ struct mpweapon {
 
 struct mpstrings {
 	char description[200];
-	char aibotnames[MAX_BOTS][15];
+	char aibotnames[MAX_BOTS_PRESET][15];
 };
 
 struct mpconfigfull {
 	struct mpconfig config;
 	struct mpstrings strings;
 };
+
+// The buffers a challenge or preset loads into (dmaExecWithAutoAlign aligns within them)
+#ifdef PLATFORM_N64
+#define MPCONFIGFULL_BUFLEN 0x1ca
+#else
+#define MPCONFIGFULL_BUFLEN (sizeof(struct mpconfigfull) + 0x20) // MOD: 32 simulants - the setup is wider
+#endif
 
 struct movedata {
 	/*0x00*/ bool canswivelgun;
@@ -5589,8 +5638,8 @@ struct escastepkeyframe {
 };
 
 struct fontchar {
-#if VERSION == VERSION_JPN_FINAL
-	u16 index;
+#if VERSION == VERSION_JPN_FINAL || !defined(PLATFORM_N64)
+	u16 index; // (PC: Japanese with the JPN ROM, its codes past 0x7f: MOD: languages)
 #else
 	u8 index;
 #endif
@@ -6056,7 +6105,11 @@ struct awardmetrics {
 };
 
 struct tex {
+#ifdef PD_MODS
+	/*0x00*/ u16 texturenum; // MOD: All in One - GoldenEye X's textures go past 0xfff
+#else
 	/*0x00*/ u16 texturenum : 12;
+#endif
 	/*0x04*/ u8 *data;
 	/*0x08*/ u8 width;
 	/*0x09*/ u8 height;
@@ -6187,6 +6240,7 @@ struct extplayerconfig {
 	f32 crosshairedgeboundary;
 	s32 crosshairhealth;
 	s32 usereloads;
+	s32 lefthanded; // MOD: left-handed - the guns mirrored to the left (bondgun.c)
 };
 
 struct setupblock {

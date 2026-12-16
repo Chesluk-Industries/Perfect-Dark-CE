@@ -3,7 +3,7 @@
 #include "bss.h"
 #include "data.h"
 #include "types.h"
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 #include "gravity.h" // MOD: gravity
 #endif
 
@@ -43,7 +43,7 @@ void sparksTick(void)
 						// Update this spark if active
 						if (spark->ttl) {
 							spark->speed.x -= spark->speed.x * type->decel;
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 							spark->speed.y = (spark->speed.y - spark->speed.y * type->decel) - type->weight * gravityScale(); // MOD: gravity
 #else
 							spark->speed.y = (spark->speed.y - spark->speed.y * type->decel) - type->weight;

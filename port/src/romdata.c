@@ -10,6 +10,11 @@
 #include "system.h"
 #include "preprocess.h"
 #include "platform.h"
+#include "utils.h"
+#include "files.h"
+#ifdef PD_MODS
+#include "modloader.h"
+#endif
 
 /**
  * asset files and ROM segments can be replaced by optional external files,
@@ -48,7 +53,11 @@
 #error "This ROM version is unsupported."
 #endif
 
+#ifdef PD_MODS
+#define ROMDATA_MAX_FILES 4096 // MOD: mods - and room for the mods' files (NUM_FILES_TOTAL)
+#else
 #define ROMDATA_MAX_FILES 2048
+#endif
 
 #define GBC_ROM_NAME "pd.gbc"
 #define GBC_ROM_SIZE 4194304
@@ -63,7 +72,10 @@ static const char *romName = ROMDATA_ROM_NAME;
 enum loadsource {
 	SRC_UNLOADED = 0,
 	SRC_ROM,
-	SRC_EXTERNAL
+	SRC_EXTERNAL,
+#ifdef PD_MODS
+	SRC_MOD // MOD: mods - a file added by a mod, kept loaded
+#endif
 };
 
 struct romfile {
@@ -75,6 +87,9 @@ struct romfile {
 	preprocessfunc preprocess;
 	s32 source; // enum loadsource
 	s32 preprocessed;
+#ifdef PD_MODS
+	u32 romofs; // MOD: mods - where a segment is in the ROM file (0 = not from it)
+#endif
 };
 
 // MOD: light patches - by joshuarwood (perfect_dark PR #722): the file patches
@@ -265,6 +280,9 @@ static inline void romdataInitSegment(struct romfile *seg)
 		if (g_RomFile) {
 			newData = g_RomFile + (uintptr_t)seg->data;
 			seg->source = SRC_ROM;
+#ifdef PD_MODS
+			seg->romofs = (u32)(uintptr_t)seg->data;
+#endif
 			sysLogPrintf(LOG_NOTE, "loading segment %s from ROM (offset %08x pointer %p)", seg->name, (uintptr_t)seg->data, newData);
 		} else {
 			sysFatalError("No ROM or external file for segment:\n%s", seg->name);
@@ -438,6 +456,14 @@ s32 romdataFileGetSize(s32 fileNum)
 		return -1;
 	}
 
+#ifdef PD_MODS
+	// MOD: mods - a file changed by the ROM patch of the level being played
+	u32 modsize = 0;
+	if (modloaderGetFileOverride(fileNum, &modsize)) {
+		return modsize;
+	}
+#endif
+
 	// ensure any external files are loaded and we use their size
 	if (romdataFileLoad(fileNum, NULL)) {
 		return fileSlots[fileNum].size;
@@ -460,6 +486,18 @@ u8 *romdataFileLoad(s32 fileNum, u32 *outSize)
 	}
 
 	u8 *out = NULL;
+
+#ifdef PD_MODS
+	// MOD: mods - a file changed by the ROM patch (xdelta) of the level being played
+	u32 modsize = 0;
+	out = modloaderGetFileOverride(fileNum, &modsize);
+	if (out) {
+		if (outSize) {
+			*outSize = modsize;
+		}
+		return out;
+	}
+#endif
 
 	// try to load external file
 	if (fileSlots[fileNum].source == SRC_UNLOADED) {
@@ -511,6 +549,12 @@ void romdataFileFree(s32 fileNum)
 		return;
 	}
 
+#ifdef PD_MODS
+	if (fileSlots[fileNum].source == SRC_MOD) {
+		return; // MOD: mods
+	}
+#endif
+
 	if (fileSlots[fileNum].source == SRC_EXTERNAL) {
 		sysMemFree(fileSlots[fileNum].data);
 		fileSlots[fileNum].data = NULL;
@@ -518,6 +562,102 @@ void romdataFileFree(s32 fileNum)
 
 	fileSlots[fileNum].source = SRC_UNLOADED;
 }
+
+#ifdef PD_MODS
+// MOD: mods - for mods that patch the ROM (xdelta): the ROM file's name, where the game's
+// segments are in it, and the file table of any ROM image laid out as the game's
+const char *romdataGetRomName(void)
+{
+	return romName;
+}
+
+s32 romdataSegGetRomOffset(const char *segName)
+{
+	struct romfile *seg = romdataGetSeg(segName);
+
+	if (!seg->name || seg->source != SRC_ROM || !seg->romofs) {
+		return -1;
+	}
+
+	return (s32)seg->romofs;
+}
+
+// offsets[1..n-1]: where the files are in the image (host order), offsets[n]: the name table;
+// returns n, 0 if the image has no file table where the game's is
+// the game's compressed data segment of a ROM image, inflated (the caller frees it), or NULL
+u8 *romdataInflateDataSeg(const u8 *rom, u32 romsize, u32 *outlen)
+{
+	if (romsize < ROMDATA_DATA_OFS + 16 || !rzipIs1173((void *)(rom + ROMDATA_DATA_OFS))) {
+		return NULL;
+	}
+
+	const u8 *zipped = rom + ROMDATA_DATA_OFS;
+	const u32 len = ((u32)zipped[2] << 16) | ((u32)zipped[3] << 8) | (u32)zipped[4];
+
+	if (len < ROMDATA_FILES_OFS + 16) {
+		return NULL;
+	}
+
+	u8 *seg = sysMemZeroAlloc(len + 16);
+	u8 scratch[5 * 1024];
+
+	if (rzipInflate((void *)zipped, seg, scratch) < 0) {
+		sysMemFree(seg);
+		return NULL;
+	}
+
+	*outlen = len;
+
+	return seg;
+}
+
+s32 romdataReadFileTable(const u8 *rom, u32 romsize, u32 *offsets, s32 maxoffsets)
+{
+	u32 len = 0;
+	u8 *seg = romdataInflateDataSeg(rom, romsize, &len);
+
+	if (!seg) {
+		return 0;
+	}
+
+	const u32 *table = (const u32 *)(seg + ROMDATA_FILES_OFS);
+	s32 n = 0;
+
+	for (s32 i = 1; i < maxoffsets && (u8 *)&table[i + 1] <= seg + len; i++) {
+		const u32 ofs = PD_BE32(table[i]);
+
+		if (ofs == 0 || ofs >= romsize) {
+			break;
+		}
+
+		offsets[i] = ofs;
+		n = i;
+	}
+
+	sysMemFree(seg);
+
+	return n;
+}
+
+// MOD: mods - add a file to the first free slot after the game's own files
+s32 romdataFileRegister(const char *name, u8 *data, u32 size)
+{
+	for (s32 i = NUM_FILES; i < ROMDATA_MAX_FILES && i < NUM_FILES_TOTAL; i++) {
+		if (!fileSlots[i].name && !fileSlots[i].data) {
+			fileSlots[i].name = strDuplicate(name);
+			fileSlots[i].data = data;
+			fileSlots[i].size = size;
+			fileSlots[i].source = SRC_MOD;
+			fileSlots[i].preprocessed = 0;
+			sysLogPrintf(LOG_NOTE, "MODS: file %d is %s (%u bytes)", i, name, size);
+			return i;
+		}
+	}
+
+	sysLogPrintf(LOG_ERROR, "MODS: no free file slot for %s", name);
+	return -1;
+}
+#endif
 
 const char *romdataFileGetName(s32 fileNum)
 {

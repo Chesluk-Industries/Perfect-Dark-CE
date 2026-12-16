@@ -1,4 +1,5 @@
 #include <ultra64.h>
+#include <string.h>
 #include "constants.h"
 #include "game/file.h"
 #include "game/lang.h"
@@ -9,9 +10,16 @@
 #include "lib/main.h"
 #include "data.h"
 #include "types.h"
+#ifndef PLATFORM_N64
+#include "modlang.h" // MOD: languages
+#endif
 #include "platform.h"
 #ifndef PLATFORM_N64
 #include "video.h"
+#ifdef PD_MODS
+#include "modloader.h"
+#include "modaio.h" // MOD: All in One
+#endif
 #endif
 
 /**
@@ -146,6 +154,21 @@ u32 langGetLangBankIndexFromStagenum(s32 stagenum)
 {
 	u32 bank;
 
+#ifdef PD_MODS
+	stagenum = modloaderGetBaseStage(stagenum); // MOD: mods - a custom level uses its base stage's text
+#endif
+
+#ifdef PD_MODS
+	{
+		// MOD: All in One - the text of the All in One Mod's stages
+		const s32 aiobank = modaioGetLangBank(stagenum);
+
+		if (aiobank >= 0) {
+			return aiobank;
+		}
+	}
+#endif
+
 	switch (stagenum) {
 	case STAGE_PELAGIC:       bank = LANGBANK_DAM; break;
 	case STAGE_EXTRACTION:    bank = LANGBANK_ARK; break;
@@ -221,6 +244,48 @@ extern u8 EXT_SEG _fontjpnSegmentRomStart;
 extern u8 EXT_SEG _fontjpnsingleSegmentRomStart;
 extern u8 EXT_SEG _fontjpnmultiSegmentRomStart;
 
+#ifdef MODLANG
+/**
+ * MOD: languages - langGetJpnCharPixels as the JPN version: a character (its code below
+ * 0x400) from the JPN ROM's font (modlang.c), 0x60 bytes, cached a frame or two
+ */
+static struct jpncharpixels *langGetJpnCharPixelsJpn(s32 codepoint)
+{
+	const u8 *font = modlangGetJpnFont();
+	s32 freeindex = -1;
+	s32 i;
+
+	if ((codepoint & 0x2000) || font == NULL || (u32) codepoint * 0x60 + 25 * 0x60 > 0x17920) {
+		return &g_JpnCharCachePixels[0];
+	}
+
+	for (i = 0; i < MAX_JPN_CACHE_ITEMS(); i++) {
+		if (g_JpnCacheCacheItems[i].codepoint == codepoint && g_JpnCacheCacheItems[i].ttl) {
+			g_JpnCacheCacheItems[i].ttl = 2;
+			return &g_JpnCharCachePixels[i * 8];
+		}
+
+		if (g_JpnCacheCacheItems[i].ttl == 0 && freeindex < 0) {
+			freeindex = i;
+		}
+	}
+
+	if (freeindex < 0) {
+		return &g_JpnCharCachePixels[0];
+	}
+
+	g_JpnCacheCacheItems[freeindex].ttl = 2;
+	g_JpnCacheCacheItems[freeindex].codepoint = codepoint;
+
+	memcpy(&g_JpnCharCachePixels[freeindex * 8], font + codepoint * 0x60 + 24 * 0x60, 0x60);
+
+	// (a new texture)
+	videoFreeCachedTexture(&g_JpnCharCachePixels[freeindex * 8]);
+
+	return &g_JpnCharCachePixels[freeindex * 8];
+}
+#endif
+
 struct jpncharpixels *langGetJpnCharPixels(s32 codepoint)
 {
 	s32 i;
@@ -236,6 +301,13 @@ struct jpncharpixels *langGetJpnCharPixels(s32 codepoint)
 	if (codepoint & 0x2000) {
 		multibyte = true;
 	}
+
+#ifdef MODLANG
+	// MOD: languages - Japanese with the JPN ROM: its characters, as the JPN version has them
+	if (modlangGetLanguage() == MODLANG_JP) {
+		return langGetJpnCharPixelsJpn(codepoint);
+	}
+#endif
 
 #if VERSION == VERSION_JPN_FINAL
 	mainOverrideVariable("tmul", &tmul);
@@ -365,6 +437,12 @@ s32 langGetFileNumOffset(void)
 		offset = 1;
 	}
 
+#ifdef MODLANG
+	if (modlangGetLanguage() == MODLANG_JP) {
+		offset = 0; // MOD: languages - the JPN ROM's Japanese over the English (modlang.c)
+	}
+#endif
+
 	return offset;
 #endif
 }
@@ -419,8 +497,18 @@ void langClearBank(s32 bank)
  */
 char *langGet(s32 textid)
 {
+#ifdef PD_MODS
+	textid &= 0xffff; // MOD: mods - a text number kept in a signed field (s16: a mod's text, 0xfc00 on)
+#endif
 	s32 bankindex = textid >> 9;
 	s32 textindex = textid & 0x1ff;
+
+#ifdef PD_MODS
+	if (bankindex >= MODTEXT_BANK - 1) { // (and the bank before it: more of the mods' text)
+		return modloaderGetText(textid); // MOD: mods - text from mod.ini
+	}
+#endif
+
 	uintptr_t *bank = (uintptr_t*)g_LangBanks[bankindex];
 	uintptr_t addr;
 
@@ -429,6 +517,17 @@ char *langGet(s32 textid)
 	} else {
 		addr = 0;
 	}
+
+#ifdef MODLANG
+	// MOD: languages - the PAL ROM's text in its language (modlang.c)
+	if (addr && modlangGetLanguage() != MODLANG_EN) {
+		char *text = modlangGetText(bankindex, textindex, (char *)addr);
+
+		if (text) {
+			return text;
+		}
+	}
+#endif
 
 	return (char *)addr;
 }

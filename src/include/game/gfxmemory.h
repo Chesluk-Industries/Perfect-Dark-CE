@@ -15,8 +15,12 @@ Col *gfxAllocateColours(s32 count);
 void *gfxAllocate(u32 size);
 void gfxSwapBuffers(void);
 s32 gfxGetFreeGfx(Gfx *gdl);
-#ifdef PD_PHYSICS
-u32 gfxGetFreeVtx(void); // MOD: ragdoll physics (was missing)
+#ifndef PLATFORM_N64
+void gfxCheckOverflow(Gfx *start, Gfx *end); // MOD: display list memory
+const char *gfxDescribeAddress(const void *addr); // MOD: render thread - for a bad display list's log
+#endif
+#ifndef PLATFORM_N64
+u32 gfxGetFreeVtx(void); // MOD: ragdoll physics, octree culling (was missing)
 #endif
 
 #endif

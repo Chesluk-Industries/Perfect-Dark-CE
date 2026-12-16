@@ -10,6 +10,9 @@
 #include "lib/rng.h"
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modweapons.h" // MOD: mods - another game's weapons
+#endif
 
 void playermgrInit(void)
 {
@@ -708,6 +711,12 @@ s32 playermgrGetModelOfWeapon(s32 weapon)
 {
 	s32 model;
 
+#ifdef PD_MODS
+	if (modweaponIsFromGame(weapon) && modweaponGetModel(weapon) >= 0) {
+		return modweaponGetModel(weapon); // MOD: mods - another game's weapon's (in a classic weapon's place too)
+	}
+#endif
+
 	switch (weapon) {
 	case WEAPON_NONE:
 	case WEAPON_UNARMED:          model = -1; break;
@@ -759,6 +768,12 @@ s32 playermgrGetModelOfWeapon(s32 weapon)
 	case WEAPON_HAMMER:           model = MODEL_CHRLUMPHAMMER; break;
 	case WEAPON_SCREWDRIVER:      model = MODEL_CHRSONICSCREWER; break;
 	default:
+#ifdef PD_MODS
+		if (modweaponIsExtra(weapon)) {
+			model = modweaponGetModel(weapon); // MOD: mods - another game's weapon's
+			break;
+		}
+#endif
 		model = weapon <= WEAPON_PSYCHOSISGUN ? MODEL_CHRSNIPERRIFLE : -1;
 		break;
 	}
@@ -766,27 +781,35 @@ s32 playermgrGetModelOfWeapon(s32 weapon)
 	return model;
 }
 
+#ifndef PLATFORM_N64
+// MOD: left-handed - the body (seen by the others, or Body Awareness) holds the player's gun in its
+// left hand, as a left-handed guard does, its animations mirrored (playerChooseThirdPersonAnimation)
+#define PLAYERMGR_CHRHAND(hand) (bgunPlayerIsLeftHanded(g_Vars.currentplayernum) ? 1 - (hand) : (hand))
+#else
+#define PLAYERMGR_CHRHAND(hand) (hand)
+#endif
+
 void playermgrDeleteWeapon(s32 hand)
 {
-	weaponDeleteFromChr(g_Vars.currentplayer->prop->chr, hand);
+	weaponDeleteFromChr(g_Vars.currentplayer->prop->chr, PLAYERMGR_CHRHAND(hand));
 }
 
 void playermgrCreateWeapon(s32 hand)
 {
 	struct chrdata *chr = g_Vars.currentplayer->prop->chr;
 
-	if (chr->weapons_held[hand] == NULL) {
+	if (chr->weapons_held[PLAYERMGR_CHRHAND(hand)] == NULL) {
 		s32 weaponnum = bgunGetWeaponNum(hand);
 		s32 modelnum = playermgrGetModelOfWeapon(weaponnum);
 
-		if (hand == HAND_LEFT && weaponnum == WEAPON_REMOTEMINE) {
+		if (hand == HAND_LEFT && WEAPONKIND(weaponnum) == WEAPON_REMOTEMINE) { // MOD: mods - and another game's
 			modelnum = -1;
 		}
 
 		if (modelnum >= 0) {
 			u32 flags;
 
-			if (hand == HAND_RIGHT) {
+			if (PLAYERMGR_CHRHAND(hand) == HAND_RIGHT) { // (MOD: left-handed)
 				flags = 0;
 			} else {
 				flags = OBJFLAG_WEAPON_LEFTHANDED;

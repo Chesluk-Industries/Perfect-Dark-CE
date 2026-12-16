@@ -19,6 +19,9 @@
 #include "lib/lib_317f0.h"
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modloader.h"
+#endif
 
 struct pschannel *g_PsChannels = NULL;
 
@@ -66,6 +69,26 @@ bool psPropHasSoundWithContext(struct prop *prop, s32 type)
 
 	return false;
 }
+
+#ifndef PLATFORM_N64
+/**
+ * MOD: ragdoll screams - a prop's sounds of a type follow another prop from now on (a Combat
+ * Simulator body handed to a corpse as its owner respawns: its cries stay with the body
+ * instead of jumping to the spawn point)
+ */
+void psMoveSounds(struct prop *from, struct prop *to, s32 type)
+{
+	s32 i;
+
+	for (i = 0; i < CHANNELCOUNT(); i++) {
+		struct pschannel *channel = &g_PsChannels[i];
+
+		if ((channel->flags & PSFLAG_FREE) == 0 && channel->prop == from && channel->type == type) {
+			channel->prop = to;
+		}
+	}
+}
+#endif
 
 void psStopSound(struct prop *prop, s32 type, u16 flags)
 {
@@ -401,7 +424,16 @@ void psTickChannel(s32 channelnum)
 		 * Channels which repeat (such as terminal hums) are stopped
 		 * when out of range and resumed when range is re-entered.
 		 */
+#ifndef PLATFORM_N64
+		// MOD: paused sounds - not while paused: its volume, put to 0 by the pause, read as out of
+		// range, so the sound was stopped and started over from its beginning on unpausing (a
+		// level's scripted line, Horseshoe Valley's, said again after every pause); muted instead
+		if ((channel->flags & PSFLAG_REPEATING) && !(lvIsPaused()
+				|| (mpIsPaused() && (channel->flags2 & PSFLAG2_MPPAUSABLE))
+				|| (mpIsPaused() && PLAYERCOUNT() == 1))) {
+#else
 		if (channel->flags & PSFLAG_REPEATING) {
+#endif
 			if (channel->currentvol > 0) {
 				if (channel->flags & PSFLAG_OUTOFRANGE) {
 					osSyncPrintf("PS_AUTO : Un-Pausing %d\n", channelnum);
@@ -1554,6 +1586,62 @@ void ps0f095270(void)
 	// empty
 }
 
+#ifdef PD_MODS
+// MOD: voice packs - an MP3's duration in 60ths of a second from its frames (any bit rate,
+// constant or variable; an ID3 tag skipped), -1 if it isn't one
+static s32 psGetMp3Duration60(const u8 *data, s32 size)
+{
+	static const u16 rates1[16] = { 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0 };
+	static const u16 rates2[16] = { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0 };
+	static const u16 freqs[4] = { 44100, 48000, 32000, 0 };
+	s32 pos = 0;
+	s32 numframes = 0;
+	s32 samples = 0;
+	s32 freq = 0;
+
+	if (!data || size < 4) {
+		return -1;
+	}
+
+	if (size >= 10 && data[0] == 'I' && data[1] == 'D' && data[2] == '3') {
+		pos = 10 + ((data[6] & 0x7f) << 21 | (data[7] & 0x7f) << 14 | (data[8] & 0x7f) << 7 | (data[9] & 0x7f));
+	}
+
+	while (pos + 4 <= size) {
+		const s32 version = (data[pos + 1] >> 3) & 3; // 3 = MPEG-1, 2 = MPEG-2, 0 = MPEG-2.5
+		s32 rate;
+		s32 len;
+
+		if (data[pos] != 0xff || (data[pos + 1] & 0xe0) != 0xe0 || (data[pos + 1] & 0x06) != 0x02 || version == 1) {
+			if (numframes == 0 && pos < 4096) {
+				pos++; // not found yet
+				continue;
+			}
+
+			break;
+		}
+
+		rate = (version == 3 ? rates1 : rates2)[data[pos + 2] >> 4] * 1000;
+		freq = freqs[(data[pos + 2] >> 2) & 3] >> (version == 3 ? 0 : version == 2 ? 1 : 2);
+
+		if (rate == 0 || freq == 0) {
+			break;
+		}
+
+		len = (version == 3 ? 144 : 72) * rate / freq + ((data[pos + 2] >> 1) & 1);
+		samples = version == 3 ? 1152 : 576;
+		numframes++;
+		pos += len;
+	}
+
+	if (numframes == 0) {
+		return -1;
+	}
+
+	return (s32) ((s64) numframes * samples * 60 / freq);
+}
+#endif
+
 /**
  * Get the duration for an MP3 file by channel number.
  *
@@ -1569,6 +1657,18 @@ s32 psGetDuration60(s32 channelnum)
 			&& (channel->flags & PSFLAG_ISMP3)) {
 		union soundnumhack soundnum;
 		soundnum.packed = channel->soundnum26;
+
+#ifdef PD_MODS
+		// MOD: voice packs - a voice line replaced by a mod (such as the XBLA version's)
+		// isn't 24 kilobits per second: its duration is counted from its frames
+		if (modloaderHasVoicePack() && modloaderGetVoicePackOn()) {
+			const s32 duration60 = psGetMp3Duration60((const u8 *) fileGetRomAddress(soundnum.id), fileGetRomSize(soundnum.id));
+
+			if (duration60 >= 0) {
+				return duration60;
+			}
+		}
+#endif
 
 		return fileGetRomSize(soundnum.id) * 60 / (1024 * 24 / 8);
 	}

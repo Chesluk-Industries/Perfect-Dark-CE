@@ -14,7 +14,12 @@ void varsReset(void)
 	s32 i;
 
 	g_Vars.props = mempAlloc(ALIGN64(g_Vars.maxprops * sizeof(struct prop)), MEMPOOL_STAGE);
+#ifdef PLATFORM_N64
 	g_Vars.onscreenprops = mempAlloc(ALIGN64(200 * sizeof(void *)), MEMPOOL_STAGE);
+#else
+	// MOD: prop pool - room for every prop on screen, and the end marker
+	g_Vars.onscreenprops = mempAlloc(ALIGN64((g_Vars.maxprops + 1) * sizeof(void *)), MEMPOOL_STAGE);
+#endif
 
 	g_AutoAimScale = 1;
 
@@ -33,6 +38,12 @@ void varsReset(void)
 	for (i = 0; i < g_Vars.maxprops - 1; i++) {
 		g_Vars.props[i].next = &g_Vars.props[i + 1];
 	}
+
+#ifndef PLATFORM_N64
+	// MOD: prop pool - end the list, so a full pool gives NULL (the game then frees the
+	// oldest dropped weapon, as it was built to) instead of a garbage pointer
+	g_Vars.props[g_Vars.maxprops - 1].next = NULL;
+#endif
 
 	varsResetRoomProps();
 

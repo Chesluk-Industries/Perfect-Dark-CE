@@ -9,6 +9,9 @@
 #include "lib/memp.h"
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modloader.h"
+#endif
 
 struct stagemusic g_StageTracks[] = {
 	// stage,              main theme,           background sfx,          X theme
@@ -47,6 +50,13 @@ s32 stageGetPrimaryTrack(s32 stagenum)
 		return mpChooseTrack();
 	}
 
+#ifdef PD_MODS
+	// MOD: mods - a custom level can have its own music
+	if (modloaderGetTrack(MODTRACK_PRIMARY) != MODTRACK_UNSET) {
+		return modloaderGetTrack(MODTRACK_PRIMARY);
+	}
+#endif
+
 	i = 0;
 
 	while (g_StageTracks[i].stagenum) {
@@ -68,6 +78,13 @@ s32 stageGetAmbientTrack(s32 stagenum)
 {
 	s32 i = 0;
 
+#ifdef PD_MODS
+	// MOD: mods - a custom level can have its own background sound
+	if (modloaderGetTrack(MODTRACK_AMBIENT) != MODTRACK_UNSET) {
+		return modloaderGetTrack(MODTRACK_AMBIENT);
+	}
+#endif
+
 	while (g_StageTracks[i].stagenum) {
 		if (g_StageTracks[i].stagenum == stagenum) {
 			return g_StageTracks[i].ambienttrack;
@@ -82,6 +99,13 @@ s32 stageGetAmbientTrack(s32 stagenum)
 s32 stageGetNrgTrack(s32 stagenum)
 {
 	s32 i = 0;
+
+#ifdef PD_MODS
+	// MOD: mods - a custom level can have its own X music
+	if (modloaderGetTrack(MODTRACK_X) != MODTRACK_UNSET) {
+		return modloaderGetTrack(MODTRACK_X);
+	}
+#endif
 
 	while (g_StageTracks[i].stagenum) {
 		if (g_StageTracks[i].stagenum == stagenum) {

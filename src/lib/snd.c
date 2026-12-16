@@ -26,6 +26,16 @@
 #include "system.h"
 #include "preprocess.h"
 #include "mod.h"
+#include "sndlimiter.h" // MOD: sound limiter
+#ifdef PD_MODS
+#include "modloader.h"
+#include "modweapons.h"
+#include "modaio.h" // MOD: All in One
+#endif
+#endif
+
+#ifdef PD_MODS
+#define SNDMOD_MAXSOUNDS 2048 // MOD: mods - every sound number (11 bits): the game's and others' (modweapons.c)
 #endif
 
 #define MAX_SEQ_SIZE_4MB 1024 * 14
@@ -80,6 +90,19 @@ uintptr_t *g_ALSoundRomOffsets;
 s32 g_SndMaxFxBusses;
 u32 var80094eac;
 struct curmp3 g_SndCurMp3;
+#ifndef PLATFORM_N64
+// MOD: queued voice lines - only one voice clip (MP3) plays at a time, and one of a lower
+// priority than the one playing was dropped (A51 Rescue: the labtech's "Who are you?" came
+// while Jo was still saying "The showers..."). The last one dropped now waits for the
+// playing one to end, for up to 3 seconds
+static struct {
+	s16 soundnum;
+	s32 volume;
+	s32 pan;
+	s32 responseflags;
+	s32 timer240; // > 0: waiting
+} g_SndQueuedMp3;
+#endif
 struct seqinstance g_SeqInstances[3];
 ALHeap g_SndHeap;
 u32 var80095200;
@@ -192,7 +215,12 @@ enum audioconfig_e {
 #endif
 };
 
+#ifdef PD_MODS
+// MOD: mods - the game's sound configs, then rows added for another game's weapons (modweapons.c)
+static struct audiorussmapping g_AudioRussMappingsGame[] = {
+#else
 struct audiorussmapping g_AudioRussMappings[] = {
+#endif
 	/*0x0000*/ { 0x85ba, AUDIOCONFIG_59 },
 	/*0x0001*/ { 0x85a5, AUDIOCONFIG_15 },
 	/*0x0002*/ { 0x85a6, AUDIOCONFIG_15 },
@@ -667,6 +695,16 @@ struct audiorussmapping g_AudioRussMappings[] = {
 	/*0x01bc*/ { 0x0000, AUDIOCONFIG_00 },
 };
 
+#ifdef PD_MODS
+struct audiorussmapping g_AudioRussMappings[1024];
+s32 g_NumAudioRussMappings = ARRAYCOUNT(g_AudioRussMappingsGame);
+
+PD_CONSTRUCTOR static void sndCopyRussMappings(void)
+{
+	memcpy(g_AudioRussMappings, g_AudioRussMappingsGame, sizeof(g_AudioRussMappingsGame));
+}
+#endif
+
 struct audioconfig g_AudioConfigs[] = {
 	{ /* 0*/  200, 1000, 1200, -1, 100, -1,   0, 0 },
 	{ /* 1*/  400, 2500, 3000, -1, 100, 48,   0, AUDIOCONFIGFLAG_20 },
@@ -881,6 +919,11 @@ s16 var8005ecf8[] = {
 	0x6665,
 	0x4ccc,
 	0x6ccb,
+#ifdef PD_MODS
+	0x5fff, // MOD: All in One - its three tracks (Suburb, Suburb X, Institute Salute)
+	0x5fff,
+	0x5fff,
+#endif
 	-1,
 };
 
@@ -1011,11 +1054,20 @@ void sndLoadSfxCtl(void)
 	}
 
 	// Allocate and initialise cache
+#ifdef PD_MODS
+	// MOD: mods - room for sounds numbered past the game's (another game's weapons')
+	g_SndCache.indexes = alHeapAlloc(&g_SndHeap, sizeof(u16), SNDMOD_MAXSOUNDS);
+
+	for (i = 0; i < SNDMOD_MAXSOUNDS; i++) {
+		g_SndCache.indexes[i] = -1;
+	}
+#else
 	g_SndCache.indexes = alHeapAlloc(&g_SndHeap, sizeof(u16), g_NumSounds);
 
 	for (i = 0; i < (u32)g_NumSounds; i++) {
 		g_SndCache.indexes[i] = -1;
 	}
+#endif
 
 	for (i = 0; i < NUM_CACHE_SLOTS; i++) {
 #if VERSION >= VERSION_NTSC_1_0
@@ -1326,6 +1378,10 @@ void sndSetSoundMode(s32 mode)
 	}
 }
 
+#ifdef PD_MODS
+static void sndModNoteSfx(s32 sfxnum); // MOD: mods
+#endif
+
 ALSound *sndLoadSound(s16 soundnum)
 {
 	union soundnumhack tmp;
@@ -1378,7 +1434,11 @@ ALSound *sndLoadSound(s16 soundnum)
 		// Remove the old sound from the cacheindexes list
 		ptr = g_SndCache.indexes;
 
+#ifdef PD_MODS
+		for (i = 0; i < SNDMOD_MAXSOUNDS; i++) { // MOD: mods - and the added sounds
+#else
 		for (i = 0; i < (u32)g_NumSounds; i++) {
+#endif
 			if (*ptr == cacheindex) {
 				*ptr = 0xffff;
 			}
@@ -1386,6 +1446,33 @@ ALSound *sndLoadSound(s16 soundnum)
 			ptr++;
 		}
 
+#ifdef PD_MODS
+		sndModNoteSfx(sfxnum);
+#endif
+
+#ifdef PD_MODS
+		// MOD: mods - another game's weapons' sounds (numbered from the top down, past the
+		// game's bank and a mod's bigger one): from that game's bank
+		u8 *modctl, *modtbl;
+		uintptr_t modofs;
+
+		if (modweaponsSoundBank(sfxnum, &modctl, &modtbl, &modofs)) {
+			u8 *savedctl = _sfxctlSegmentRomStart;
+			u8 *savedtbl = _sfxtblSegmentRomStart;
+
+			_sfxctlSegmentRomStart = modctl;
+			_sfxtblSegmentRomStart = modtbl;
+			dmaExecHighPriority(sound, modofs, 0x40);
+			sound->envelope = sndLoadEnvelope((uintptr_t)sound->envelope, cacheindex);
+			sound->wavetable = sndLoadWavetable((uintptr_t)sound->wavetable, cacheindex);
+			sound->keyMap = sndLoadKeymap((uintptr_t)sound->keyMap, cacheindex);
+			_sfxctlSegmentRomStart = savedctl;
+			_sfxtblSegmentRomStart = savedtbl;
+		} else if (sfxnum >= g_NumSounds) {
+			return NULL;
+		} else
+#endif
+		{
 		// DMA the ALSound data
 		dmaExecHighPriority(sound, g_ALSoundRomOffsets[sfxnum - 1], 0x40);
 
@@ -1393,6 +1480,7 @@ ALSound *sndLoadSound(s16 soundnum)
 		sound->envelope = sndLoadEnvelope((uintptr_t)sound->envelope, cacheindex);
 		sound->wavetable = sndLoadWavetable((uintptr_t)sound->wavetable, cacheindex);
 		sound->keyMap = sndLoadKeymap((uintptr_t)sound->keyMap, cacheindex);
+		}
 
 		// Save the ALSound into the cache
 		g_SndCache.sounds[cacheindex] = *sound;
@@ -1409,6 +1497,34 @@ ALSound *sndLoadSound(s16 soundnum)
 
 	return &g_SndCache.sounds[cacheindex];
 }
+
+#ifndef PLATFORM_N64
+/**
+ * MOD: sound test - a sound effect's sample data length in bytes (0: none, the bank's empty
+ * entries), read from the bank without loading it into the cache
+ */
+s32 sndGetSoundLength(s32 sfxnum)
+{
+	u8 sp1[0x40 + 16];
+	u8 sp2[16 * sizeof(uintptr_t) + 16];
+	ALSound *sound = (ALSound *)ALIGN16((uintptr_t)sp1);
+	ALWaveTable *wt = (ALWaveTable *)ALIGN16((uintptr_t)sp2);
+
+	if (g_SndDisabled || sfxnum < 1 || sfxnum >= g_NumSounds || g_ALSoundRomOffsets == NULL) {
+		return 0;
+	}
+
+	dmaExecHighPriority(sound, g_ALSoundRomOffsets[sfxnum - 1], 0x40);
+
+	if (sound->wavetable == NULL) {
+		return 0;
+	}
+
+	dmaExecHighPriority(wt, (uintptr_t)sound->wavetable + (romptr_t) REF_SEG _sfxctlSegmentRomStart, 16 * sizeof(uintptr_t));
+
+	return wt->len > 0 ? wt->len : 0;
+}
+#endif
 
 void seqInit(struct seqinstance *seq)
 {
@@ -1436,6 +1552,229 @@ void seqInit(struct seqinstance *seq)
 
 	n_alCSPSetBank(seq->seqp, var80095204);
 }
+
+#ifdef PD_MODS
+// MOD: mods - another music bank (seq.ctl/seq.tbl) for the levels of a ROM patch mod
+void *sndModLoadMusicBank(u8 *ctl, u32 ctllen, u8 *tbl)
+{
+	u32 outsize = 0;
+	ALBankFile *bankfile;
+
+	if (g_SndDisabled || !ctl || !tbl) {
+		return NULL;
+	}
+
+	bankfile = (ALBankFile *)preprocessALBankFile(ctl, ctllen, &outsize);
+
+	if (!bankfile || bankfile->bankCount < 1) {
+		return NULL;
+	}
+
+	alBnkfNew(bankfile, tbl);
+
+	return bankfile->bankArray[0];
+}
+
+// NULL: the game's own
+ALBank *g_SndModMusicBank = NULL; // the mod's level's (NULL: the game's)
+
+void sndModSetMusicBank(void *bank)
+{
+	ALBank *b = bank ? (ALBank *)bank : var80095204;
+	s32 i;
+
+	g_SndModMusicBank = bank;
+
+	if (g_SndDisabled || !b) {
+		return;
+	}
+
+	for (i = 0; i < ARRAYCOUNT(g_SeqInstances); i++) {
+		if (g_SeqInstances[i].seqp) {
+			n_alCSPSetBank(g_SeqInstances[i].seqp, b);
+		}
+	}
+
+	sysLogPrintf(LOG_NOTE, "MODS: music bank: %s", bank ? "a mod's" : "the game's");
+}
+
+// MOD: mods - another sound effects bank (sfx.ctl/sfx.tbl) for the levels of a ROM patch mod:
+// its sounds' offsets and its own cache index list; the cache's slots are shared (a slot keeps
+// its own copy of what a sound needs, so a sound still playing when the bank changes is fine)
+struct sndmodsfx {
+	u8 *ctl;
+	u8 *tbl;
+	s32 numsounds;
+	uintptr_t *offsets;
+	u16 *indexes;
+};
+
+static struct sndmodsfx g_SndGameSfx;
+static s32 g_SndGameSfxSaved = false;
+static struct sndmodsfx *g_SndCurSfx = NULL;
+static s32 g_SndModSfxLogged = 0;
+
+// the first sounds loaded from a mod's bank are logged
+static void sndModNoteSfx(s32 sfxnum)
+{
+	if (g_SndCurSfx && g_SndCurSfx != &g_SndGameSfx && g_SndModSfxLogged < 48) {
+		g_SndModSfxLogged++;
+		sysLogPrintf(LOG_NOTE, "MODS: sound 0x%x from the mod's sound effects bank", sfxnum);
+	}
+}
+
+#define SNDMOD_PAD 0x400 // the loaders read a bit more than a structure's size
+
+void *sndModLoadSfxBank(u8 *ctl, u32 ctllen, u8 *tbl, u32 tbllen)
+{
+	u32 outsize = 0;
+	u8 *file;
+	ALBankFile *bankfile;
+	ALBank *bank;
+	ALInstrument *inst;
+	uintptr_t ofs;
+	s32 count;
+	s32 i;
+
+	if (g_SndDisabled || !ctl || !tbl || !g_ALSoundRomOffsets) {
+		return NULL;
+	}
+
+	file = preprocessALBankFile(ctl, ctllen, &outsize);
+
+	if (!file) {
+		return NULL;
+	}
+
+	file = sysMemRealloc(file, outsize + SNDMOD_PAD);
+	memset(file + outsize, 0, SNDMOD_PAD);
+	bankfile = (ALBankFile *)file;
+
+#define SNDMOD_CHECK(o, sz) if ((uintptr_t)(o) + (sz) > outsize) { goto bad; }
+	if (bankfile->bankCount < 1) {
+		goto bad;
+	}
+
+	ofs = (uintptr_t)bankfile->bankArray[0];
+	SNDMOD_CHECK(ofs, sizeof(ALBank));
+	bank = (ALBank *)(file + ofs);
+
+	if (bank->instCount < 1) {
+		goto bad;
+	}
+
+	ofs = (uintptr_t)bank->instArray[0];
+	SNDMOD_CHECK(ofs, sizeof(ALInstrument));
+	inst = (ALInstrument *)(file + ofs);
+	count = inst->soundCount;
+	SNDMOD_CHECK((uintptr_t)&inst->soundArray[0] - (uintptr_t)file, sizeof(uintptr_t) * count);
+
+	if (count + 1 < g_NumSounds) {
+		sysLogPrintf(LOG_WARNING, "MODS: sound effects bank: %d sounds, fewer than the game's %d: not used", count, g_NumSounds - 1);
+		sysMemFree(file);
+		return NULL;
+	}
+
+	for (i = 0; i < count; i++) {
+		ALSound *snd;
+		ALWaveTable *wt;
+
+		ofs = (uintptr_t)inst->soundArray[i];
+		SNDMOD_CHECK(ofs, sizeof(ALSound));
+		snd = (ALSound *)(file + ofs);
+		SNDMOD_CHECK(snd->envelope, sizeof(ALEnvelope));
+		SNDMOD_CHECK(snd->keyMap, sizeof(ALKeyMap));
+		SNDMOD_CHECK(snd->wavetable, sizeof(ALWaveTable));
+		wt = (ALWaveTable *)(file + (uintptr_t)snd->wavetable);
+
+		if ((uintptr_t)wt->base + wt->len > tbllen) {
+			sysLogPrintf(LOG_WARNING, "MODS: sound effects bank: sound %d's samples are past the bank's end", i + 1);
+			goto bad;
+		}
+	}
+#undef SNDMOD_CHECK
+
+	{
+		struct sndmodsfx *m = sysMemZeroAlloc(sizeof(*m));
+		m->ctl = file;
+		m->tbl = tbl;
+		m->numsounds = count + 1;
+		m->offsets = sysMemZeroAlloc(sizeof(uintptr_t) * (count + 1));
+		m->indexes = sysMemZeroAlloc(sizeof(u16) * (count + 1 > SNDMOD_MAXSOUNDS ? count + 1 : SNDMOD_MAXSOUNDS));
+
+		for (i = 0; i < count; i++) {
+			m->offsets[i] = (uintptr_t)inst->soundArray[i] + (uintptr_t)file;
+		}
+
+		return m;
+	}
+
+bad:
+	sysLogPrintf(LOG_WARNING, "MODS: sound effects bank: not a sound bank the game can read");
+	sysMemFree(file);
+	return NULL;
+}
+
+// a sound of a bank loaded by sndModLoadSfxBank: where it is (another game's weapons' sounds)
+s32 sndModSfxBankSound(void *bank, s32 sfxnum, u8 **ctl, u8 **tbl, uintptr_t *offset)
+{
+	struct sndmodsfx *m = bank;
+
+	if (!m || sfxnum < 1 || sfxnum >= m->numsounds) {
+		return false;
+	}
+
+	*ctl = m->ctl;
+	*tbl = m->tbl;
+	*offset = m->offsets[sfxnum - 1];
+
+	return true;
+}
+
+// NULL: the game's own
+void sndModSetSfxBank(void *bank)
+{
+	struct sndmodsfx *to;
+	s32 i;
+
+	if (g_SndDisabled || !g_ALSoundRomOffsets || !g_SndCache.indexes) {
+		return;
+	}
+
+	if (!g_SndGameSfxSaved) {
+		g_SndGameSfx.ctl = _sfxctlSegmentRomStart;
+		g_SndGameSfx.tbl = _sfxtblSegmentRomStart;
+		g_SndGameSfx.numsounds = g_NumSounds;
+		g_SndGameSfx.offsets = g_ALSoundRomOffsets;
+		g_SndGameSfx.indexes = g_SndCache.indexes;
+		g_SndCurSfx = &g_SndGameSfx;
+		g_SndGameSfxSaved = true;
+	}
+
+	to = bank ? (struct sndmodsfx *)bank : &g_SndGameSfx;
+
+	if (to == g_SndCurSfx) {
+		return;
+	}
+
+	_sfxctlSegmentRomStart = to->ctl;
+	_sfxtblSegmentRomStart = to->tbl;
+	g_ALSoundRomOffsets = to->offsets;
+	g_NumSounds = to->numsounds;
+	g_SndCache.indexes = to->indexes;
+	g_SndCurSfx = to;
+	g_SndModSfxLogged = 0;
+
+	// what's cached is from the other bank: loaded again from this one when next played
+	// (every number: another game's weapons' sounds are past the bank's; a mod's bank's table
+	// was made with zeros, which read as cache slot 0 - another sound, Suburb's elevator)
+	for (i = 0; i < (g_NumSounds > SNDMOD_MAXSOUNDS ? g_NumSounds : SNDMOD_MAXSOUNDS); i++) {
+		g_SndCache.indexes[i] = 0xffff;
+	}
+
+	sysLogPrintf(LOG_NOTE, "MODS: sound effects bank: %s (%d sounds)", bank ? "a mod's" : "the game's", g_NumSounds - 1);
+}
+#endif
 
 void sndAddRef(ALSound *sound)
 {
@@ -1537,15 +1876,51 @@ void sndInit(void)
 		g_SeqTable = alHeapDBAlloc(0, 0, &g_SndHeap, 1, 0x10);
 		dmaExec(g_SeqTable, (romptr_t) REF_SEG _sequencesSegmentRomStart, 0x10);
 
+#ifdef PD_MODS
+		{
+			// MOD: All in One - room for its tracks after the game's (they come from its folders);
+			// MOD: mods - and another game's (GoldenEye X's: modloader.c)
+			const u16 romcount = g_SeqTable->count;
+			u16 count = romcount;
+
+			if (modaioIsActive() && count < modaioGetNumSequences()) {
+				count = modaioGetNumSequences(); // (MOD: All in One - with a newer release's tracks)
+			}
+
+			count = modloaderMusicGetCount(count);
+
+			len = count * sizeof(struct seqtableentry) + 4;
+			g_SeqTable = alHeapDBAlloc(0, 0, &g_SndHeap, 1, (len + 0xf) & ~0xf);
+			dmaExec(g_SeqTable, (romptr_t) REF_SEG _sequencesSegmentRomStart, (romcount * sizeof(struct seqtableentry) + 4 + 0xf) & ~0xf);
+
+			for (i = romcount; i < count; i++) {
+				g_SeqTable->entries[i].romaddr = 0;
+				g_SeqTable->entries[i].binlen = 0;
+				g_SeqTable->entries[i].ziplen = 0;
+			}
+
+			if (count != romcount) {
+				sysLogPrintf(LOG_NOTE, "AIO: sequence table %d -> %d", romcount, count);
+			}
+
+			g_SeqTable->count = count;
+		}
+#else
 		len = g_SeqTable->count * sizeof(struct seqtableentry) + 4;
 		g_SeqTable = alHeapDBAlloc(0, 0, &g_SndHeap, 1, len);
 		dmaExec(g_SeqTable, (romptr_t) REF_SEG _sequencesSegmentRomStart, (len + 0xf) & ~0xf);
+#endif
 
 		// Promote segment-relative offsets to ROM addresses
 		g_SeqRomAddrs = mempAlloc(g_SeqTable->count * sizeof(uintptr_t), MEMPOOL_PERMANENT);
 		
 		for (i = 0; i < g_SeqTable->count; i++) {
 			g_SeqRomAddrs[i] = g_SeqTable->entries[i].romaddr + (romptr_t) REF_SEG _sequencesSegmentRomStart;
+#ifdef PD_MODS
+			if (g_SeqTable->entries[i].binlen == 0 && g_SeqTable->entries[i].romaddr == 0) {
+				g_SeqRomAddrs[i] = 0; // MOD: All in One - one of its tracks: from its folders only
+			}
+#endif
 		}
 
 		synconfig.maxVVoices = 44 * SND_SCALE;
@@ -1657,14 +2032,41 @@ bool seqPlay(struct seqinstance *seq, s32 tracknum)
 		return false;
 	}
 
+#ifdef PD_MODS
+	// MOD: All in One - its tracks have no ROM data: they're only played from its folders (and
+	// another game's: from its patch)
+	if (seq->tracknum < 0 || seq->tracknum >= g_SeqTable->count
+			|| (g_SeqRomAddrs[seq->tracknum] < 0x10000 && g_SeqRomAddrs[seq->tracknum] != 0)) {
+		return false;
+	}
+#else
 	if (g_SeqRomAddrs[seq->tracknum] < 0x10000) {
 		return false;
 	}
+#endif
 
 #ifndef PLATFORM_N64
 	// try to load external replacement, which can be either compressed or not
 	u32 extlen = 0;
-	u8 *extseq = modSequenceLoad(seq->tracknum, &extlen);
+	u8 *extseq = NULL;
+#ifdef PD_MODS
+	// MOD: mods - another game's track (with its game's instruments), else the game's instruments
+	// (or the mod's level's)
+	{
+		void *bank = NULL;
+
+		extseq = modloaderMusicLoadExtra(seq->tracknum, &extlen, &bank);
+		n_alCSPSetBank(seq->seqp, extseq && bank ? (ALBank *)bank : g_SndModMusicBank ? g_SndModMusicBank : var80095204);
+	}
+
+	// MOD: mods - music changed by the ROM patch of the level being played
+	if (!extseq)
+	extseq = modloaderSequenceLoad(seq->tracknum, &extlen);
+	if (!extseq)
+	extseq = modaioSequenceLoad(seq->tracknum, &extlen); // MOD: All in One - its tracks
+	if (!extseq)
+#endif
+	extseq = modSequenceLoad(seq->tracknum, &extlen);
 	if (extseq) {
 		if (extlen > 2 && rzipIs1173(extseq)) {
 			// sequence is compressed; uncompress
@@ -1676,6 +2078,10 @@ bool seqPlay(struct seqinstance *seq, s32 tracknum)
 			ziplen = ALIGN16(extlen);
 			binstart = seq->data;
 			zipstart = binstart + binlen - ziplen;
+#ifdef PD_MODS
+			// MOD: mods - the zipped sequence has to be put where it's inflated from
+			memmove(zipstart, extseq, extlen);
+#endif
 			ziplen = rzipInflate(zipstart, binstart, scratch);
 		} else {
 			// sequence is uncompressed; just load as is
@@ -1692,6 +2098,11 @@ bool seqPlay(struct seqinstance *seq, s32 tracknum)
 	} else
 #endif
 	{
+#ifdef PD_MODS
+		if (g_SeqRomAddrs[seq->tracknum] == 0) {
+			return false; // MOD: All in One - its track's file is missing (or another game's)
+		}
+#endif
 		binlen = ALIGN16(g_SeqTable->entries[seq->tracknum].binlen) + 0x40;
 
 		if (binlen >= g_SeqBufferSize) {
@@ -1752,7 +2163,16 @@ u16 seqGetVolume(struct seqinstance *seq)
 void seqSetVolume(struct seqinstance *seq, u16 volume)
 {
 	if (!g_SndDisabled) {
+#ifdef PD_MODS
+		// MOD: mods - the track's mix level: another game's track has the level of its own
+		// sequence number (its game's table), and one past the table a middling level (the
+		// table was read past its end for those: some were silent, others far too loud)
+		s32 levelnum = modloaderMusicSourceNum(seq->tracknum);
+		s32 level = levelnum >= 0 && levelnum < (s32)ARRAYCOUNT(var8005ecf8) - 1 ? var8005ecf8[levelnum] : 0x5fff;
+		u32 tmp = level * volume;
+#else
 		u32 tmp = var8005ecf8[seq->tracknum] * volume;
+#endif
 		tmp >>=	15;
 
 		seq->volume = volume;
@@ -1893,8 +2313,22 @@ void sndTick(void)
 			}
 
 			g_SndCurMp3.playing = false;
+
+#ifndef PLATFORM_N64
+			// MOD: queued voice lines - a line dropped while this one played, now
+			if (g_SndQueuedMp3.timer240 > 0) {
+				g_SndQueuedMp3.timer240 = 0;
+				sndStartMp3(g_SndQueuedMp3.soundnum, g_SndQueuedMp3.volume, g_SndQueuedMp3.pan, g_SndQueuedMp3.responseflags);
+			}
+#endif
 			return;
 		}
+
+#ifndef PLATFORM_N64
+		if (g_SndQueuedMp3.timer240 > 0) {
+			g_SndQueuedMp3.timer240 -= g_Vars.lvupdate240; // (too late after 3 seconds)
+		}
+#endif
 
 		if (g_SndCurMp3.responsetimer240 > 0) {
 			g_SndCurMp3.responsetimer240 -= g_Vars.lvupdate240;
@@ -2196,8 +2630,23 @@ struct sndstate *sndStart(s32 arg0, s16 sound, struct sndstate **handle, s32 vol
 		return NULL;
 	}
 
+#ifndef PLATFORM_N64
+	// MOD: sound limiter - too many copies of this sound playing (Extended > Audio)
+	if (!sndLimiterAllows(sp40.id, volume)) {
+		if (handle != NULL) {
+			*handle = NULL;
+		}
+
+		return NULL;
+	}
+#endif
+
 #if VERSION >= VERSION_NTSC_1_0
+#ifdef PD_MODS
+	if (sp40.id < (u32)g_NumSounds || modweaponsHasSound(sp40.id)) { // MOD: mods - and another game's weapons' sounds
+#else
 	if (sp40.id < (u32)g_NumSounds) {
+#endif
 		return func00033820(arg0, sp40.id, volume, pan & 0x7f, pitch, fxmix, IS4MB() ? 0 : fxbus, handle);
 	}
 
@@ -2216,6 +2665,7 @@ const char var700552f0nb[] = "Snd_Play_Mpeg : sndId=%d, vol=%d, pan=%d\n";
 const char var70053c10[] = "Snd_Play_Mpeg : SYSTEM IS DISABLED\n";
 const char var70053c34[] = "Snd_Play_Mpeg  : Lib called -> Adr=%x\n";
 const char var70053c5c[] = "Snd_Play_Mpeg  : Chunk size -> Adr=%x\n";
+
 
 void sndStartMp3(s16 soundnum, s32 volume, s32 pan, s32 responseflags)
 {
@@ -2282,6 +2732,16 @@ void sndStartMp3(s16 soundnum, s32 volume, s32 pan, s32 responseflags)
 				g_SndCurMp3.responsetype = MP3RESPONSETYPE_GREETING;
 			}
 		}
+#ifndef PLATFORM_N64
+		else {
+			// MOD: queued voice lines - kept to play once the one playing ends
+			g_SndQueuedMp3.soundnum = soundnum;
+			g_SndQueuedMp3.volume = volume;
+			g_SndQueuedMp3.pan = pan;
+			g_SndQueuedMp3.responseflags = responseflags;
+			g_SndQueuedMp3.timer240 = TICKS(720);
+		}
+#endif
 	}
 }
 

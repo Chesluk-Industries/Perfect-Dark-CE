@@ -23,7 +23,14 @@
 #include "data.h"
 #include "types.h"
 #ifndef PLATFORM_N64
+#include "modlang.h" // MOD: languages
+#endif
+#ifdef PD_HDTEXT
+#include "hdtext.h" // MOD: hd text
+#endif
+#ifndef PLATFORM_N64
 #include "input.h"
+#include "system.h"
 #define MENU_KEYBOARD_ROWS 6
 #else
 #define MENU_KEYBOARD_ROWS 5
@@ -40,7 +47,11 @@ s32 g_ScissorY2 = 0;
 
 s32 var800711a0 = 0;
 s32 var800711a4 = 0;
+#if VERSION == VERSION_JPN_FINAL || defined(PLATFORM_N64)
 s32 g_LineHeight = LINEHEIGHT;
+#else
+s32 g_LineHeight = 11; // (MOD: languages - LINEHEIGHT isn't a constant on PC: set before each use)
+#endif
 
 u8 g_KeyboardKeys[5][10] = {
 	{ '0','1','2','3','4','5','6','7','8','9' },
@@ -255,6 +266,8 @@ Gfx *menuitemListRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION >= VERSION_NTSC_1_0
 	g_ScissorX1 = context->x * g_ScaleX;
 	g_ScissorX2 = (context->x + width) * g_ScaleX;
+	g_ScissorX1 = menuScissorPlainX(g_ScissorX1); // MOD: split-screen menu scissor
+	g_ScissorX2 = menuScissorPlainX(g_ScissorX2);
 	g_ScissorY1 = context->y;
 	g_ScissorY2 = context->y + context->height;
 
@@ -298,7 +311,11 @@ Gfx *menuitemListRender(Gfx *gdl, struct menurendercontext *context)
 		g_ScissorY2 = g_ScissorY1;
 	}
 
+	MENU_SCISSOR_PLAIN_BEGIN();
+
 	gDPSetScissor(gdl++, G_SC_NON_INTERLACE, g_ScissorX1, g_ScissorY1, g_ScissorX2, g_ScissorY2);
+
+	MENU_SCISSOR_PLAIN_END();
 #else
 	gDPSetScissor(gdl++, G_SC_NON_INTERLACE,
 			context->x * g_ScaleX, context->y,
@@ -512,11 +529,11 @@ Gfx *menuitemListRender(Gfx *gdl, struct menurendercontext *context)
 							sp90top = context->y + LINEHEIGHT;
 						}
 
-						if (sp94left < 0) {
+						if (sp94left < 0 && !g_MenuScissorPlain) { // (MOD: split-screen menu scissor)
 							sp94left = 0;
 						}
 
-						if (sp8cright < 0) {
+						if (sp8cright < 0 && !g_MenuScissorPlain) {
 							sp8cright = 0;
 						}
 
@@ -534,6 +551,8 @@ Gfx *menuitemListRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION >= VERSION_NTSC_1_0
 						g_ScissorX1 = sp94left * g_ScaleX;
 						g_ScissorX2 = sp8cright * g_ScaleX;
+						g_ScissorX1 = menuScissorPlainX(g_ScissorX1); // MOD: split-screen menu scissor
+						g_ScissorX2 = menuScissorPlainX(g_ScissorX2);
 						g_ScissorY1 = sp90top;
 						g_ScissorY2 = sp88bottom;
 
@@ -577,7 +596,11 @@ Gfx *menuitemListRender(Gfx *gdl, struct menurendercontext *context)
 							g_ScissorY2 = g_ScissorY1;
 						}
 
+						MENU_SCISSOR_PLAIN_BEGIN();
+
 						gDPSetScissor(gdl++, G_SC_NON_INTERLACE, g_ScissorX1, g_ScissorY1, g_ScissorX2, g_ScissorY2);
+
+						MENU_SCISSOR_PLAIN_END();
 #else
 						gDPSetScissor(gdl++, G_SC_NON_INTERLACE, sp94left * g_ScaleX, sp90top, sp8cright * g_ScaleX, sp88bottom);
 #endif
@@ -674,6 +697,10 @@ Gfx *menuitemListRender(Gfx *gdl, struct menurendercontext *context)
 
 	return gdl;
 }
+
+#ifndef PLATFORM_N64
+bool g_MenuItemSilentSelect = false; // MOD: sound test - the list's handler asks for no select sound this time
+#endif
 
 bool menuitemListTick(struct menuitem *item, struct menuinputs *inputs, u32 tickflags, union menuitemdata *data)
 {
@@ -776,6 +803,43 @@ bool menuitemListTick(struct menuitem *item, struct menuinputs *inputs, u32 tick
 					menuPlaySound(MENUSOUND_SUBFOCUS);
 				}
 			}
+#ifndef PLATFORM_N64
+			// MOD: arena categories - Menu Alt: to the first row of the next group (round to the first)
+			else if (menuAltAnyPressed(g_MpPlayerNum) && item->handler(MENUOP_LISTALTGROUPS, item, &handlerdata2)) {
+				s32 numgroups;
+				s32 g;
+				s32 first = -1;
+				s32 next = -1;
+
+				item->handler(MENUOP_GETOPTGROUPCOUNT, item, &handlerdata2);
+				numgroups = handlerdata2.list.value;
+
+				for (g = 0; g < numgroups; g++) {
+					handlerdata2.list.value = g;
+					item->handler(MENUOP_GETGROUPSTARTINDEX, item, &handlerdata2);
+
+					if (first < 0) {
+						first = handlerdata2.list.groupstartindex;
+					}
+
+					if (next < 0 && (s32)handlerdata2.list.groupstartindex > data->list.index) {
+						next = handlerdata2.list.groupstartindex;
+					}
+				}
+
+				if (next < 0 || next > (s32)last) {
+					next = first;
+				}
+
+				if (next >= 0 && next != data->list.index) {
+					data->list.index = next;
+					data->list.targetoffsety = menuitemListGetOffsetY(data->list.index, item);
+					handlerdata.list.value = data->list.index;
+					item->handler(MENUOP_LISTITEMFOCUS, item, &handlerdata);
+					menuPlaySound(MENUSOUND_SUBFOCUS);
+				}
+			}
+#endif
 
 			if (inputs->select) {
 				handlerdata.list.value = data->list.index;
@@ -787,6 +851,12 @@ bool menuitemListTick(struct menuitem *item, struct menuinputs *inputs, u32 tick
 
 				item->handler(MENUOP_SET, item, &handlerdata);
 
+#ifndef PLATFORM_N64
+				// MOD: sound test - a list whose rows play a sound: without the select sound over it
+				if (g_MenuItemSilentSelect) {
+					g_MenuItemSilentSelect = false;
+				} else
+#endif
 				menuPlaySound(MENUSOUND_SELECT);
 
 				if (handlerdata.list.unk04 == 2) {
@@ -908,6 +978,62 @@ Gfx *menuitemDropdownRender(Gfx *gdl, struct menurendercontext *context)
 
 	gdl = text0f153628(gdl);
 
+#ifndef PLATFORM_N64
+	// MOD: menu fit - a label that runs into the value (a narrow dialog: "Automatic Shotgun"):
+	// its short form if the handler has one ("Auto. Shotgun"), else cut short to fit
+	const s32 twolines = context->item->handler != NULL && context->item->handler(MENUOP_GETTWOLINES, context->item, &data);
+
+	if (context->item->handler != NULL && !context->dialog->unk6e && !(context->item->flags & MENUITEMFLAG_DROPDOWN_BELOW) && !twolines) {
+		static char fitted[64];
+		s32 textheight, textwidth, valuewidth;
+		s32 avail;
+		char *value;
+
+		data.list.value = 0;
+		context->item->handler(MENUOP_GETSELECTEDINDEX, context->item, &data);
+		data.list.unk04 = 0;
+		value = (char *)context->item->handler(MENUOP_GETOPTIONTEXT, context->item, &data);
+		textMeasure(&textheight, &valuewidth, value ? value : "", g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
+
+		avail = context->width - valuewidth - 10 - 10 - 8;
+		textMeasure(&textheight, &textwidth, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
+
+		if (textwidth > avail && avail > 0) {
+			char *shorttext = (context->item->flags & MENUITEMFLAG_DROPDOWN_SHORTTEXT)
+				? (char *)context->item->handler(MENUOP_GETSHORTTEXT, context->item, &data) : NULL;
+			s32 len;
+
+			snprintf(fitted, sizeof(fitted), "%s", shorttext ? shorttext : text);
+			len = strlen(fitted);
+
+			while (len > 0 && (fitted[len - 1] == '\n' || fitted[len - 1] == ' ')) {
+				fitted[--len] = '\0';
+			}
+
+			textMeasure(&textheight, &textwidth, fitted, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
+
+			// still too long: cut, ending in "."
+			while (textwidth > avail && len > 2) {
+				len--;
+
+				if (g_Jpn && (u8) fitted[len] >= 0x80 && len > 0) {
+					len--; // (a Japanese character: both its bytes, MOD: japanese text; an accented letter is one)
+				}
+
+				while (len > 1 && fitted[len - 1] == ' ') {
+					len--;
+				}
+
+				fitted[len] = '.';
+				fitted[len + 1] = '\0';
+				textMeasure(&textheight, &textwidth, fitted, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
+			}
+
+			text = fitted;
+		}
+	}
+#endif
+
 	x = context->x + 10;
 	y = context->y + 2;
 	gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, colour, context->width, context->height, 0, 0);
@@ -937,6 +1063,28 @@ Gfx *menuitemDropdownRender(Gfx *gdl, struct menurendercontext *context)
 		textMeasure(&textheight, &textwidth, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
 
 		x = context->x + context->width - textwidth - 10;
+
+#ifndef PLATFORM_N64
+		// MOD: menu fit - on two lines: the value under the label, at the right
+		if (twolines) {
+			y = context->y + 2 + JPNSEL(14, 12);
+		}
+
+		// MOD: menu fit - the Combat Simulator setup's lists (their labels aren't fitted): the
+		// values in a column of the handler's (Teams: past the longest name, so a team's name
+		// doesn't run into it), the dialog's frame cutting what's past it
+		if (context->dialog->unk6e && !(context->item->flags & MENUITEMFLAG_DROPDOWN_BELOW)) {
+			union handlerdata coldata;
+
+			coldata.list.value = 0;
+			context->item->handler(MENUOP_GETVALUECOLUMN, context->item, &coldata);
+
+			if (coldata.list.value > 0 && coldata.list.value < context->width) {
+				x = context->x + coldata.list.value;
+			}
+		}
+#endif
+
 		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, colour, context->width, context->height, 0, 0);
 	}
 
@@ -1017,6 +1165,17 @@ Gfx *menuitemDropdownOverlay(Gfx *gdl, s16 x, s16 y, s16 x2, s16 y2, struct menu
 	}
 
 	context.y = y + 1;
+
+#ifndef PLATFORM_N64
+	// MOD: menu fit - on two lines: the list opens on the value's line
+	if (item->handler) {
+		union handlerdata twodata;
+
+		if (item->handler(MENUOP_GETTWOLINES, item, &twodata)) {
+			context.y += JPNSEL(14, 12);
+		}
+	}
+#endif
 	context.width = 56;
 	context.item = item;
 	context.focused = true;
@@ -1140,9 +1299,25 @@ Gfx *menuitemKeyboardRender(Gfx *gdl, struct menurendercontext *context)
 
 	if (context->item->param3 == 0) {
 		// Half width
+#ifndef PLATFORM_N64
+		// MOD: languages - as wide as the name when it's wider (a translated default name:
+		// プレイヤー１), up to the full width
+		s32 right = context->x + 63;
+
+		textMeasure(&textheight, &textwidth, data->string, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
+
+		if (context->x + 4 + textwidth + 5 > right) {
+			right = MIN(context->x + 4 + textwidth + 5, context->x + 125);
+		}
+
+		gDPFillRectangleScaled(gdl++,
+				context->x + 4, context->y + 1,
+				right, context->y + 10);
+#else
 		gDPFillRectangleScaled(gdl++,
 				context->x + 4, context->y + 1,
 				context->x + 63, context->y + 10);
+#endif
 	} else {
 		// Full width
 		gDPFillRectangleScaled(gdl++,
@@ -1738,6 +1913,11 @@ Gfx *menuitemSeparatorRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION >= VERSION_JPN_FINAL
 	return menugfxDrawFilledRect(gdl, context->x, context->y, context->x + context->width, context->y + 1, colour, colour);
 #else
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		return menugfxDrawFilledRect(gdl, context->x, context->y, context->x + context->width, context->y + 1, colour, colour);
+	}
+#endif
 	return menugfxDrawFilledRect(gdl, context->x, context->y + 2, context->x + context->width, context->y + 3, colour, colour);
 #endif
 }
@@ -1785,10 +1965,26 @@ Gfx *menuitemObjectivesRenderOne(Gfx *gdl, struct menudialog *dialog, s32 index,
 #else
 		spbc = 12;
 #endif
+#ifdef JPNLAYOUT
+		if (g_Jpn) {
+			spbc = 14; // MOD: languages - Japanese: the JPN version's
+		}
+#endif
 	}
 
 	mainOverrideVariable("brcol", &var800711e8);
 	sp120 = langGet(g_Briefing.objectivenames[index]);
+#ifndef PLATFORM_N64
+	if (sp120 == NULL) {
+		// MOD: missing text - the text's bank isn't loaded (a level's objectives after its text was cleared)
+		static s32 logged = -1;
+		if (logged != g_Briefing.objectivenames[index]) {
+			logged = g_Briefing.objectivenames[index];
+			sysLogPrintf(LOG_WARNING, "MENU: objective %d has no text (0x%x): drawn empty", index, logged);
+		}
+		sp120 = "";
+	}
+#endif
 	y = objy;
 	sp12c = MIXCOLOUR(dialog, item_unfocused);
 
@@ -1804,7 +2000,13 @@ Gfx *menuitemObjectivesRenderOne(Gfx *gdl, struct menudialog *dialog, s32 index,
 	sprintf(buffer, "%d: ", position);
 	textMeasure(&textheight, &textwidth, buffer, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
 	x = objx - textwidth + 25;
+#ifdef PD_HDTEXT
+	hdtextSetAlignRight(true); // MOD: hd text - the number is lined up by its right end
+#endif
 	gdl = textRenderProjected(gdl, &x, &y, buffer, g_CharsHandelGothicSm, g_FontHandelGothicSm, sp12c, width, height, 0, 0);
+#ifdef PD_HDTEXT
+	hdtextSetAlignRight(false);
+#endif
 
 	x = objx + 25;
 
@@ -1847,16 +2049,21 @@ Gfx *menuitemObjectivesRenderOne(Gfx *gdl, struct menudialog *dialog, s32 index,
 		y = objy + spbc;
 		y += 10;
 #else
-		y = objy + spbc + 9;
+		y = objy + spbc + JPNSEL(10, 9); // (JPNSEL: MOD: languages)
 #endif
 
 		gdl = textRenderProjected(gdl, &x, &y, spcc, g_CharsHandelGothicXs, g_FontHandelGothicXs, spc8, width, height, 0, 0);
 
 #if VERSION != VERSION_JPN_FINAL
+#ifdef JPNLAYOUT
+		if (!g_Jpn) // MOD: languages - Japanese: the JPN version's: drawn once
+#endif
+		{
 		x = objx + width - textwidth - 10;
 		y = objy + spbc + 9;
 
 		gdl = textRenderProjected(gdl, &x, &y, spcc, g_CharsHandelGothicXs, g_FontHandelGothicXs, spc8 & 0xffffff7f, width, height, 0, 0);
+		}
 #endif
 
 		x = objx + width - textwidth - 13;
@@ -1878,6 +2085,10 @@ Gfx *menuitemObjectivesRenderOne(Gfx *gdl, struct menudialog *dialog, s32 index,
 
 #if VERSION == VERSION_JPN_FINAL
 		spa8 += 3;
+#elif defined(JPNLAYOUT)
+		if (g_Jpn) {
+			spa8 += 3; // MOD: languages - Japanese: the JPN version's
+		}
 #endif
 
 		gdl = menugfx0f0e2498(gdl);
@@ -1910,6 +2121,10 @@ Gfx *menuitemObjectivesRenderOne(Gfx *gdl, struct menudialog *dialog, s32 index,
 
 #if VERSION >= VERSION_JPN_FINAL
 		sp74 -= 2;
+#elif defined(JPNLAYOUT)
+		if (g_Jpn) {
+			sp74 -= 2; // MOD: languages - Japanese: the JPN version's
+		}
 #endif
 
 		sp6c = objx + textwidth + 25;
@@ -1925,7 +2140,7 @@ Gfx *menuitemObjectivesRenderOne(Gfx *gdl, struct menudialog *dialog, s32 index,
 #if VERSION == VERSION_JPN_FINAL
 		gdl = menugfxDrawProjectedLine(gdl, sp58, sp78, sp58 + 1, sp74 + 3, (sp12c & 0xffffff00) | 0x3f, (sp12c & 0xffffff00) | 0x3f);
 #else
-		gdl = menugfxDrawProjectedLine(gdl, sp58, sp78, sp58 + 1, sp74 + 2, (sp12c & 0xffffff00) | 0x3f, (sp12c & 0xffffff00) | 0x3f);
+		gdl = menugfxDrawProjectedLine(gdl, sp58, sp78, sp58 + 1, sp74 + JPNSEL(3, 2), (sp12c & 0xffffff00) | 0x3f, (sp12c & 0xffffff00) | 0x3f); // (JPNSEL: MOD: languages)
 #endif
 		gdl = menugfxDrawProjectedLine(gdl, sp58 + 2, sp78, sp58 + 3, sp74, (sp12c & 0xffffff00) | 0x3f, (sp12c & 0xffffff00) | 0x3f);
 		gdl = menugfxDrawProjectedLine(gdl, sp58 + 2, sp74, sp6c, sp74 + 1, (sp12c & 0xffffff00) | 0x3f, (sp12c & 0xffffff00) | 0x3f);
@@ -1959,6 +2174,11 @@ Gfx *menuitemObjectivesRender(Gfx *gdl, struct menurendercontext *context)
 				y += 16;
 			}
 #else
+#ifdef JPNLAYOUT
+			if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+				y += context->item->param == 0 ? 24 : context->item->param == 2 ? 36 : 16;
+			} else
+#endif
 			if (context->item->param == 0) {
 				y += 18;
 			} else if (context->item->param == 2) {
@@ -2034,6 +2254,9 @@ Gfx *menuitemLabelRender(Gfx *gdl, struct menurendercontext *context)
 	}
 
 #if VERSION != VERSION_JPN_FINAL
+#ifdef JPNLAYOUT
+	if (!g_Jpn) // MOD: languages - Japanese: the JPN version's: no small font
+#endif
 	if (context->item->flags & MENUITEMFLAG_SMALLFONT) {
 		font1 = g_CharsHandelGothicXs;
 		font2 = g_FontHandelGothicXs;
@@ -2150,6 +2373,9 @@ Gfx *menuitemLabelRender(Gfx *gdl, struct menurendercontext *context)
 			y = context->y + 2;
 
 #if VERSION != VERSION_JPN_FINAL
+#ifdef JPNLAYOUT
+			if (!g_Jpn) // MOD: languages - Japanese: the JPN version's: no small font
+#endif
 			if (context->item->flags & MENUITEMFLAG_SMALLFONT) {
 				y -= 2;
 			}
@@ -2478,6 +2704,39 @@ Gfx *menuitemSliderRender(Gfx *gdl, struct menurendercontext *context)
 	label = menuResolveParam2Text(context->item);
 	markerx = context->x + context->width + slidervalue * 75 / context->item->param3 - 82;
 
+#ifdef PD_MODS
+	// MOD: mods - the port's menus' two-row sliders (Combat Simulator, split menus): the value
+	// on the bar's row, left of the bar (on the label's row it ran into long labels), the bar
+	// made shorter if the value needs the room
+	s32 modvaluerow = extray != 0 && (context->item->flags & MENUITEMFLAG_LITERAL_TEXT)
+		&& (context->item->flags & MENUITEMFLAG_SLIDER_HIDEVALUE) == 0;
+	s32 barleft = context->x + context->width - 82;
+	const s32 barright = context->x + context->width - 7;
+
+	if (modvaluerow) {
+		strcpy(buffer, "");
+		sprintf(buffer, "%d\n", slidervalue);
+
+		if (context->item->handler != NULL) {
+			data.slider.value = slidervalue;
+			data.slider.label = buffer;
+			context->item->handler(MENUOP_GETSLIDERLABEL, context->item, &data);
+		}
+
+		textMeasure(&textheight, &textwidth, buffer, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
+
+		if (barleft < context->x + 10 + textwidth + 6) {
+			barleft = context->x + 10 + textwidth + 6;
+		}
+
+		if (barleft > barright - 20) {
+			barleft = barright - 20;
+		}
+
+		markerx = barleft + slidervalue * (barright - barleft) / context->item->param3;
+	}
+#endif
+
 	colour = MIXCOLOUR(context->dialog, item_unfocused);
 
 	if (context->dialog->dimmed) {
@@ -2500,7 +2759,11 @@ Gfx *menuitemSliderRender(Gfx *gdl, struct menurendercontext *context)
 		textSetWaveColours(g_MenuWave2Colours[context->dialog->type].item_unfocused, g_MenuWave1Colours[context->dialog->type].item_unfocused);
 	}
 
+#ifdef PD_MODS
+	gdl = menugfxRenderSlider(gdl, barleft, context->y + extray + 5, barright, context->y + extray + 11, markerx, colour);
+#else
 	gdl = menugfxRenderSlider(gdl, context->x + context->width - 82, context->y + extray + 5, context->x + context->width - 7, context->y + extray + 11, markerx, colour);
+#endif
 
 	colour = MIXCOLOUR(context->dialog, item_unfocused);
 
@@ -2548,6 +2811,16 @@ Gfx *menuitemSliderRender(Gfx *gdl, struct menurendercontext *context)
 
 		x = context->x + context->width - textwidth - 7;
 		y = context->y + 2;
+#ifdef PD_MODS
+		if (modvaluerow) {
+			x = context->x + 10; // MOD: mods - on the bar's row (as above)
+			y = context->y + extray + 2;
+
+			if (context->item->flags & MENUITEMFLAG_LESSLEFTPADDING) {
+				x -= 6;
+			}
+		}
+#endif
 
 		colour = MIXCOLOUR(context->dialog, item_unfocused);
 
@@ -2968,7 +3241,7 @@ Gfx *menuitemCheckboxRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION == VERSION_JPN_FINAL
 	gdl = menugfxDrawCheckbox(gdl, context->x + context->width - 19, context->y + 2, 9, checked, maincolour, fillcolour);
 #else
-	gdl = menugfxDrawCheckbox(gdl, context->x + context->width - 16, context->y + 2, 6, checked, maincolour, fillcolour);
+	gdl = menugfxDrawCheckbox(gdl, context->x + context->width - JPNSEL(19, 16), context->y + 2, JPNSEL(9, 6), checked, maincolour, fillcolour); // (JPNSEL: MOD: languages)
 #endif
 
 	x = context->x + 10;
@@ -3153,6 +3426,9 @@ bool menuitemScrollableTick(struct menuitem *item, struct menudialog *dialog, st
 
 #if VERSION >= VERSION_PAL_BETA
 	if ((s16)dialog->height != data->scrollable.dialogheight || data->scrollable.language != g_LanguageId) {
+#elif defined(MODLANG)
+	// MOD: languages - wrapped again in another language
+	if ((s16)dialog->height != data->scrollable.dialogheight || data->scrollable.language != modlangGetChangeCount()) {
 #else
 	if ((s16)dialog->height != data->scrollable.dialogheight) {
 #endif
@@ -3167,6 +3443,8 @@ bool menuitemScrollableTick(struct menuitem *item, struct menudialog *dialog, st
 
 #if VERSION >= VERSION_PAL_BETA
 		data->scrollable.language = g_LanguageId;
+#elif defined(MODLANG)
+		data->scrollable.language = modlangGetChangeCount();
 #endif
 
 		dialogFindItem(dialog, item, &rowindex, &colindex);
@@ -3262,8 +3540,8 @@ Gfx *menuitemMarqueeRender(Gfx *gdl, struct menurendercontext *context)
 	s32 i = 0;
 	s32 textwidth;
 	s32 textheight;
-#if VERSION == VERSION_JPN_FINAL
-	char string[] = {' ', '\0', '\0'};
+#if VERSION == VERSION_JPN_FINAL || defined(JPNLAYOUT)
+	char string[] = {' ', '\0', '\0'}; // (PC: Japanese's two-byte characters, MOD: languages)
 #else
 	char string[] = {' ', '\0'};
 #endif
@@ -3278,10 +3556,19 @@ Gfx *menuitemMarqueeRender(Gfx *gdl, struct menurendercontext *context)
 #else
 	font2 = g_FontHandelGothicSm;
 	font1 = g_CharsHandelGothicSm;
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		font1 = g_CharsHandelGothicMd;
+		font2 = g_FontHandelGothicMd;
+	}
+#endif
 #endif
 	zero = 0;
 
 #if VERSION != VERSION_JPN_FINAL
+#ifdef JPNLAYOUT
+	if (!g_Jpn) // MOD: languages - Japanese: the JPN version's: no small font
+#endif
 	if (context->item->flags & MENUITEMFLAG_SMALLFONT) {
 		font2 = g_FontHandelGothicXs;
 		font1 = g_CharsHandelGothicXs;
@@ -3315,7 +3602,12 @@ Gfx *menuitemMarqueeRender(Gfx *gdl, struct menurendercontext *context)
 		} else {
 			string[0] = text[i];
 
-#if VERSION == VERSION_JPN_FINAL
+#if VERSION == VERSION_JPN_FINAL || defined(JPNLAYOUT)
+#ifdef JPNLAYOUT
+			if (!g_Jpn) { // MOD: languages - Japanese: the JPN version's: its two-byte characters
+				string[1] = '\0';
+			} else
+#endif
 			if (string[0] < 0x80) {
 				string[1] = '\0';
 			} else {
@@ -3340,7 +3632,7 @@ Gfx *menuitemMarqueeRender(Gfx *gdl, struct menurendercontext *context)
 				x += textwidth;
 				i++;
 
-#if VERSION == VERSION_JPN_FINAL
+#if VERSION == VERSION_JPN_FINAL || defined(JPNLAYOUT)
 				if (string[1] != '\0') {
 					i++;
 				}
@@ -3354,6 +3646,8 @@ Gfx *menuitemMarqueeRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION >= VERSION_NTSC_1_0
 	g_ScissorX1 = context->x * g_ScaleX;
 	g_ScissorX2 = (context->x + context->width) * g_ScaleX;
+	g_ScissorX1 = menuScissorPlainX(g_ScissorX1); // MOD: split-screen menu scissor
+	g_ScissorX2 = menuScissorPlainX(g_ScissorX2);
 	g_ScissorY1 = context->y;
 	g_ScissorY2 = context->y + context->height - 1;
 
@@ -3397,7 +3691,11 @@ Gfx *menuitemMarqueeRender(Gfx *gdl, struct menurendercontext *context)
 		g_ScissorY2 = g_ScissorY1;
 	}
 
+	MENU_SCISSOR_PLAIN_BEGIN();
+
 	gDPSetScissor(gdl++, G_SC_NON_INTERLACE, g_ScissorX1, g_ScissorY1, g_ScissorX2, g_ScissorY2);
+
+	MENU_SCISSOR_PLAIN_END();
 #else
 	gDPSetScissor(gdl++, G_SC_NON_INTERLACE,
 			context->x * g_ScaleX, context->y,
@@ -3410,7 +3708,7 @@ Gfx *menuitemMarqueeRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION == VERSION_JPN_FINAL
 		textSetHorizontalBlend(context->x, context->x + context->width, 28);
 #else
-		textSetHorizontalBlend(context->x, context->x + context->width, 14);
+		textSetHorizontalBlend(context->x, context->x + context->width, JPNSEL(28, 14)); // (JPNSEL: MOD: languages)
 #endif
 	} else {
 		textSetHorizontalBlend(context->x, context->x, 14);
@@ -3454,6 +3752,12 @@ bool menuitemMarqueeTick(struct menuitem *item, union menuitemdata *data)
 		font2 = g_FontHandelGothicXs;
 		font1 = g_CharsHandelGothicXs;
 	}
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		font1 = g_CharsHandelGothicMd;
+		font2 = g_FontHandelGothicMd;
+	}
+#endif
 #endif
 
 	if (!text) {
@@ -3540,6 +3844,11 @@ Gfx *menuitemRankingRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION >= VERSION_JPN_FINAL
 	gap = numrows * (LINEHEIGHT - 1) - context->height + 22;
 #else
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		gap = numrows * (LINEHEIGHT - 1) - context->height + 22;
+	} else
+#endif
 	gap = numrows * (LINEHEIGHT - 1) - context->height + 18;
 #endif
 
@@ -3616,6 +3925,11 @@ Gfx *menuitemRankingRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION == VERSION_JPN_FINAL
 	gdl = menugfxDrawFilledRect(gdl, context->x, context->y + 13, context->x + context->width, context->y + 14, linecolour1, linecolour1);
 #else
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		gdl = menugfxDrawFilledRect(gdl, context->x, context->y + 13, context->x + context->width, context->y + 14, linecolour1, linecolour1);
+	} else
+#endif
 	gdl = menugfxDrawFilledRect(gdl, context->x, context->y + 9, context->x + context->width, context->y + 10, linecolour1, linecolour1);
 #endif
 
@@ -3624,7 +3938,9 @@ Gfx *menuitemRankingRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION >= VERSION_NTSC_1_0
 	g_ScissorX1 = context->x * g_ScaleX;
 	g_ScissorX2 = (context->x + context->width) * g_ScaleX;
-	g_ScissorY1 = context->y + (VERSION == VERSION_JPN_FINAL ? 14 : 10);
+	g_ScissorX1 = menuScissorPlainX(g_ScissorX1); // MOD: split-screen menu scissor
+	g_ScissorX2 = menuScissorPlainX(g_ScissorX2);
+	g_ScissorY1 = context->y + JPNSEL(14, 10);
 	g_ScissorY2 = context->y + context->height - 1;
 
 	if (g_ScissorX1 < 0) {
@@ -3667,7 +3983,11 @@ Gfx *menuitemRankingRender(Gfx *gdl, struct menurendercontext *context)
 		g_ScissorY2 = g_ScissorY1;
 	}
 
+	MENU_SCISSOR_PLAIN_BEGIN();
+
 	gDPSetScissor(gdl++, G_SC_NON_INTERLACE, g_ScissorX1, g_ScissorY1, g_ScissorX2, g_ScissorY2);
+
+	MENU_SCISSOR_PLAIN_END();
 #else
 	gDPSetScissor(gdl++, G_SC_NON_INTERLACE,
 			context->x * g_ScaleX,
@@ -3696,6 +4016,11 @@ Gfx *menuitemRankingRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION >= VERSION_JPN_FINAL
 		y = context->y + i * 13 - data->scrolloffset + 18;
 #else
+#ifdef JPNLAYOUT
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			y = context->y + i * 13 - data->scrolloffset + 18;
+		} else
+#endif
 		y = context->y + i * 10 - data->scrolloffset + 14;
 #endif
 
@@ -3716,6 +4041,11 @@ Gfx *menuitemRankingRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION >= VERSION_JPN_FINAL
 			y = context->y + i * 13 - data->scrolloffset + 18;
 #else
+#ifdef JPNLAYOUT
+			if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+				y = context->y + i * 13 - data->scrolloffset + 18;
+			} else
+#endif
 			y = context->y + i * 10 - data->scrolloffset + 14;
 #endif
 			gdl = textRenderProjected(gdl, &x, &y, valuebuffer, g_CharsHandelGothicSm, g_FontHandelGothicSm,
@@ -3730,6 +4060,11 @@ Gfx *menuitemRankingRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION >= VERSION_JPN_FINAL
 		y = context->y + i * 13 - data->scrolloffset + 18;
 #else
+#ifdef JPNLAYOUT
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			y = context->y + i * 13 - data->scrolloffset + 18;
+		} else
+#endif
 		y = context->y + i * 10 - data->scrolloffset + 14;
 #endif
 		gdl = textRenderProjected(gdl, &x, &y, valuebuffer, g_CharsHandelGothicSm, g_FontHandelGothicSm,
@@ -3863,6 +4198,10 @@ Gfx *menuitemPlayerStatsRender(Gfx *gdl, struct menurendercontext *context)
 
 #if VERSION == VERSION_JPN_FINAL
 	y++;
+#elif defined(JPNLAYOUT)
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		y++;
+	}
 #endif
 
 	gdl = textRenderProjected(gdl, &x, &y, buffer, g_CharsHandelGothicSm, g_FontHandelGothicSm,
@@ -3872,6 +4211,11 @@ Gfx *menuitemPlayerStatsRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION >= VERSION_JPN_FINAL
 	ypos += 14;
 #else
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		ypos += 14;
+	} else
+#endif
 	ypos += 12;
 #endif
 
@@ -3902,6 +4246,11 @@ Gfx *menuitemPlayerStatsRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION >= VERSION_JPN_FINAL
 		x = context->x + 4;
 #else
+#ifdef JPNLAYOUT
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			x = context->x + 4;
+		} else
+#endif
 		x = context->x - textwidth + 25;
 #endif
 
@@ -3913,6 +4262,11 @@ Gfx *menuitemPlayerStatsRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION >= VERSION_JPN_FINAL
 		ypos += 12;
 #else
+#ifdef JPNLAYOUT
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			ypos += 12;
+		} else
+#endif
 		ypos += 7;
 #endif
 
@@ -3921,6 +4275,11 @@ Gfx *menuitemPlayerStatsRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION >= VERSION_JPN_FINAL
 		gap -= 13;
 #else
+#ifdef JPNLAYOUT
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			gap -= 13;
+		} else
+#endif
 		gap -= 10;
 #endif
 
@@ -3937,6 +4296,8 @@ Gfx *menuitemPlayerStatsRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION >= VERSION_NTSC_1_0
 		g_ScissorX1 = context->x * g_ScaleX;
 		g_ScissorX2 = (context->x + context->width) * g_ScaleX;
+		g_ScissorX1 = menuScissorPlainX(g_ScissorX1); // MOD: split-screen menu scissor
+		g_ScissorX2 = menuScissorPlainX(g_ScissorX2);
 		g_ScissorY1 = context->y + ypos;
 		g_ScissorY2 = context->y + context->height;
 
@@ -3980,7 +4341,11 @@ Gfx *menuitemPlayerStatsRender(Gfx *gdl, struct menurendercontext *context)
 			g_ScissorY2 = g_ScissorY1;
 		}
 
+		MENU_SCISSOR_PLAIN_BEGIN();
+
 		gDPSetScissor(gdl++, G_SC_NON_INTERLACE, g_ScissorX1, g_ScissorY1, g_ScissorX2, g_ScissorY2);
+
+		MENU_SCISSOR_PLAIN_END();
 #else
 		gDPSetScissor(gdl++, G_SC_NON_INTERLACE,
 				context->x * g_ScaleX,
@@ -3992,7 +4357,7 @@ Gfx *menuitemPlayerStatsRender(Gfx *gdl, struct menurendercontext *context)
 		ypos -= data->scrolloffset;
 
 		for (i = 0; i < MAX_MPCHRS; i++) {
-			if (g_MpSetup.chrslots & (1 << i)) {
+			if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 				struct mpchrconfig *loopmpchr = MPCHR(i);
 
 				if (i != playernum) {
@@ -4017,6 +4382,11 @@ Gfx *menuitemPlayerStatsRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION == VERSION_JPN_FINAL
 					x = context->x + 4;
 #else
+#ifdef JPNLAYOUT
+					if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+						x = context->x + 4;
+					} else
+#endif
 					x = context->x - textwidth + 25;
 #endif
 
@@ -4027,6 +4397,11 @@ Gfx *menuitemPlayerStatsRender(Gfx *gdl, struct menurendercontext *context)
 #if VERSION == VERSION_JPN_FINAL
 					ypos += 13;
 #else
+#ifdef JPNLAYOUT
+					if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+						ypos += 13;
+					} else
+#endif
 					ypos += 10;
 #endif
 				}
@@ -4222,6 +4597,36 @@ Gfx *menuitemControllerRenderLines(Gfx *gdl, struct menurendercontext *context, 
 		/*21*/ { 12, 59, 75, -1 },
 #endif
 	};
+#ifdef JPNLAYOUT
+	// MOD: languages - Japanese: the JPN version's lines (the table's name means the one in use below)
+	static struct lineconfig linecfgsjpn[] = {
+		/* 0*/ { 12, 4,   -1, 31  },
+		/* 1*/ { 51, 4,   -1, 31  },
+		/* 2*/ { 12, 4,   75, -1  },
+		/* 3*/ { 55, 40,  64, -1  },
+		/* 4*/ { 63, 40,  -1, 16  },
+		/* 5*/ { 63, 16,  75, -1  },
+		/* 6*/ { 51, 44,  55, -1  },
+		/* 7*/ { 59, 44,  68, -1  },
+		/* 8*/ { 67, 44,  -1, 28  },
+		/* 9*/ { 67, 28,  75, -1  },
+		/*10*/ { 55, 48,  72, -1  },
+		/*11*/ { 71, 48,  -1, 40  },
+		/*12*/ { 71, 40,  75, -1  },
+		/*13*/ { 49, 52,  75, -1  },
+		/*14*/ { 43, 49,  -1, 64  },
+		/*15*/ { 43, 64,  75, -1  },
+		/*16*/ { 30, 56,  37, -1  },
+		/*17*/ { 37, 56,  -1, 76  },
+		/*18*/ { 37, 76,  75, -1  },
+		/*19*/ { 34, 73,  34, 88  },
+		/*20*/ { 34, 88,  75, -1  },
+		/*21*/ { 12, 51,  -1, 100 },
+		/*22*/ { 12, 100, 75, -1  },
+	};
+	struct lineconfig *linecfgsinuse = g_Jpn ? linecfgsjpn : linecfgs;
+#define linecfgs linecfgsinuse
+#endif
 
 	speed = (s32)(-g_20SecIntervalFrac * 4.0f * 50.0f) % 4;
 	alpha = alpha >> 1;
@@ -4286,10 +4691,20 @@ Gfx *menuitemControllerRenderLines(Gfx *gdl, struct menurendercontext *context, 
 			break;
 		}
 
+#ifdef JPNLAYOUT
+		if (g_Jpn && (i == 19 || i == 20 || i == 21)) {
+			thisspeed = -thisspeed; // MOD: languages - Japanese: the JPN version's: 19 and 21 backwards (20 isn't)
+		}
+#endif
+
 		gdl = menuitemControllerRenderLine(gdl, thisspeed,
 				linecfgs[i].x1 + context->x + padx, linecfgs[i].y1 + context->y + pady,
 				linecfgs[i].x2 + context->x + padx, linecfgs[i].y2 + context->y + pady);
 	}
+
+#ifdef JPNLAYOUT
+#undef linecfgs
+#endif
 
 	return gdl;
 }
@@ -4372,6 +4787,11 @@ Gfx *menuitemControllerRenderText(Gfx *gdl, s32 curmode, struct menurendercontex
 #elif VERSION >= VERSION_NTSC_1_0
 		ry = i * 7 + context->y + pady;
 #endif
+#ifdef JPNLAYOUT
+		if (g_Jpn) {
+			ry = i * 12 + context->y + pady + 1; // MOD: languages - Japanese: the JPN version's
+		}
+#endif
 
 		// For the 2.x styles, only labels 4-7 are shown
 		if ((curmode < CONTROLMODE_21 || curmode == CONTROLMODE_PC) || (i >= 4 && i <= 7)) {
@@ -4425,7 +4845,7 @@ Gfx *menuitemControllerRenderText(Gfx *gdl, s32 curmode, struct menurendercontex
 Gfx *menuitemControllerRenderPad(Gfx *gdl, struct menurendercontext *context, s32 padx, s32 pady, s32 curmode, u32 alpha, u32 colour1, u32 colour2, s8 prevmode)
 {
 	s32 rx = context->x + padx;
-	s32 ry = context->y + pady + (VERSION == VERSION_JPN_FINAL ? 25 : 4);
+	s32 ry = context->y + pady + JPNSEL(25, 4);
 
 	// The controller graphic is split into 4 textures
 	gdl = menuitemControllerRenderTexture(gdl, rx, ry, 0x33, alpha);
@@ -4440,6 +4860,15 @@ Gfx *menuitemControllerRenderPad(Gfx *gdl, struct menurendercontext *context, s3
 		gdl = menuitemControllerRenderLines(gdl, context, 0, 22, padx, pady, alpha);
 	}
 #else
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		if (curmode >= CONTROLMODE_21 && curmode < CONTROLMODE_PC) {
+			gdl = menuitemControllerRenderLines(gdl, context, 13, 20, padx, pady, alpha);
+		} else {
+			gdl = menuitemControllerRenderLines(gdl, context, 0, 22, padx, pady, alpha);
+		}
+	} else
+#endif
 	if (curmode >= CONTROLMODE_21 && curmode < CONTROLMODE_PC) {
 		gdl = menuitemControllerRenderLines(gdl, context, 13, 19, padx, pady, alpha);
 	} else {
@@ -4557,6 +4986,10 @@ Gfx *menuitemControllerRender(Gfx *gdl, struct menurendercontext *context)
 		y = context->y + 92;
 #if VERSION == VERSION_JPN_FINAL
 		y += 34;
+#elif defined(JPNLAYOUT)
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			y += 34;
+		}
 #endif
 		gdl = text0f153628(gdl);
 		gdl = textRenderProjected(gdl, &x, &y,
@@ -4567,10 +5000,10 @@ Gfx *menuitemControllerRender(Gfx *gdl, struct menurendercontext *context)
 				g_CharsHandelGothicSm, g_FontHandelGothicSm, colour, viGetWidth(), viGetHeight(), 0, 0);
 		gdl = text0f153780(gdl);
 	} else if (g_Menus[g_MpPlayerNum].main.controlmode >= CONTROLMODE_21) {
-		gdl = menuitemControllerRenderPad(gdl, context, 0, VERSION == VERSION_JPN_FINAL ? -4 : 12,
+		gdl = menuitemControllerRenderPad(gdl, context, 0, JPNSEL(-4, 12),
 				g_Menus[g_MpPlayerNum].main.controlmode,
 				contalpha, textcolour, colour, data->prevmode);
-		gdl = menuitemControllerRenderPad(gdl, context, 0, VERSION == VERSION_JPN_FINAL ? 74 : 80,
+		gdl = menuitemControllerRenderPad(gdl, context, 0, JPNSEL(74, 80),
 				g_Menus[g_MpPlayerNum].main.controlmode + 4,
 				contalpha, textcolour, colour, data->prevmode);
 	} else {
@@ -4583,6 +5016,10 @@ Gfx *menuitemControllerRender(Gfx *gdl, struct menurendercontext *context)
 
 #if VERSION == VERSION_JPN_FINAL
 		y += 34;
+#elif defined(JPNLAYOUT)
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			y += 34;
+		}
 #endif
 
 		gdl = text0f153628(gdl);

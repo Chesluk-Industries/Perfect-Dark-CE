@@ -19,6 +19,9 @@
 #include "lib/str.h"
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modaio.h" // MOD: All in One
+#endif
 #include "mpsetups.h"
 
 // bss
@@ -156,6 +159,12 @@ char *filemgrGetDeviceName(s32 index)
 		L_MPWEAPONS_229, // "Controller Pak Not Found"
 #endif
 	};
+
+#ifndef PLATFORM_N64
+	if (index == SAVEDEVICE_EXTENDED) {
+		return EXTENDED_NAME; // MOD: extended saves
+	}
+#endif
 
 	if (index < ARRAYCOUNT(names)) {
 		return langGet(names[index]);
@@ -425,10 +434,15 @@ uintptr_t filemgrGetDeviceNameOrStartIndex(s32 listnum, s32 operation, s32 optio
 	s32 i;
 	s32 remaining = optionindex;
 
-	for (i = 0; i < ARRAYCOUNT(names); i++) {
+	for (i = 0; i < FILELIST_NUMDEVICES; i++) {
 		if (g_FileLists[listnum]->devicestartindexes[i] != -1) {
 			if (remaining == 0) {
 				if (operation == MENUOP_GETOPTGROUPTEXT) {
+#ifndef PLATFORM_N64
+					if (i >= ARRAYCOUNT(names)) {
+						return (uintptr_t)EXTENDED_NAME; // MOD: extended saves (listed last)
+					}
+#endif
 					return (uintptr_t)langGet(names[i]);
 				}
 
@@ -997,6 +1011,10 @@ void filemgrDeleteCurrentFile(void)
 		g_Menus[g_MpPlayerNum].fm.device1 = device;
 		filemgrPushErrorDialog(FILEERROR_DELETEFAILED);
 	} else {
+#ifdef PD_MODS
+		// MOD: All in One - the mod's character kept for that file goes too
+		modaioCharsRecord(AIOCHARS_PLAYER, g_FilemgrFileToDelete.deviceserial, g_FilemgrFileToDelete.fileid, 0, 0, 0, 0);
+#endif
 		// If deleting a loaded MP player, reset them to default
 		for (i = 0; i < MAX_PLAYERS; i++) {
 			if (g_FilemgrFileToDelete.fileid == g_PlayerConfigsArray[i].fileguid.fileid
@@ -1369,7 +1387,11 @@ const char var7f1b32dc[] = "SetFileNameForThePurposesOfTheFileRenamingChecker: U
 #if VERSION >= VERSION_NTSC_1_0
 bool filemgrIsNameAvailable(s32 device)
 {
+#ifndef PLATFORM_N64
+	static u8 lookup[] = {1, 2, 3, 4, 0, 5}; // MOD: extended saves
+#else
 	static u8 lookup[] = {1, 2, 3, 4, 0};
+#endif
 
 	struct filelist *filelist;
 	char findname[16];
@@ -1398,7 +1420,7 @@ bool filemgrIsNameAvailable(s32 device)
 	// (ie. start of a new device or end of the list)
 	endindex = filelist->numfiles;
 
-	for (i = 4; i > deviceindex; i--) {
+	for (i = FILELIST_NUMDEVICES - 1; i > deviceindex; i--) {
 		if (filelist->devicestartindexes[i] != -1) {
 			endindex = filelist->devicestartindexes[i];
 		}
@@ -1683,6 +1705,12 @@ char *filemgrMenuTextLocationName2(struct menuitem *item)
 	if (g_FileLists[g_Menus[g_MpPlayerNum].fm.listnum]->spacesfree[item->param] < 0) {
 		return langGet(names[5]);
 	}
+
+#ifndef PLATFORM_N64
+	if (item->param == SAVEDEVICE_EXTENDED) {
+		return EXTENDED_NAME; // MOD: extended saves
+	}
+#endif
 #else
 	if (g_FileLists[g_Menus[g_MpPlayerNum].fm.listnum]->spacesfree[item->param] <= 0) {
 		return langGet(names[5]);
@@ -1846,7 +1874,7 @@ bool filemgrIsFileInUse(struct filelistfile *file)
 	}
 
 	for (i = 0; i < MAX_PLAYERS; i++) {
-		if ((g_MpSetup.chrslots & (1 << i))
+		if ((g_MpSetup.chrslots & MPCHRSLOT(i))
 				&& g_PlayerConfigsArray[i].fileguid.fileid == file->fileid
 				&& g_PlayerConfigsArray[i].fileguid.deviceserial == file->deviceserial) {
 			return true;
@@ -1984,7 +2012,7 @@ bool filemgrIsFileInUse(struct filelistfile *file)
 	}
 
 	for (i = 0; i < MAX_PLAYERS; i++) {
-		if ((g_MpSetup.chrslots & (1 << i))
+		if ((g_MpSetup.chrslots & MPCHRSLOT(i))
 				&& g_PlayerConfigsArray[i].fileguid.fileid == file->fileid
 				&& g_PlayerConfigsArray[i].fileguid.deviceserial == file->deviceserial) {
 			return true;
@@ -2258,7 +2286,7 @@ MenuItemHandlerResult pakGameNoteListMenuHandler(s32 operation, struct menuitem 
 				renderdata->colour, viGetWidth(), viGetHeight(), 0, 1);
 
 		// Render ext character (for when a game has multiple notes)
-		x = renderdata->x + (VERSION == VERSION_JPN_FINAL ? 220 : 190);
+		x = renderdata->x + JPNSEL(220, 190);
 		y = renderdata->y + 1;
 		gdl = textRenderProjected(gdl, &x, &y, extbuffer, g_CharsHandelGothicSm, g_FontHandelGothicSm,
 				renderdata->colour, viGetWidth(), viGetHeight(), 0, 1);
@@ -2273,7 +2301,7 @@ MenuItemHandlerResult pakGameNoteListMenuHandler(s32 operation, struct menuitem 
 
 		return (uintptr_t) gdl;
 	case MENUOP_GETOPTIONHEIGHT:
-		data->list.value = VERSION == VERSION_JPN_FINAL ? LINEHEIGHT - 1 : LINEHEIGHT;
+		data->list.value = JPNSEL(LINEHEIGHT - 1, LINEHEIGHT);
 		break;
 	case MENUOP_SET:
 		if (g_EditingPak->notesinuse[data->list.value] == true) {
@@ -2654,7 +2682,7 @@ MenuItemHandlerResult filemgrChooseAgentListMenuHandler(s32 operation, struct me
 				G_TX_RENDERTILE, 0, 1152, 1024 / g_ScaleX, -1024);
 
 		x = renderdata->x + 62;
-		y = renderdata->y + (VERSION == VERSION_JPN_FINAL ? 3 : 4);
+		y = renderdata->y + JPNSEL(3, 4);
 		gdl = text0f153628(gdl);
 
 		if (data->list.unk04 == g_FileLists[0]->numfiles) {
@@ -2667,7 +2695,7 @@ MenuItemHandlerResult filemgrChooseAgentListMenuHandler(s32 operation, struct me
 					g_CharsHandelGothicMd, g_FontHandelGothicMd, renderdata->colour, viGetWidth(), viGetHeight(), 0, 1);
 
 			// Prepare and render stage name
-			y = renderdata->y + (VERSION == VERSION_JPN_FINAL ? 16 : 18);
+			y = renderdata->y + JPNSEL(16, 18);
 			x = renderdata->x + 62;
 
 			if (stage > 0) {
@@ -2689,6 +2717,10 @@ MenuItemHandlerResult filemgrChooseAgentListMenuHandler(s32 operation, struct me
 
 #if VERSION == VERSION_JPN_FINAL
 			x -= 3;
+#elif defined(JPNLAYOUT)
+			if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+				x -= 3;
+			}
 #endif
 
 			if (days > 0) {
@@ -2703,6 +2735,11 @@ MenuItemHandlerResult filemgrChooseAgentListMenuHandler(s32 operation, struct me
 #if VERSION >= VERSION_JPN_FINAL
 			textMeasure(&textheight, &textwidth, buffer, g_CharsHandelGothicSm, g_FontHandelGothicSm, -1);
 #else
+#ifdef JPNLAYOUT
+			if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+				textMeasure(&textheight, &textwidth, buffer, g_CharsHandelGothicSm, g_FontHandelGothicSm, -1);
+			} else
+#endif
 			textMeasure(&textheight, &textwidth, buffer, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
 #endif
 
@@ -2710,7 +2747,7 @@ MenuItemHandlerResult filemgrChooseAgentListMenuHandler(s32 operation, struct me
 					g_CharsHandelGothicSm, g_FontHandelGothicSm, renderdata->colour, viGetWidth(), viGetHeight(), 0, 0);
 
 			// Render seconds part of mission time (uses a smaller font)
-			y += (VERSION == VERSION_JPN_FINAL) ? 3 : 1;
+			y += JPNSEL(3, 1);
 			x++;
 			sprintf(buffer, ".%02d", seconds);
 			gdl = textRenderProjected(gdl, &x, &y, buffer,
@@ -2874,6 +2911,16 @@ struct menuitem g_FilemgrSelectLocationMenuItems[] = {
 		(uintptr_t)&filemgrMenuTextSaveLocationSpaces,
 		filemgrSelectLocationMenuHandler,
 	},
+#ifndef PLATFORM_N64
+	{
+		MENUITEMTYPE_SELECTABLE,
+		SAVEDEVICE_EXTENDED,
+		0,
+		(uintptr_t)&filemgrMenuTextLocationName2,
+		(uintptr_t)&filemgrMenuTextSaveLocationSpaces,
+		filemgrSelectLocationMenuHandler, // MOD: extended saves - past the Game Pak's 4, always last
+	},
+#endif
 	{
 		MENUITEMTYPE_SEPARATOR,
 		0,

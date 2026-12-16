@@ -24,6 +24,10 @@
 #include "lib/joy.h"
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+extern s32 g_ModBikeOnGround;
+extern s32 g_ModBikeNoStrafe;
+#endif
 #ifdef PD_PHYSICS
 #include "ragdoll.h" // MOD: ragdoll physics
 #endif
@@ -146,10 +150,28 @@ void bbikeExit(void)
 	speed.z = bikeobj->speed[1];
 	rotation = bikeobj->w;
 
+#ifdef PD_MODS
+	// MOD: mods - another game's bike (GoldenEye X's motorbike, on the ground) stops where
+	// its rider gets off: no drifting on, and none of its movement kept
+	if (g_ModBikeOnGround) {
+		bikeobj->speed[0] = bikeobj->speed[1] = 0;
+		bikeobj->speedabs[0] = bikeobj->speedabs[1] = 0;
+		bikeobj->speedrel[0] = bikeobj->speedrel[1] = 0;
+		bikeobj->rels[0] = bikeobj->rels[1] = 0;
+		bikeobj->w = 0;
+		bikeobj->maxspeedtime240 = 0;
+		psStopSound(g_Vars.currentplayer->hoverbike, PSTYPE_GENERAL, 0xffff);
+		psStopSound(g_Vars.currentplayer->prop, PSTYPE_GENERAL, 0xffff);
+		psCreate(NULL, g_Vars.currentplayer->hoverbike, BBIKE_SOUND(SFX_BIKE_PULSE), -1,
+				-1, 0, 0, PSTYPE_NONE, 0, -1, 0, -1, -1, -1, -1);
+		return;
+	}
+#endif
+
 	objApplyMomentum(obj, &speed, rotation, false, false);
 	psStopSound(g_Vars.currentplayer->hoverbike, PSTYPE_GENERAL, 0xffff);
 	psStopSound(g_Vars.currentplayer->prop, PSTYPE_GENERAL, 0xffff);
-	psCreate(NULL, g_Vars.currentplayer->hoverbike, SFX_BIKE_PULSE, -1,
+	psCreate(NULL, g_Vars.currentplayer->hoverbike, BBIKE_SOUND(SFX_BIKE_PULSE), -1,
 			-1, 0, 0, PSTYPE_NONE, 0, -1, 0, -1, -1, -1, -1);
 
 	obj->flags |= OBJFLAG_HOVERBIKE_MOVINGWHILEEMPTY;
@@ -313,6 +335,15 @@ void bbikeApplyMoveData(struct movedata *data)
 	} else {
 		g_Vars.currentplayer->speedforwards = 0;
 	}
+
+#ifdef PD_MODS
+	// MOD: mods - another game's bike (GoldenEye X's motorbike) doesn't strafe: its code's
+	// strafe steps are 0 (and no analog strafing either)
+	if (g_ModBikeNoStrafe) {
+		data->digitalstepleft = data->digitalstepright = false;
+		data->unk14 = false;
+	}
+#endif
 
 	// Sideways
 	if (data->digitalstepleft) {
@@ -1068,13 +1099,14 @@ void bbikeTick(void)
 
 			psStopSound(g_Vars.currentplayer->hoverbike, PSTYPE_GENERAL, 0xffff);
 
-			psCreate(NULL, g_Vars.currentplayer->prop, SFX_BIKE_TAKEOFF, -1,
+			// (MOD: mods - another game's bike in its own arenas: its game's sounds)
+			psCreate(NULL, g_Vars.currentplayer->prop, BBIKE_SOUND(SFX_BIKE_TAKEOFF), -1,
 					-1, 0, 0, PSTYPE_NONE, NULL, -1, NULL, -1, -1, -1, -1);
 
-			psCreate(NULL, g_Vars.currentplayer->prop, SFX_BIKE_PULSE, -1,
+			psCreate(NULL, g_Vars.currentplayer->prop, BBIKE_SOUND(SFX_BIKE_PULSE), -1,
 					-1, 0, 0, PSTYPE_NONE, NULL, -1, NULL, -1, -1, -1, -1);
 
-			psCreate(NULL, g_Vars.currentplayer->hoverbike, SFX_BIKE_ENGINE, -1,
+			psCreate(NULL, g_Vars.currentplayer->hoverbike, BBIKE_SOUND(SFX_BIKE_ENGINE), -1,
 					-1, 0, 0, PSTYPE_NONE, NULL, -1, NULL, -1, -1, -1, -1);
 		}
 

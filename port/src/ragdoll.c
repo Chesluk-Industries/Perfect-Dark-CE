@@ -7,9 +7,12 @@
  */
 
 #include "ragdoll/rd_internal.h"
+#include "perflog.h" // MOD: frame-time log
 #include "game/body.h"     // MOD: combat simulator ragdolls - the fresh model at a respawn
 #include "game/modelmgr.h"
-#ifdef PD_GRAVITY
+#include "game/playermgr.h" // MOD: no blend for a crouching death
+#include "game/bot.h"
+#ifdef PD_PHYSICS
 #include "gravity.h" // MOD: gravity
 #endif
 
@@ -52,11 +55,13 @@ s32 g_RagdollDismemberExplosions = 1;
 s32 g_RagdollDismemberTorso = 1;       // the heaviest hits/blasts can split the torso from the hips
 s32 g_RagdollLedgeCatch = 1;           // an arm or leg left on a ledge holds the body for a moment as it goes over
 s32 g_RagdollBodyAlerts = 1;           // a body thrown into a guard staggers him; a body moved into view is a seen death
-f32 g_RagdollDeadlyPunchPushScale = 3.0f; // Deadly Punch punches push bodies this much harder
+static f32 g_RagdollDeadlyPunchPushScale = 3.0f; // Deadly Punch punches push bodies this much harder
+static bool g_RdCreatingKnockout = false; // a knockout's body being made (ragdollOnChrDeath)
 f32 g_RagdollSlopeGrip = 0.70f;        // body parts' friction on slopes (0 off)
 f32 g_RagdollScreamAirTime = 1.5f;     // seconds in the air before a body screams (0 never; world.c)
 f32 g_RagdollGlassBreakSpeed = 420.0f; // a body part hitting breakable glass this fast (units/s) breaks it
 s32 g_RagdollBodyCover = 1;            // a body the player holds in front of him stops shots at him
+s32 g_RagdollKnockoutFallKills = 1;   // MOD: knockout fall kills - a knocked-out body hitting something very hard dies
 f32 g_RagdollReflexStrength = 2.0f;   // reflex torque multiplier (0-3)
 s32 g_RagdollMpSolid = RD_SOLID_COMBATSIM; // MOD: combat simulator ragdolls - resting bodies turn solid (RD_SOLID_*)
 
@@ -95,13 +100,21 @@ static bool g_RagdollSpecialDieEnd = false; // ragdollOnSpecialDieEnd(): a scrip
 
 static void ragdollReleaseAll(void);
 static void ragdollTickAll(void);
-static void ragdollEnforceBodyLimit(void);
+static bool ragdollEnforceBodyLimit(void);
+
+#define RD_MAXGONEBOXES 16 // MOD: ragdoll support - bodies gone from the physics this tick (rdNoteGone)
+static struct { f32 min[3]; f32 max[3]; } g_RdGoneBoxes[RD_MAXGONEBOXES];
+static s32 g_RdNumGoneBoxes;
 static void ragdollEnforcePhysicalLimit(s32 extra);
 
 static void ragdollLog(int level, const char *msg)
 {
 	sysLogPrintf(level, "%s", msg);
 }
+
+#define RD_PITFALL_BELOW  300.0f // MOD: ragdoll physics - bodies this far below everything drawn there fell out of the level
+#define RD_PITFALL_GONE   8000.0f // MOD: pit falls - ... and are stopped (and NPCs faded) when out of view below it, or this far below it
+#define RD_PITFALL_REST   600.0f  // MOD: pit falls - ... or come to rest this far below where it died, in a pit
 
 void ragdollStageLoad(void)
 {
@@ -114,6 +127,7 @@ void ragdollStageLoad(void)
 	s32 emptyrooms = 0;
 
 	g_RagdollLevelLoaded = false;
+	g_RdNumGoneBoxes = 0; // MOD: ragdoll support
 	rdObjGrabReset();
 	memset(g_RdPlayerCam, 0, sizeof(g_RdPlayerCam));
 	memset(g_RdPlayerGuns, 0, sizeof(g_RdPlayerGuns));
@@ -190,6 +204,7 @@ void ragdollStageUnload(void)
 {
 	rdWavStopAll();
 	ragdollReleaseAll();
+	ragdollFreeLaterFlush();
 	rdObjGrabReset();
 
 	if (g_RagdollLevelLoaded) {
@@ -534,9 +549,156 @@ struct ragdoll *ragdollFindByHandle(s32 handle)
 	return NULL;
 }
 
+static void ragdollFreshenPose(struct ragdoll *rd);
+
+/**
+ * MOD: ragdoll support - a body leaving the physics world (frozen, or gone)
+ * may have held others up. The physics wakes the ones asleep on it
+ * (pdphysRagdollDestroy); the solid and frozen ones that hung over it are
+ * woken here, at the next tick, so they fall instead of floating.
+ */
+#define RD_SUPPORT_LIFT 40.0f // units: a part this far above the floor under the pelvis lies on something else
+
+static void rdNoteGone(struct ragdoll *rd)
+{
+	s32 part;
+	s32 n;
+
+	if (rd->numparts <= 0) {
+		return;
+	}
+
+	if (g_RdNumGoneBoxes >= RD_MAXGONEBOXES) {
+		n = RD_MAXGONEBOXES - 1; // (merged into the last one)
+	} else {
+		n = g_RdNumGoneBoxes++;
+		rdVecCopy(rd->world[0].m[3], g_RdGoneBoxes[n].min);
+		rdVecCopy(rd->world[0].m[3], g_RdGoneBoxes[n].max);
+	}
+
+	for (part = 0; part < rd->numparts; part++) {
+		s32 k;
+
+		for (k = 0; k < 3; k++) {
+			f32 v = rd->world[part].m[3][k];
+
+			if (v < g_RdGoneBoxes[n].min[k]) g_RdGoneBoxes[n].min[k] = v;
+			if (v > g_RdGoneBoxes[n].max[k]) g_RdGoneBoxes[n].max[k] = v;
+		}
+	}
+}
+
+// Some part of the body is over the box (a little around it, up to well above it)
+static bool rdOverBox(struct ragdoll *rd, const f32 *min, const f32 *max)
+{
+	s32 part;
+
+	for (part = 0; part < rd->numparts; part++) {
+		const f32 *p = rd->world[part].m[3];
+
+		if (p[0] > min[0] - 30.0f && p[0] < max[0] + 30.0f
+				&& p[2] > min[2] - 30.0f && p[2] < max[2] + 30.0f
+				&& p[1] > min[1] - 10.0f && p[1] < max[1] + 120.0f) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+// Every part near the pelvis is down by the floor under it: nothing else holds it up
+static bool rdRestsOnFloor(struct ragdoll *rd)
+{
+	f32 ground = rd->chr->ground;
+	s32 part;
+
+	for (part = 0; part < rd->numparts; part++) {
+		const f32 *p = rd->world[part].m[3];
+		f32 dx = p[0] - rd->world[0].m[3][0];
+		f32 dz = p[2] - rd->world[0].m[3][2];
+
+		if (dx * dx + dz * dz < RD_SQ(150.0f) && p[1] > ground + RD_SUPPORT_LIFT) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
+// What a body held up in the air is doing and touching, for the log
+static void rdLogHeldUp(struct ragdoll *rd, const char *why)
+{
+	char touching[1024];
+
+	pdphysRagdollDescribeTouching(rd->handle, touching, sizeof(touching));
+	sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d %s: blend %d powered %d reflexes %d headguard %d driven %d cheap %d (before %d) solid %d grabbed %d riding %d water %d severed 0x%x, ground %.0f, touching:%s",
+			RD_RDCHRNUM(rd), why, rd->blending, rd->powered, rd->reflexes, rd->headguard, rd->driven, rd->cheap,
+			rd->wascheap, rd->solid, rd->grabbed, rd->riding != NULL, rd->inwater, (u32) rd->severed, rd->chr->ground, touching);
+}
+
+/**
+ * A body whose pelvis keeps going up, slowly, for a second, well above the
+ * floor (nothing threw it): logged once, with what it touches.
+ */
+static void rdCheckRising(struct ragdoll *rd)
+{
+	f32 y = rd->world[0].m[3][1];
+	f32 dt = g_Vars.lvupdate60freal / 60.0f;
+
+	if (dt <= 0.0f || rd->riselogged || rd->isplayer || rd->handle < 0) {
+		return;
+	}
+
+	if (rd->rise60 >= 0 && y > rd->riselasty + 0.05f && (y - rd->riselasty) / dt < 150.0f
+			&& y > rd->chr->ground + RD_SUPPORT_LIFT) {
+		rd->rise60 += g_Vars.lvupdate60;
+
+		if (rd->rise60 >= 60) {
+			rd->riselogged = true;
+			rdLogHeldUp(rd, "keeps rising slowly");
+		}
+	} else {
+		rd->rise60 = 0;
+	}
+
+	rd->riselasty = y;
+}
+
+static void rdWakeOverGone(void)
+{
+	s32 b;
+	s32 i;
+
+	for (b = 0; b < g_RdNumGoneBoxes; b++) {
+		for (i = 0; i < RD_MAXRAGDOLLS; i++) {
+			struct ragdoll *rd = &g_Ragdolls[i];
+
+			if (rd->state == RDSTATE_FREE || rd->isplayer || rd->fellout || rd->grabbed
+					|| !rdOverBox(rd, g_RdGoneBoxes[b].min, g_RdGoneBoxes[b].max)) {
+				continue;
+			}
+
+			if (rd->state == RDSTATE_SIMULATING && rd->solid) {
+				ragdollUnsolid(rd, "what it lay on went");
+				pdphysRagdollKeepAwake(rd->handle, 0.5f);
+			} else if (rd->state == RDSTATE_FROZEN && !rdRestsOnFloor(rd)) {
+				sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d woken: what it lay on went", RD_RDCHRNUM(rd));
+				ragdollWakeFrozen(rd);
+			}
+		}
+	}
+
+	g_RdNumGoneBoxes = 0;
+}
+
 static void ragdollFreeze(struct ragdoll *rd)
 {
 	RD_CRASHCTX("freeze", RD_RDCHRNUM(rd), -1);
+	ragdollFreshenPose(rd); // MOD: combat simulator ragdolls - a cheap body's latest pose
+
+	if (rd->state == RDSTATE_SIMULATING) {
+		rdNoteGone(rd); // MOD: ragdoll support
+	}
 	rd->powered = false;
 	rd->blending = false;
 	rd->reflexes = false;
@@ -715,7 +877,7 @@ static void ragdollGetPushSpeeds(struct ragdoll *rd, struct gset *gset, f32 *hit
  * MOD: combat simulator ragdolls - solo/co-op and the Combat Simulator have
  * their own limits. Max Active Bodies: the most simulated at once.
  */
-s32 ragdollMaxActive(void)
+static s32 ragdollMaxActive(void)
 {
 	s32 setting = g_Vars.normmplayerisrunning ? g_RagdollMpMaxPhysical : g_RagdollMaxPhysical;
 
@@ -733,16 +895,32 @@ bool ragdollBodiesVanilla(void)
 }
 
 // Resting Bodies Turn Solid applies to the current game
-bool ragdollSolidEnabled(void)
+static s32 ragdollSolidEnabled(void)
 {
 	return g_RagdollMpSolid == RD_SOLID_BOTH || (g_RagdollMpSolid == RD_SOLID_COMBATSIM && g_Vars.normmplayerisrunning);
+}
+
+static bool rdMpAtRest(struct ragdoll *rd);
+
+// MOD: max bodies - a body done moving (frozen, settled, asleep or lying still): one that can
+// fade out for a new one without vanishing mid-fall
+static bool rdBodyAtRest(struct ragdoll *rd)
+{
+	if (rd->state == RDSTATE_FROZEN || rd->settled) {
+		return true;
+	}
+
+	return rd->state == RDSTATE_SIMULATING && !rd->grabbed
+		&& (pdphysRagdollIsAsleep(rd->handle) || rdMpAtRest(rd));
 }
 
 /**
  * Keeps at most Ragdoll.RagdollMaxBodies ragdoll corpses: the oldest settled
  * corpse is told to fade out (the game then removes it, freeing the slot).
+ * MOD: max bodies - only one at rest: while every body is still moving, false (the new death
+ * plays the game's own death animation instead, as without ragdolls)
  */
-static void ragdollEnforceBodyLimit(void)
+static bool ragdollEnforceBodyLimit(void)
 {
 	RD_CRASHCTX("enforcebodylimit", -1, -1);
 	s32 setting = g_Vars.normmplayerisrunning ? g_RagdollMpMaxBodies : g_RagdollMaxBodies;
@@ -767,17 +945,26 @@ static void ragdollEnforceBodyLimit(void)
 			fading++;
 		} else if (rd->chr->actiontype == ACT_DEAD && !rd->isplayer
 				&& rd->chr->aibot == NULL // (a simulant's own body: fading it would respawn it early)
+				&& rdBodyAtRest(rd)
 				&& (oldest == NULL || rd->serial < oldest->serial)) {
 			oldest = rd;
 		}
 	}
 
 	// +1 for the body about to be created
-	if (count - fading + 1 > limit && oldest) {
+	if (count - fading + 1 > limit) {
+		if (oldest == NULL) {
+			sysLogPrintf(LOG_NOTE, "RAGDOLL: %d bodies (max %d%s), none at rest: the death animation instead",
+					count - fading, limit, g_Vars.normmplayerisrunning ? ", combat simulator" : "");
+			return false;
+		}
+
 		oldest->chr->act_dead.fadenow = true;
-		sysLogPrintf(LOG_NOTE, "RAGDOLL: %d bodies (max %d%s): the oldest, chr %d, fades out",
+		sysLogPrintf(LOG_NOTE, "RAGDOLL: %d bodies (max %d%s): the oldest at rest, chr %d, fades out",
 				count - fading, limit, g_Vars.normmplayerisrunning ? ", combat simulator" : "", RD_RDCHRNUM(oldest));
 	}
+
+	return true;
 }
 
 /**
@@ -816,6 +1003,19 @@ static void ragdollEnforcePhysicalLimit(s32 extra)
 			// Nor one whose muscles still hold something up (frozen like that,
 			// the head would stay off the floor)
 			if (rd->driven || rd->headguard) {
+				continue;
+			}
+
+			// Nor one still falling or moving, or with a severed limb still flying: frozen, it
+			// would hang in mid-air. It's frozen once it lies still (the limit can be passed
+			// meanwhile)
+			if (!pdphysRagdollIsAsleep(rd->handle) && !rdMpAtRest(rd)) {
+				continue;
+			}
+
+			// MOD: ragdoll support - nor one lying on another body (or on anything but the
+			// floor): frozen, it would hang there once that moves or goes
+			if (!rdRestsOnFloor(rd)) {
 				continue;
 			}
 
@@ -867,10 +1067,6 @@ static void rdMpSolidCheck(struct ragdoll *rd)
 	f32 dt = g_Vars.lvupdate60freal / 60.0f;
 	bool moving = false;
 
-	if (!ragdollSolidEnabled()) {
-		return;
-	}
-
 	// The fastest part's speed since last tick (the player's own body too:
 	// at the respawn it can turn solid at once)
 	if (dt > 0.0f) {
@@ -903,7 +1099,7 @@ static void rdMpSolidCheck(struct ragdoll *rd)
 
 		// Asleep: its reactions are over (they only end while it's awake). The
 		// dead player's body keeps its death camera control.
-		if (!rd->isplayer && rd->handle >= 0 && pdphysRagdollIsAsleep(rd->handle)) {
+		if (ragdollSolidEnabled() && !rd->isplayer && rd->handle >= 0 && pdphysRagdollIsAsleep(rd->handle)) {
 			rd->blending = false;
 			rd->powered = false;
 			rd->reflexes = false;
@@ -918,8 +1114,13 @@ static void rdMpSolidCheck(struct ragdoll *rd)
 		}
 	}
 
-	if (!rd->isplayer && !rd->grabbed && !rd->riding && !rd->fellout && rd->handle >= 0
-			&& !moving && rdMpAtRest(rd)) {
+	// (the rest above is kept with the setting off too: frozen to make room, a body has to be
+	// lying still, ragdollEnforcePhysicalLimit)
+	// (not while a lift moves under it or just stopped: solid again in the same tick it was
+	// let go, a body never rode the lift, and was left floating or went through it)
+	if (ragdollSolidEnabled() && !rd->isplayer && !rd->grabbed && !rd->riding && !rd->fellout && rd->handle >= 0
+			&& !moving && rdMpAtRest(rd)
+			&& !(rd->liftnear60 > 0 && g_Vars.lvframe60 - rd->liftnear60 < TICKS(60))) {
 		rdSetSolid(rd, "done reacting and lying still");
 	}
 }
@@ -929,11 +1130,11 @@ void ragdollUnsolid(struct ragdoll *rd, const char *why)
 	if (rd->solid) {
 		pdphysRagdollSetSolid(rd->handle, 0);
 		rd->solid = false;
+		rd->still60 = 0; // lying still again for a while before it's solid again
 		sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d moves again (no longer solid: %s)", RD_RDCHRNUM(rd), why);
 	}
 }
 
-#ifdef PD_GRAVITY
 #define RD_FLYOUT_MARGIN 1000.0f // inverted gravity: this far above the highest room, a body has left the level
 
 /**
@@ -966,6 +1167,53 @@ static void ragdollFollowGravity(void)
 	}
 }
 
+// MOD: ragdoll physics - the lowest anything is drawn (RD_PITFALL_BELOW under it: fallen out of the level)
+static f32 ragdollLevelBottomY(void)
+{
+	static void *rooms = NULL;
+	static s32 numrooms = -1;
+	static s32 stagenum = -1;
+	static f32 bottom = 0.0f;
+	s32 i;
+
+	if (rooms != (void *) g_Rooms || numrooms != g_Vars.roomcount || stagenum != g_Vars.stagenum) {
+		rooms = (void *) g_Rooms;
+		numrooms = g_Vars.roomcount;
+		stagenum = g_Vars.stagenum;
+		bottom = 1e9f;
+
+		for (i = 1; i < numrooms; i++) {
+			if (g_Rooms[i].bbmin[1] < g_Rooms[i].bbmax[1] && g_Rooms[i].bbmin[1] < bottom) {
+				bottom = g_Rooms[i].bbmin[1];
+			}
+		}
+
+		if (bottom == 1e9f) {
+			bottom = RD_KILLFLOOR_Y + RD_PITFALL_BELOW;
+		}
+	}
+
+	return bottom;
+}
+
+// MOD: ragdoll physics - the lowest anything is drawn at x, z (the rooms there; none:
+// the lowest anywhere)
+static f32 ragdollBottomUnder(f32 x, f32 z)
+{
+	f32 bottom = 1e9f;
+	s32 i;
+
+	for (i = 1; i < g_Vars.roomcount; i++) {
+		if (g_Rooms[i].bbmin[1] < g_Rooms[i].bbmax[1] && g_Rooms[i].bbmin[1] < bottom
+				&& x > g_Rooms[i].bbmin[0] - 100.0f && x < g_Rooms[i].bbmax[0] + 100.0f
+				&& z > g_Rooms[i].bbmin[2] - 100.0f && z < g_Rooms[i].bbmax[2] + 100.0f) {
+			bottom = g_Rooms[i].bbmin[1];
+		}
+	}
+
+	return bottom < 1e9f ? bottom : ragdollLevelBottomY();
+}
+
 // The top of the level's highest room (worked out once per level)
 static f32 ragdollLevelTopY(void)
 {
@@ -990,7 +1238,6 @@ static f32 ragdollLevelTopY(void)
 
 	return top;
 }
-#endif
 
 // A frozen body gets its physics back (a shot, a blast, a grab). False if it couldn't.
 static bool ragdollUnfreeze(struct ragdoll *rd)
@@ -1010,6 +1257,9 @@ static bool ragdollUnfreeze(struct ragdoll *rd)
 
 	rd->state = RDSTATE_SIMULATING;
 	rd->age60 = 0;
+	rd->cheap = false; // a new physics body: full quality
+	rd->wascheap = false;
+	rd->unseen60 = 0;
 
 	return true;
 }
@@ -1025,6 +1275,7 @@ void ragdollOnChrShot(struct chrdata *chr, s32 hitpart, struct coord *dir, struc
 	RD_CRASHCTX("onchrshot", RD_CHRNUM(chr), hitpart);
 	struct ragdoll *rd = ragdollFindByChr(chr);
 	f32 hitspeed, allspeed, liftspeed;
+	f32 shotdamage = 0.0f;
 	f32 push[3];
 	f32 all[3];
 	s32 body;
@@ -1073,7 +1324,7 @@ void ragdollOnChrShot(struct chrdata *chr, s32 hitpart, struct coord *dir, struc
 
 	rd->lastpush60 = RD_FRAMESTAMP();
 
-	ragdollGetPushSpeeds(rd, gset, &hitspeed, &allspeed, &liftspeed, NULL, NULL);
+	ragdollGetPushSpeeds(rd, gset, &hitspeed, &allspeed, &liftspeed, &shotdamage, NULL);
 
 	body = (hitpart >= 0 && hitpart < 20) ? rd->hitpartbody[hitpart] : -1;
 
@@ -1105,6 +1356,9 @@ void ragdollOnChrShot(struct chrdata *chr, s32 hitpart, struct coord *dir, struc
 	if (body >= 0) {
 		pdphysRagdollAddVelocity(rd->handle, body, push);
 	}
+
+	// MOD: ragdoll blood (blood.c)
+	ragdollBloodOnShot(rd, dir, hitpart, shotdamage, gset);
 }
 
 /**
@@ -1121,6 +1375,7 @@ void ragdollOnChrDeath(struct chrdata *chr, struct coord *dir, s32 hitpart, stru
 	f32 hspeed;
 	bool limp;
 	bool lifeless = false; // a limp headshot that also takes no push: it just drops
+	s32 crouchpos = CROUCHPOS_STAND; // MOD: no blend for a crouching death
 	s32 i;
 
 	if ((rd = ragdollFindByChr(chr)) != NULL) {
@@ -1141,8 +1396,8 @@ void ragdollOnChrDeath(struct chrdata *chr, struct coord *dir, s32 hitpart, stru
 	prop = chr->prop;
 
 	// Only real deaths of non-player humans and Skedar (or the dead player's
-	// own body, for the ragdoll death camera). MOD: combat simulator ragdolls -
-	// the Combat Simulator's simulants too (solo AI buddies stay as they were)
+	// own body, for the ragdoll death camera).
+	// MOD: combat simulator ragdolls - the Combat Simulator's simulants too (solo AI buddies stay as they were)
 	if (knockout
 			|| (chr->actiontype != ACT_DIE && chr != g_RagdollCreatingPlayer
 				&& !(g_RdCreatingKnockout && chr->actiontype == ACT_DRUGGEDDROP))
@@ -1157,8 +1412,12 @@ void ragdollOnChrDeath(struct chrdata *chr, struct coord *dir, s32 hitpart, stru
 		return;
 	}
 
-	// Too many bodies: fade out the oldest corpse (it frees its slot when gone)
-	ragdollEnforceBodyLimit();
+	// Too many bodies: fade out the oldest corpse (it frees its slot when gone); with none of
+	// them at rest, this one dies as in the original (MOD: max bodies)
+	// (the dead player's own body always gets one: the death camera follows it)
+	if (!ragdollEnforceBodyLimit() && chr != g_RagdollCreatingPlayer) {
+		return;
+	}
 
 	// Find a free slot
 	for (i = 0; i < RD_MAXRAGDOLLS; i++) {
@@ -1179,6 +1438,30 @@ void ragdollOnChrDeath(struct chrdata *chr, struct coord *dir, s32 hitpart, stru
 
 	if (!ragdollCapturePose(rd, chr)) {
 		return;
+	}
+
+	// MOD: no blend for a crouching death - a player or simulant killed crouching (its squat or
+	// duck animation)
+	if (chr->prop->type == PROPTYPE_PLAYER) {
+		s32 playernum = playermgrGetPlayerNumByProp(chr->prop);
+
+		if (playernum >= 0 && g_Vars.players[playernum]) {
+			crouchpos = g_Vars.players[playernum]->crouchpos;
+
+			if (g_Vars.players[playernum]->autocrouchpos < crouchpos) {
+				crouchpos = g_Vars.players[playernum]->autocrouchpos; // (under something low)
+			}
+		}
+	} else if (chr->aibot != NULL) {
+		crouchpos = botGuessCrouchPos(chr);
+	}
+
+	// MOD: crouching death legs - the standing death animation at the crouch's height: its legs
+	// bent out of the floor
+	if (crouchpos != CROUCHPOS_STAND) {
+		sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d killed crouching (%s): its legs bent out of the floor",
+				chr->chrnum, crouchpos == CROUCHPOS_SQUAT ? "squat" : "duck");
+		ragdollCrouchLegs(rd, chr->ground);
 	}
 
 	// Keep the number of bodies in the physics world bounded
@@ -1207,6 +1490,7 @@ void ragdollOnChrDeath(struct chrdata *chr, struct coord *dir, s32 hitpart, stru
 
 	// (rd was zeroed above: only what isn't 0/false is set here)
 	rd->state = RDSTATE_SIMULATING;
+	rd->crouched = crouchpos != CROUCHPOS_STAND; // MOD: crouching death legs
 	rd->chr = chr;
 	rd->model = chr->model;
 	rd->prop = prop;
@@ -1232,6 +1516,14 @@ void ragdollOnChrDeath(struct chrdata *chr, struct coord *dir, s32 hitpart, stru
 		sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d killed in mid-air (%.0f above the floor): no animation blend, it falls",
 				chr->chrnum, chr->manground - chr->ground);
 	}
+	// MOD: no blend for a crouching death - their death animations are all standing ones, so the
+	// body would stand up to play one
+	if (rd->blending && crouchpos != CROUCHPOS_STAND) {
+		rd->blending = false;
+		sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d killed crouching (%s): no animation blend",
+				chr->chrnum, crouchpos == CROUCHPOS_SQUAT ? "squat" : "duck");
+	}
+
 	rd->powered = !rd->blending && g_RagdollMuscles && rd->musclestrength > 0.0f && !g_RagdollSpecialDieEnd;
 	rd->reflexes = rd->skel->human; // (bracing, clutching: human poses)
 	rd->headguard = rd->skel->human;
@@ -1251,7 +1543,7 @@ void ragdollOnChrDeath(struct chrdata *chr, struct coord *dir, s32 hitpart, stru
 	rd->canbrace = (s32)(rngRandom() % 100) < g_RagdollReflexBraceChance;
 	rd->movedir[0] = hspeed > 1.0f ? vel[0] / hspeed : 0.0f;
 	rd->movedir[1] = hspeed > 1.0f ? vel[2] / hspeed : 0.0f;
-	rd->stumble = g_RagdollReflexStumble && hspeed > 150.0f;
+	rd->stumble = g_RagdollReflexStumble && hspeed > 150.0f && !rd->crouched; // (MOD: crouching death legs - no steps)
 	rd->stumblesteps = 1 + rngRandom() % 3;
 	rd->stumbleleg = rngRandom() % 2;
 
@@ -1310,6 +1602,22 @@ void ragdollOnChrDeath(struct chrdata *chr, struct coord *dir, s32 hitpart, stru
 		rdVecSet(rd->offvel, dir->x * (allspeed + hitspeed * 0.25f), 0.0f, dir->z * (allspeed + hitspeed * 0.25f));
 	}
 
+	// MOD: ragdoll props - killed sitting or getting up from a chair: its hips can be in the
+	// seat, and furniture is hollow (it would sink in and stay there)
+	{
+		const s32 anim = modelGetAnimNum(chr->model);
+
+		rd->liftfromseat = anim == ANIM_STAND_UP_FROM_SITTING || anim == ANIM_SITTING_TYPING
+			|| anim == ANIM_SITTING_DORMANT || anim == ANIM_SITTING_0265;
+	}
+
+	// MOD: ragdoll blood - the wound and its spray (blood.c). Not for a knockout or a blow
+	// (a punch, a pistol whip: the game draws no blood for them either), except Deadly Punch's
+	if (!g_RdCreatingKnockout
+			&& !(gset && gsetHasFunctionFlags(gset, FUNCFLAG_BLUNTIMPACT) && !cheatIsDeadlyPunch(gset))) {
+		ragdollBloodAtDeath(rd, dir, hitpart, damage, gset);
+	}
+
 	// Strong enough weapons take the hit limb or head off
 	g_RdDismemberAtDeath = true;
 	ragdollTryDismemberShot(rd, hitpart, dir, gset);
@@ -1349,7 +1657,6 @@ static struct rdpendingko {
 	s32 frame60;
 } g_RdPendingKo[RD_KO_PENDING];
 
-bool g_RdCreatingKnockout = false;
 bool g_RdDismemberAtDeath = false; // ragdollTryDismemberShot is for the killing hit, not a hit on a body
 
 void ragdollOnChrKnockOut(struct chrdata *chr, struct coord *dir, s32 hitpart, struct gset *gset)
@@ -1522,6 +1829,18 @@ static void ragdollUpdateFloor(struct ragdoll *rd)
 		chr->floorroom = floorroom;
 	}
 
+	// MOD: ragdoll shadows - its shadow on what's under it now: the floor found, the moving lift
+	// it rides (the game's floor test doesn't see one), or none (falling with nothing under it:
+	// the shadow stayed floating where the floor last was)
+	rd->shadowok = ground > -100000.0f && ground <= rd->prop->pos.y + 10.0f;
+	rd->shadowy = ground;
+
+	if (rd->liftnear60 > 0 && g_Vars.lvframe60 - rd->liftnear60 < 10 && rd->liftfloor > -1e8f
+			&& rd->liftfloor <= rd->prop->pos.y + 10.0f && (!rd->shadowok || rd->liftfloor > ground)) {
+		rd->shadowok = true;
+		rd->shadowy = rd->liftfloor;
+	}
+
 	propCalculateShadeColour(rd->prop, chr->nextcol, chr->floorcol);
 }
 
@@ -1598,6 +1917,7 @@ void ragdollOnExplosion(struct chrdata *chr, struct coord *centre, f32 radius, f
 
 		pdphysRagdollAddVelocity(rd->handle, body, vel);
 	}
+
 
 	rd->numthuds = 0;
 }
@@ -1803,21 +2123,19 @@ static void ragdollLogSettled(struct ragdoll *rd)
 
 	rdCoordToVec(&rd->prop->pos, from);
 
-#ifdef PD_GRAVITY
 	// MOD: gravity - inverted, it rests against a ceiling: no floor checks
 	if (gravityScale() < 0.0f) {
 		sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d settled after %.1f s at (%.0f, %.0f, %.0f) with inverted gravity%s",
 				RD_RDCHRNUM(rd), rd->age60 / 60.0f, from[0], from[1], from[2], timeout);
 		return;
 	}
-#endif
 
 	rdVecSet(to, from[0], from[1] + 25.0f, from[2]);
 
 	if (pdphysRaycast(from, to, hit, normal, &hitroom) && fabsf(normal[1]) > 0.7f) {
-		sysLogPrintf(LOG_WARNING, "RAGDOLL: chr %d SANK: floor %.1f (room %d) is %.1f above the pelvis at (%.0f, %.0f, %.0f), death ground %.1f, settled after %.1f s%s",
+		sysLogPrintf(LOG_WARNING, "RAGDOLL: chr %d SANK: floor %.1f (room %d) is %.1f above the pelvis at (%.0f, %.0f, %.0f), death ground %.1f, settled after %.1f s%s%s",
 				rd->chr->chrnum, hit[1], hitroom, hit[1] - rd->prop->pos.y, rd->prop->pos.x, rd->prop->pos.y, rd->prop->pos.z,
-				rd->deathground, rd->age60 / 60.0f, timeout);
+				rd->deathground, rd->age60 / 60.0f, timeout, rd->wascheap ? " (simulated cheaply while unseen)" : "");
 		return;
 	}
 
@@ -1849,12 +2167,70 @@ static void ragdollLogSettled(struct ragdoll *rd)
 		sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d settled after %.1f s at (%.0f, %.0f, %.0f), pelvis %.1f above floor (room %d), death ground %.1f%s",
 				rd->chr->chrnum, rd->age60 / 60.0f, rd->prop->pos.x, rd->prop->pos.y, rd->prop->pos.z,
 				rd->prop->pos.y - hit[1], hitroom, rd->deathground, timeout);
+
+		// MOD: ragdoll support - still moving, and well up: what holds it there
+		if (*timeout && rd->prop->pos.y - hit[1] > RD_SUPPORT_LIFT) {
+			rdLogHeldUp(rd, "high at the timeout");
+		}
 	} else {
-		sysLogPrintf(LOG_WARNING, "RAGDOLL: chr %d SANK: no floor below the pelvis at (%.0f, %.0f, %.0f), death ground %.1f, settled after %.1f s%s",
+		sysLogPrintf(LOG_WARNING, "RAGDOLL: chr %d SANK: no floor below the pelvis at (%.0f, %.0f, %.0f), death ground %.1f, settled after %.1f s%s%s",
 				rd->chr->chrnum, rd->prop->pos.x, rd->prop->pos.y, rd->prop->pos.z,
-				rd->deathground, rd->age60 / 60.0f, timeout);
+				rd->deathground, rd->age60 / 60.0f, timeout, rd->wascheap ? " (simulated cheaply while unseen)" : "");
 	}
 }
+
+// A cheap body's last pose, drawn once it has stopped moving (or is seen again)
+static void ragdollFreshenPose(struct ragdoll *rd)
+{
+	if (rd->posestale) {
+		ragdollPropagateRigidParts(rd);
+		ragdollUpdateRenderPose(rd);
+		rd->posestale = false;
+	}
+}
+
+#define RD_CHEAP_UNSEEN60 30 // 60ths off every screen before a combat simulator body turns cheap
+
+/**
+ * MOD: combat simulator ragdolls - a body no player has had on screen for half
+ * a second is simulated cheaply (pdphysRagdollSetCheap), its room checks and
+ * drawn pose less often; seen again, it's back to full quality. Solo missions
+ * keep full quality: a long fall there mustn't go through a floor.
+ */
+static void ragdollUpdateCheap(struct ragdoll *rd)
+{
+	static bool logged = false;
+	bool cheap = false;
+
+	if (g_Vars.normmplayerisrunning && !rd->isplayer && !rd->grabbed && rd->handle >= 0) {
+		if (rd->prop->flags & (PROPFLAG_ONTHISSCREENTHISTICK | PROPFLAG_ONANYSCREENTHISTICK | PROPFLAG_ONANYSCREENPREVTICK)) {
+			rd->unseen60 = 0;
+		} else if (rd->unseen60 < RD_CHEAP_UNSEEN60) {
+			rd->unseen60 += g_Vars.lvupdate60;
+		}
+
+		cheap = rd->unseen60 >= RD_CHEAP_UNSEEN60;
+	} else {
+		rd->unseen60 = 0;
+	}
+
+	if (cheap != rd->cheap) {
+		rd->cheap = cheap;
+		rd->wascheap |= cheap;
+		pdphysRagdollSetCheap(rd->handle, cheap);
+
+		if (!cheap) {
+			ragdollFreshenPose(rd);
+		}
+
+		if (cheap && !logged) {
+			logged = true;
+			sysLogPrintf(LOG_NOTE, "RAGDOLL: combat simulator bodies off screen are simulated cheaply (first: chr %d)", RD_RDCHRNUM(rd));
+		}
+	}
+}
+
+#define RD_SEATLIFT_MAX 45.0f // MOD: ragdoll props - lifted out of a seat by at most this
 
 static void ragdollTickAll(void)
 {
@@ -1919,6 +2295,47 @@ static void ragdollTickAll(void)
 
 	ragdollWakeOnMovedProps();
 	ragdollSyncProps(dt);
+	rdWakeOverGone(); // MOD: ragdoll support
+
+	// MOD: ragdoll props - out of the chair it was sitting in, once the physics has the
+	// body (the chair is in the physics by now: ragdollSyncProps), and parts still inside a
+	// piece of furniture (a leg through the sofa) let out through it. At the start, and
+	// again when the death animation lets go (it can have put them there)
+	for (i = 0; i < RD_MAXRAGDOLLS; i++) {
+		struct ragdoll *rd = &g_Ragdolls[i];
+		bool handover;
+
+		if (rd->state != RDSTATE_SIMULATING || rd->handle < 0) {
+			continue;
+		}
+
+		handover = rd->propcheckblend && !rd->blending;
+		rd->propcheckblend = rd->blending;
+
+		if (rd->propchecked && !handover) {
+			continue;
+		}
+
+		rd->propchecked = true;
+
+		if (rd->liftfromseat && !rd->blending) {
+			f32 lift = pdphysRagdollLiftOutOfProps(rd->handle, RD_SEATLIFT_MAX);
+
+			rd->liftfromseat = false;
+
+			if (lift > 0.0f) {
+				sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d was in the chair it sat in: lifted %.1f onto it", RD_RDCHRNUM(rd), lift);
+			}
+		}
+
+		{
+			s32 n = pdphysRagdollUnstickFromProps(rd->handle);
+
+			if (n > 0) {
+				sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d had %d part%s inside furniture: let out through it", RD_RDCHRNUM(rd), n, n == 1 ? "" : "s");
+			}
+		}
+	}
 
 	// Muscles, and blasts that killed without pushing
 	for (i = 0; i < RD_MAXRAGDOLLS; i++) {
@@ -1933,9 +2350,14 @@ static void ragdollTickAll(void)
 			rd->pendingyeet = false;
 		}
 
+		ragdollUpdateCheap(rd); // MOD: combat simulator ragdolls - unseen bodies are cheap
+		rdCheckRising(rd);      // MOD: ragdoll support - diagnostics
+
 		// A body at rest (asleep in the physics world) needs nothing until
 		// something wakes it: a shot, a blast, a door, another body
 		rd->sleeping = rd->settled && !rd->grabbed && pdphysRagdollIsAsleep(rd->handle);
+
+		ragdollBloodTick(rd); // MOD: ragdoll blood - asleep or not (its pool grows)
 
 		if (rd->sleeping) {
 			if (rd->firstsleep60 == 0) {
@@ -1968,7 +2390,7 @@ static void ragdollTickAll(void)
 
 			rdVecSub(rd->world[0].m[3], rd->colroompos, d);
 
-			if (!ragdollIsFar(rd) || rdVecLen(d) > RD_COLROOM_MOVE || ((g_Vars.lvframe60 / 2) + i) % 4 == 0) {
+			if ((!ragdollIsFar(rd) && !rd->cheap) || rdVecLen(d) > RD_COLROOM_MOVE || ((g_Vars.lvframe60 / 2) + i) % 4 == 0) {
 				ragdollUpdateCollisionRooms(rd);
 				rdVecCopy(rd->world[0].m[3], rd->colroompos);
 			}
@@ -1985,10 +2407,10 @@ static void ragdollTickAll(void)
 
 	{
 		RD_CRASHCTX("physicsstep", -1, -1);
-#ifdef PD_GRAVITY
 		ragdollFollowGravity(); // MOD: gravity
-#endif
+		PERF_BEGIN(PERF_PHYSICS); // MOD: frame-time log
 		pdphysStep(dt);
+		PERF_END(PERF_PHYSICS);
 	}
 
 	ragdollHandlePropImpacts();
@@ -2009,6 +2431,7 @@ static void ragdollTickAll(void)
 		// MOD: combat simulator ragdolls - a solid body doesn't move (on the
 		// tick it turns solid, its pose is read once more below)
 		if (rd->solid) {
+			ragdollFreshenPose(rd);
 			continue;
 		}
 
@@ -2016,10 +2439,40 @@ static void ragdollTickAll(void)
 
 		// Still asleep after the step: the pose hasn't changed
 		if (rd->sleeping && pdphysRagdollIsAsleep(rd->handle)) {
+			// MOD: pit falls - come to rest far below where it died, in a pit (no floor of the
+			// game's under it, a deadly one, or under everything drawn there): it's gone, as
+			// one that fell out of view (it lay at the bottom of the pit in full view)
+			if (!rd->pitrestchecked && rd->prop && rd->world[0].m[3][1] < rd->deathground - RD_PITFALL_REST) {
+				u16 floorcol = 0, floorflags = 0;
+				u8 floortype = 0;
+				RoomNum floorroom = -1;
+				s32 inlift = 0;
+				struct prop *lift = NULL;
+				const f32 ground = cdFindGroundInfoAtCyl(&rd->prop->pos, 20.0f, rd->prop->rooms, &floorcol, &floortype,
+						&floorflags, &floorroom, &inlift, &lift);
+				const s32 nofloor = ground < -100000.0f || ground < rd->world[0].m[3][1] - 150.0f;
+				const s32 deadly = (floorflags & GEOFLAG_DIE) != 0;
+				const s32 under = rd->world[0].m[3][1] < ragdollBottomUnder(rd->world[0].m[3][0], rd->world[0].m[3][2]) - RD_PITFALL_BELOW;
+
+				rd->pitrestchecked = true;
+
+				if (nofloor || deadly || under) {
+					sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d%s came to rest %.0f below where it died, in a pit (%s), stopping it%s",
+							RD_RDCHRNUM(rd), rd->isplayer ? " (player)" : "", rd->deathground - rd->world[0].m[3][1],
+							deadly ? "a deadly floor" : nofloor ? "no floor of the game's under it" : "under everything drawn there",
+							rd->isplayer ? "" : " and removing the corpse");
+					rd->fellout = true;
+					ragdollFreeze(rd);
+					continue;
+				}
+			}
+
+			ragdollFreshenPose(rd);
 			continue;
 		}
 
 		rd->sleeping = false;
+		perfCount(PERFCOUNT_RAGDOLLS, 1); // MOD: frame-time log - a body moving
 		n = pdphysRagdollGetJoints(rd->handle, joints);
 
 		for (part = 0; part < rd->numparts; part++) {
@@ -2030,7 +2483,6 @@ static void ragdollTickAll(void)
 			}
 		}
 
-#ifdef PD_GRAVITY
 		// MOD: gravity - inverted, a body can fly out of the top of the level
 		if (gravityScale() < 0.0f && rd->world[0].m[3][1] > ragdollLevelTopY() + RD_FLYOUT_MARGIN) {
 			sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d%s flew out of the top of the level (pelvis y %.0f), stopping it%s",
@@ -2040,11 +2492,17 @@ static void ragdollTickAll(void)
 			ragdollFreeze(rd);
 			continue;
 		}
-#endif
 
 		// Fell out of the level: stop it for good (the corpse fades out once
 		// the game has made it ACT_DEAD, see the release loop)
-		if (rd->world[0].m[3][1] < RD_KILLFLOOR_Y) {
+		// MOD: pit falls - stopped only once well below everything drawn there (it stopped
+		// and faded RD_PITFALL_BELOW under the pit's bottom, while the player still saw it fall)
+		// (once below the pit's bottom, it goes as soon as no one sees it: the chr's prop wasn't
+		// on any screen this tick or the last)
+		if (rd->world[0].m[3][1] < RD_KILLFLOOR_Y
+				|| rd->world[0].m[3][1] < ragdollBottomUnder(rd->world[0].m[3][0], rd->world[0].m[3][2]) - RD_PITFALL_GONE
+				|| (rd->world[0].m[3][1] < ragdollBottomUnder(rd->world[0].m[3][0], rd->world[0].m[3][2]) - RD_PITFALL_BELOW
+					&& rd->prop && (rd->prop->flags & (PROPFLAG_ONANYSCREENTHISTICK | PROPFLAG_ONANYSCREENPREVTICK)) == 0)) { // (MOD: pit falls - below everything drawn there)
 			sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d%s fell out of the level (pelvis y %.0f), stopping it%s",
 					RD_RDCHRNUM(rd), rd->isplayer ? " (player)" : "", rd->world[0].m[3][1],
 					rd->isplayer ? "" : " and removing the corpse");
@@ -2053,8 +2511,24 @@ static void ragdollTickAll(void)
 			continue;
 		}
 
-		ragdollPropagateRigidParts(rd);
-		ragdollUpdateRenderPose(rd);
+		// MOD: ragdoll diagnostics - a body well below where it died (off a ledge, or through a
+		// floor): where, once, while it's still moving
+		if (!rd->droplogged && !rd->settled && !rd->isplayer && rd->world[0].m[3][1] < rd->deathground - 150.0f) {
+			rd->droplogged = true;
+			sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d dropped %.0f below where it died: pelvis at (%.0f, %.0f, %.0f) room %d after %.1f s%s",
+					RD_RDCHRNUM(rd), rd->deathground - rd->world[0].m[3][1], rd->world[0].m[3][0], rd->world[0].m[3][1],
+					rd->world[0].m[3][2], rd->bodyroom, rd->age60 / 60.0f, rd->cheap ? " (simulated cheaply while unseen)" : "");
+		}
+
+		// MOD: combat simulator ragdolls - an unseen body's drawn pose every 4th 60th (staggered)
+		if (!rd->cheap || ((g_Vars.lvframe60 + i) & 3) == 0) {
+			ragdollPropagateRigidParts(rd);
+			ragdollUpdateRenderPose(rd);
+			rd->posestale = false;
+		} else {
+			rd->posestale = true;
+		}
+
 		ragdollCheckThud(rd);
 
 		// When it first comes to rest (asleep, the death animation over): the
@@ -2069,7 +2543,15 @@ static void ragdollTickAll(void)
 		// Move the prop with the pelvis so culling and room membership follow
 		// (not the player's: their movement code owns it)
 		if (rd->isplayer) {
+			struct coord keep = rd->prop->pos;
+
 			ragdollUpdateBodyRooms(rd);
+
+			// its floor, light and shadow (chr.c) follow the body, as a corpse's do; the prop
+			// stays the player's
+			rdVecToCoord(rd->world[0].m[3], &rd->prop->pos);
+			ragdollUpdateFloor(rd);
+			rd->prop->pos = keep;
 		} else {
 			rdCoordToVec(&rd->prop->pos, old);
 			rdVecToCoord(rd->world[0].m[3], &rd->prop->pos);
@@ -2155,6 +2637,59 @@ void ragdollOnBotDeath(struct chrdata *chr, struct coord *dir, s32 hitpart, stru
 bool ragdollMpKeepsBody(struct chrdata *chr)
 {
 	return g_Vars.normmplayerisrunning && g_RagdollMpMaxBodies >= 0 && chr->aibot && ragdollFindByChr(chr) != NULL;
+}
+
+// player.c: a player's body that will stay as a corpse when they respawn (not on Vanilla,
+// and there's room for its chr), so it doesn't fade out while they wait
+// chr.c: where a player's body's shadow goes (under the body, not their prop)
+bool ragdollGetPlayerBodyPos(struct chrdata *chr, f32 *x, f32 *z)
+{
+	struct ragdoll *rd = chr && chr->prop && chr->prop->type == PROPTYPE_PLAYER ? ragdollFindByChr(chr) : NULL;
+
+	if (rd == NULL || !rd->isplayer || rd->state == RDSTATE_FREE) {
+		return false;
+	}
+
+	*x = rd->world[0].m[3][0];
+	*z = rd->world[0].m[3][2];
+
+	return true;
+}
+
+// MOD: ragdoll shadows - chr.c: a body's shadow height. 1: at *y, 0: none (nothing under it), -1:
+// not a ragdoll (the chr's own ground)
+s32 ragdollShadowGround(struct chrdata *chr, f32 *y)
+{
+	struct ragdoll *rd = chr ? ragdollFindByChr(chr) : NULL;
+
+	if (rd == NULL || rd->state == RDSTATE_FREE || rd->prop == NULL) {
+		return -1;
+	}
+
+	// Riding a lift: on the lift's floor where the lift is now (a body lying still on it isn't
+	// updated every frame, and its shadow was left where the lift had been)
+	if (rd->liftprop && rd->liftnear60 > 0 && g_Vars.lvframe60 - rd->liftnear60 < 30
+			&& rd->liftprop->type == PROPTYPE_OBJ && rd->liftprop->obj && rd->liftprop->obj->type == OBJTYPE_LIFT) {
+		const f32 floor = rd->liftprop->pos.y + rd->liftflooroff;
+
+		if (floor <= rd->world[0].m[3][1] + 10.0f) {
+			*y = floor;
+			return 1;
+		}
+	}
+
+	// never above the body (a floor that has since moved away)
+	if (!rd->shadowok || rd->shadowy > rd->world[0].m[3][1] + 10.0f) {
+		return 0;
+	}
+
+	*y = rd->shadowy;
+	return 1;
+}
+
+bool ragdollMpBodyStays(struct chrdata *chr)
+{
+	return chr && g_Vars.normmplayerisrunning && g_RagdollMpMaxBodies >= 0 && ragdollFindByChr(chr) != NULL && chrsGetNumFree() >= 2;
 }
 
 /**
@@ -2281,6 +2816,32 @@ static bool rdHandOffBody(struct ragdoll *rd, struct player *player)
 
 	corpseprop->pos = pos;
 	corpseprop->flags |= PROPFLAG_RENDERPOSTBG;
+
+	// MOD: ragdoll screams - its scream and death cries stay with the body (they jumped to the
+	// spawn point with the respawning chr's prop, loud and sudden)
+	// MOD: embedded mines - what stuck in the body (mines, knives, bolts) stays in it: as the
+	// respawning chr's children they were left drawn where the body lay when last drawn,
+	// floating in the air
+	{
+		struct prop *child = chr->prop->child;
+
+		while (child) {
+			struct prop *next = child->next;
+
+			if ((child->type == PROPTYPE_OBJ || child->type == PROPTYPE_WEAPON) && child->obj
+					&& (child->obj->hidden & OBJHFLAG_EMBEDDED) && child->obj->model
+					&& child->obj->model->attachedtomodel == old) {
+				propDetach(child);
+				propReparent(child, corpseprop);
+			}
+
+			child = next;
+		}
+	}
+
+	psMoveSounds(chr->prop, corpseprop, PSTYPE_CHRCHOKE);
+	psMoveSounds(chr->prop, corpseprop, PSTYPE_CHRTALK);
+	rdWavMoveVoices(chr->prop, corpseprop);
 
 	// The player or simulant: the fresh model, set up as the chr code does
 	modelSetAnim70(fresh, chr0f01f378);
@@ -2497,9 +3058,14 @@ void ragdollSysShutdown(void)
 #endif
 }
 
+/**
+ * Per tick: step the simulation and pull the new poses back into the game.
+ */
 void ragdollTick(void)
 {
 #ifdef PD_PHYSICS
+	ragdollFreeLaterFlush(); // (last frame has been drawn)
+
 	if (!g_RagdollLevelLoaded || g_Vars.stagenum >= STAGE_TITLE) {
 		return;
 	}
@@ -2517,6 +3083,93 @@ void ragdollTick(void)
 #endif
 }
 
+s32 g_RagdollShapeView = 0; // MOD: ragdoll shape view - 0 off, 1 on (hidden by what's in front), 2 X-ray
+
+#ifdef PD_PHYSICS
+/**
+ * MOD: ragdoll shape view (Ragdoll.RagdollShapeView, Extended > Physics > Debug >
+ * Ragdoll Shapes): the collision capsules of the bodies nearest to pos, nearest first,
+ * for clipcheck/debugview.c to draw. caps[i]: start xyz, end xyz, radius. kinds[i]:
+ * RDSHAPE_* (what part it is), | RDSHAPE_ASLEEP for a body at rest.
+ */
+s32 ragdollDebugShapes(const f32 *pos, f32 range, s32 maxbodies, f32 (*caps)[7], u8 *kinds, s32 max)
+{
+	struct ragdoll *order[RD_MAXRAGDOLLS];
+	f32 dist[RD_MAXRAGDOLLS];
+	s32 numbodies = 0;
+	s32 n = 0;
+	s32 i, j;
+
+	for (i = 0; i < RD_MAXRAGDOLLS; i++) {
+		struct ragdoll *rd = &g_Ragdolls[i];
+		f32 d[3];
+		f32 d2;
+
+		if (rd->state == RDSTATE_FREE || rd->handle < 0 || rd->numparts <= 0) {
+			continue;
+		}
+
+		rdVecSub(rd->world[0].m[3], pos, d);
+		d2 = rdVecDot(d, d);
+
+		if (d2 > range * range) {
+			continue;
+		}
+
+		// (by distance)
+		for (j = numbodies; j > 0 && dist[j - 1] > d2; j--) {
+			order[j] = order[j - 1];
+			dist[j] = dist[j - 1];
+		}
+
+		order[j] = rd;
+		dist[j] = d2;
+		numbodies++;
+	}
+
+	for (i = 0; i < numbodies && i < maxbodies && n < max; i++) {
+		struct ragdoll *rd = order[i];
+		const s32 head = rd->hitskel[HITPART_HEAD];
+		const bool asleep = rd->state != RDSTATE_SIMULATING || rd->sleeping || rd->solid;
+		s32 parts[48];
+		s32 k = pdphysRagdollGetShapes(rd->handle, &caps[n], parts, RD_MIN(max - n, (s32) ARRAYCOUNT(parts)));
+
+		for (j = 0; j < k; j++) {
+			s32 part = -1;
+			s32 p;
+			u8 kind;
+
+			for (p = 0; p < rd->numparts; p++) {
+				if (rd->bodyindex[p] == parts[j]) {
+					part = p;
+					break;
+				}
+			}
+
+			if (part >= 0 && part == head) {
+				kind = RDSHAPE_HEAD;
+			} else if (part >= 0 && rd->skel->human && part >= 3 && part <= 8) {
+				kind = RDSHAPE_ARM;
+			} else if (part >= 0 && rd->skel->human && part >= 9) {
+				kind = RDSHAPE_LEG;
+			} else {
+				kind = RDSHAPE_BODY;
+			}
+
+			if (part >= 0 && (rd->severed & (1u << part))) {
+				kind = RDSHAPE_CUT;
+			}
+
+			kinds[n + j] = kind | (asleep ? RDSHAPE_ASLEEP : 0);
+		}
+
+		n += k;
+	}
+
+	return n;
+}
+#endif
+
 #ifndef PD_PHYSICS
 void ragdollStageLoad(void) {}
 void ragdollStageUnload(void) {}
@@ -2528,9 +3181,10 @@ s32 ragdollBodyBlocksShot(struct chrdata *shooter, struct prop *targetprop, stru
 		struct coord *aimpos, struct coord *dir, struct gset *gset, struct coord *outhit) { return false; }
 bool ragdollIsChrSettled(struct chrdata *chr) { return false; }
 bool ragdollMpKeepsBody(struct chrdata *chr) { return false; }
-s32 ragdollMaxActive(void) { return RD_MAXBODIES_LIMIT; }
+bool ragdollMpBodyStays(struct chrdata *chr) { return false; }
+bool ragdollGetPlayerBodyPos(struct chrdata *chr, f32 *x, f32 *z) { return false; }
+s32 ragdollShadowGround(struct chrdata *chr, f32 *y) { return -1; }
 bool ragdollBodiesVanilla(void) { return false; }
-bool ragdollSolidEnabled(void) { return false; }
 void ragdollOnBotDeath(struct chrdata *chr, struct coord *dir, s32 hitpart, struct gset *gset) {}
 void ragdollOnGlassBroken(struct prop *prop) {}
 bool ragdollOnCombatantRespawn(struct chrdata *chr, struct player *player) { return false; }
@@ -2619,7 +3273,7 @@ s32 ragdollPresetGet(void)
 		}
 	}
 
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 	if (!gravityIsDefault()) {
 		return RD_PRESET_CUSTOM; // MOD: gravity (in the Physics menu too)
 	}
@@ -2646,7 +3300,7 @@ void ragdollPresetApply(s32 preset)
 		}
 	}
 
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 	gravityResetDefaults(); // MOD: gravity
 #endif
 }
@@ -2656,6 +3310,7 @@ PD_CONSTRUCTOR static void ragdollConfigInit(void)
 	configRegisterInt("Ragdoll.Ragdolls", &g_RagdollsEnabled, 0, 1);
 	RD_PRESET_FLOAT("Ragdoll.RagdollPushScale", &g_RagdollPushScale, 0.0f, 10.0f);
 	configRegisterInt("Ragdoll.RagdollTestSpawnKey", &g_RagdollTestSpawnKey, 0, 1);
+	configRegisterInt("Ragdoll.RagdollShapeView", &g_RagdollShapeView, 0, 2); // MOD: ragdoll shape view
 	configRegisterInt("Ragdoll.RagdollMpSolid", &g_RagdollMpSolid, RD_SOLID_OFF, RD_SOLID_BOTH); // MOD: combat simulator ragdolls
 	RD_PRESET_INT("Ragdoll.RagdollMaxBodies", &g_RagdollMaxBodies, -1, RD_MAXBODIES_LIMIT);
 	RD_PRESET_INT("Ragdoll.RagdollMaxPhysical", &g_RagdollMaxPhysical, 0, RD_MAXBODIES_LIMIT);
@@ -2688,6 +3343,7 @@ PD_CONSTRUCTOR static void ragdollConfigInit(void)
 	RD_PRESET_INT("Ragdoll.RagdollDismemberTorso", &g_RagdollDismemberTorso, 0, 1);
 	RD_PRESET_INT("Ragdoll.RagdollBodyAlerts", &g_RagdollBodyAlerts, 0, 1);
 	RD_PRESET_INT("Ragdoll.RagdollBodyCover", &g_RagdollBodyCover, 0, 1);
+	RD_PRESET_INT("Ragdoll.RagdollKnockoutFallKills", &g_RagdollKnockoutFallKills, 0, 1);
 	// ini only (no menu entry, not in the presets)
 	configRegisterFloat("Ragdoll.RagdollDeadlyPunchPushScale", &g_RagdollDeadlyPunchPushScale, 0.0f, 10.0f);
 	configRegisterFloat("Ragdoll.RagdollSlopeGrip", &g_RagdollSlopeGrip, 0.0f, 1.5f);

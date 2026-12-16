@@ -25,14 +25,43 @@
  * (no room yet, or it left the level's rooms): the last room, the rooms
  * next to it, then every room.
  */
+/**
+ * Whether a room has portals. Some levels (GoldenEye X's, through the All in
+ * One Mod) have rooms with none: a building's outer shell drawn around the
+ * room inside it (Cradle's huts). The portals never lead into them, so they
+ * count by their bounds alone (ragdollUpdateCollisionRooms), and a body is
+ * never in one when a room with portals holds it.
+ */
+static bool rdRoomHasPortals(s32 room)
+{
+	s32 i;
+
+	for (i = 0; g_BgPortals[i].verticesoffset != 0; i++) {
+		if (g_BgPortals[i].roomnum1 == room || g_BgPortals[i].roomnum2 == room) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
 static RoomNum rdFindRoomGlobal(struct coord *pos)
 {
 	RoomNum best = -1;
+	RoomNum shell = -1;
 	f32 bestvol = 0.0f;
 	s32 r;
 
 	for (r = 1; r < g_Vars.roomcount; r++) {
 		if (bgRoomContainsCoord(pos, r)) {
+			if (!rdRoomHasPortals(r)) {
+				if (shell < 0) {
+					shell = r;
+				}
+
+				continue;
+			}
+
 			f32 vol;
 
 			if (bgTestPosInRoomCheap(pos, r)) {
@@ -49,7 +78,7 @@ static RoomNum rdFindRoomGlobal(struct coord *pos)
 		}
 	}
 
-	return best;
+	return best >= 0 ? best : shell;
 }
 
 static bool rdValidRoom(RoomNum room)
@@ -190,6 +219,38 @@ static void rdBoxPad(struct coord *lower, struct coord *upper, f32 m)
 }
 
 // Adds a room to a list if it isn't there yet (at most max)
+// room is one of list's, or shares a portal with one of them
+static bool rdRoomNextToAny(s32 room, const s32 *list, s32 num)
+{
+	s32 i, k;
+
+	for (k = 0; k < num; k++) {
+		if (list[k] == room) {
+			return true;
+		}
+	}
+
+	for (i = 0; g_BgPortals[i].verticesoffset != 0; i++) {
+		s32 other;
+
+		if (g_BgPortals[i].roomnum1 == room) {
+			other = g_BgPortals[i].roomnum2;
+		} else if (g_BgPortals[i].roomnum2 == room) {
+			other = g_BgPortals[i].roomnum1;
+		} else {
+			continue;
+		}
+
+		for (k = 0; k < num; k++) {
+			if (list[k] == other) {
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+
 static void rdRoomListAdd(s32 *list, s32 *n, s32 max, s32 room)
 {
 	s32 k;
@@ -284,6 +345,10 @@ void ragdollUpdateBodyRooms(struct ragdoll *rd)
 
 	merged[num] = -1;
 
+	if (rd->isplayer) {
+		memcpy(rd->bodyrooms, merged, sizeof(rd->bodyrooms));
+	}
+
 	same = true;
 
 	for (k = 0; k <= num; k++) {
@@ -304,6 +369,28 @@ void ragdollUpdateBodyRooms(struct ragdoll *rd)
 	}
 
 	propRegisterRooms(prop);
+}
+
+/**
+ * bmoveUpdateRooms(): the player's movement code gives their prop its own rooms
+ * again, every frame, even while they're dead: a body pushed into another room
+ * lost its rooms (and wasn't drawn) whenever that ran after the ragdoll's tick.
+ * Their body's rooms are kept with the player's.
+ */
+void ragdollKeepPlayerBodyRooms(struct prop *prop)
+{
+	struct ragdoll *rd = prop && prop->chr ? ragdollFindByChr(prop->chr) : NULL;
+	RoomNum merged[8];
+	s32 num = 0;
+
+	if (rd == NULL || !rd->isplayer || rd->state == RDSTATE_FREE || rd->bodyrooms[0] <= 0) {
+		return;
+	}
+
+	rdMergeRooms(merged, &num, rd->bodyrooms); // the body's first (its lighting)
+	rdMergeRooms(merged, &num, prop->rooms);
+	merged[num] = -1;
+	memcpy(prop->rooms, merged, (num + 1) * sizeof(merged[0]));
 }
 
 /**
@@ -376,16 +463,39 @@ void ragdollUpdateCollisionRooms(struct ragdoll *rd)
 
 	// Rooms on screen just now whose space the body reaches: big rooms
 	// (outdoor terrain) whose portals are far away. A room drawn in the same
-	// space but not shown from here isn't on screen.
-	for (i = 1; i < g_Vars.roomcount && n < 24; i++) {
-		if (g_Rooms[i].loaded240 <= 0 || g_Rooms[i].loaded240 > 60
-				|| g_Rooms[i].bbmin[0] > upper.x || g_Rooms[i].bbmax[0] < lower.x
-				|| g_Rooms[i].bbmin[1] > upper.y || g_Rooms[i].bbmax[1] < lower.y
-				|| g_Rooms[i].bbmin[2] > upper.z || g_Rooms[i].bbmax[2] < lower.z) {
-			continue;
-		}
+	// space but not shown from here isn't on screen. Only the ones next to
+	// (sharing a portal with) a room the body is in or reaches: a level can
+	// show two rooms in the same space at once, one through another portal
+	// (Paradox's corridors cross its pit, shown from the floor around it),
+	// and the other one's floor held bodies over the pit.
+	//
+	// (next to the room the body is in now, not one only its padded box or its prop's box
+	// reaches: thrown up by an explosion over Paradox's pit, it was in the outer room's space
+	// too, and the corridor next to that one held it over the pit)
+	{
+		s32 here[10];
+		s32 numhere = 0;
 
-		rdRoomListAdd(ints, &n, 24, i);
+		// (the room it's in by the portals it crossed: the rooms its prop is registered in are
+		// found by its box, and over Paradox's pit that's the outer room too)
+		here[numhere++] = rd->bodyroom;
+
+		for (i = 1; i < g_Vars.roomcount && n < 24; i++) {
+			if (g_Rooms[i].loaded240 <= 0 || g_Rooms[i].loaded240 > 60
+					|| g_Rooms[i].bbmin[0] > upper.x || g_Rooms[i].bbmax[0] < lower.x
+					|| g_Rooms[i].bbmin[1] > upper.y || g_Rooms[i].bbmax[1] < lower.y
+					|| g_Rooms[i].bbmin[2] > upper.z || g_Rooms[i].bbmax[2] < lower.z) {
+				continue;
+			}
+
+			// (or one without portals, as a hut's outer shell: drawn round the room inside,
+			// it's next to nothing, and only its bounds say the body reaches it)
+			if (!rdRoomNextToAny(i, here, numhere) && rdRoomHasPortals(i)) {
+				continue;
+			}
+
+			rdRoomListAdd(ints, &n, 24, i);
+		}
 	}
 
 	// The rooms the prop is registered in (body and cut pieces)
@@ -447,6 +557,7 @@ void ragdollUpdatePieceRooms(struct ragdoll *rd)
 
 			rdTrackRooms(&pos, &prev, &lower, &upper, last, rd->piecerooms[i]);
 			rdCoordToVec(&pos, rd->pieceprev[i]);
+			ragdollUpdatePieceShade(rd, i, &pos); // MOD: cut piece lighting
 		}
 	}
 

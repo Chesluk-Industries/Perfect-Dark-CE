@@ -79,12 +79,29 @@
 #include "data.h"
 #include "textures.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modweapons.h" // MOD: mods - another game's weapons
+#endif
 #include "string.h"
 #ifdef PD_PHYSICS
 #include "ragdoll.h" // MOD: ragdoll physics
-#endif
-#ifdef PD_GRAVITY
 #include "gravity.h" // MOD: gravity
+#endif
+#ifdef PD_MODS
+#include "modromdata.h"
+#include "modaio.h" // MOD: All in One
+#include "modloader.h" // MOD: data folder mods
+#endif
+#ifndef PLATFORM_N64
+#include "mpextras.h" // MOD: persistent spawns
+#include "modlang.h" // MOD: languages
+#endif
+#ifdef MODLANG
+#include "modlang_palids.h"
+#include "modjpn.h"
+#ifndef PLATFORM_N64
+#include "bodyview.h" // MOD: body awareness
+#endif
 #endif
 
 void rng2SetSeed(u32 seed);
@@ -163,6 +180,15 @@ bool doorCallLift(struct prop *doorprop, bool allowclose)
 {
 	struct doorobj *door = doorprop->door;
 	bool handled = false;
+
+#ifndef PLATFORM_N64
+	// MOD: combat simulator extras - Auto Lifts, by murkantor (Perfect Dark Kai): a lift door
+	// can't be opened, the lift opens it when it gets there (liftTick), so nobody opens an empty
+	// shaft; the lift isn't called
+	if (mpextrasAutoLifts() && (door->base.hidden & OBJHFLAG_LIFTDOOR)) {
+		return true;
+	}
+#endif
 
 	if (door->base.hidden & OBJHFLAG_LIFTDOOR) {
 		struct linkliftdoorobj *link = g_LiftDoors;
@@ -1571,6 +1597,11 @@ s32 func0f068fc8(struct prop *prop, bool arg1)
 	return 255;
 }
 
+#ifndef PLATFORM_N64
+bool g_PropShadeOwnGun = false; // MOD: split-screen night vision - set while the current player's gun's shade is worked out
+bool g_GunfireNoRoomFlash = false; // MOD: body awareness - set while the player's own body's gunfire is shown
+#endif
+
 void propCalculateShadeColour(struct prop *prop, u8 *nextcol, u16 floorcol)
 {
 	struct defaultobj *obj;
@@ -1626,7 +1657,17 @@ void propCalculateShadeColour(struct prop *prop, u8 *nextcol, u16 floorcol)
 		s32 shade = func0f068fc8(prop, 0);
 
 		// fix props flickering in split screen when one of the players has night vision or IR Goggles on
-		if (prop->type != PROPTYPE_PLAYER || g_Vars.currentplayer->prop != prop) {
+		// MOD: split-screen night vision - the wearer's own body too (it was shaded with the
+		// goggles' light, lit up in the other players' views; the wearer's own view sets its
+		// colours for the goggles when it's drawn, chrRender). Not the wearer's own gun, drawn
+		// in its own view only: its shade keeps the room's light, the goggles' and its shots'
+		// (it was pitch dark with Perfect Darkness, its shots lighting nothing)
+#ifdef PLATFORM_N64
+		if (prop->type != PROPTYPE_PLAYER || g_Vars.currentplayer->prop != prop)
+#else
+		if (prop->type != PROPTYPE_PLAYER || g_Vars.currentplayer->prop != prop || !g_PropShadeOwnGun)
+#endif
+		{
 			if (USINGDEVICE(DEVICE_NIGHTVISION) || USINGDEVICE(DEVICE_IRSCANNER)) {
 				if (prop->rooms[0] >= 0) {
 					shade = g_Rooms[prop->rooms[0]].br_settled_regional;
@@ -1766,6 +1807,11 @@ void objMergeColourFracs(s32 *colour, s32 shademode, f32 fracs[4])
 }
 
 struct hovtype g_HovTypes[];
+#ifdef PD_MODS
+s32 g_ModBikeOnGround = false; // MOD: mods - another game's bike on the ground (modromApplyOwnArenas)
+s32 g_ModBikeNoStrafe = false; // MOD: mods - another game's bike doesn't strafe (bondbike.c)
+s32 g_ModBikeNoLean = false; // MOD: mods - another game's bike doesn't lean back as it speeds up
+#endif
 
 void func0f069850(struct defaultobj *obj, struct coord *pos, f32 rot[3][3], struct geocyl *cyl)
 {
@@ -2092,7 +2138,12 @@ struct prop *objInit(struct defaultobj *obj, struct modeldef *modeldef, struct p
 		obj->model->obj = obj;
 		obj->model->unk01 = 0;
 
+#ifdef PD_MODS
+		// MOD: All in One - the All in One Mod's prop sizes in its GoldenEye X, Dark Noon and Goldfinger 64 arenas
+		modelSetScale(obj->model, modaioGetModelScale(obj->modelnum, g_ModelStates[obj->modelnum].scale) * (1.0f / 4096.0f));
+#else
 		modelSetScale(obj->model, g_ModelStates[obj->modelnum].scale * (1.0f / 4096.0f));
+#endif
 
 		prop->type = PROPTYPE_OBJ;
 		prop->obj = obj;
@@ -3028,7 +3079,7 @@ bool func0f06c28c(struct chrdata *chr, struct coord *arg1, struct coord *arg2, s
 	struct modelnode *sp74 = NULL;
 	struct model *model = chr->model;
 
-	if (chrGetShield(chr) > 0.0f) {
+	if (chrGetShield(chr) > 0.0f && !CHRARMOUR(chr)) { // MOD: mods - (another game's armour: no shield around the wearer)
 		var8005efc0 = 10.0f / chr->model->scale;
 	}
 
@@ -3199,7 +3250,13 @@ bool projectileFindCollidingProp(struct prop *prop, struct coord *pos1, struct c
 						}
 					}
 				} else if (iterprop->type == PROPTYPE_CHR
-						|| (iterprop->type == PROPTYPE_PLAYER && g_Vars.players[playermgrGetPlayerNumByProp(iterprop)]->haschrbody)) {
+						|| (iterprop->type == PROPTYPE_PLAYER && g_Vars.players[playermgrGetPlayerNumByProp(iterprop)]->haschrbody
+#ifndef PLATFORM_N64
+							// MOD: body awareness - a body shown only for the view
+							// isn't hit; the player's vanilla cylinder below is
+							&& !bodyViewOwnsBodyOf(playermgrGetPlayerNumByProp(iterprop))
+#endif
+							)) {
 					struct chrdata *chr = iterprop->chr;
 
 					if (iterprop->type == PROPTYPE_PLAYER) {
@@ -3826,7 +3883,7 @@ void projectileFall(struct defaultobj *obj, f32 arg1[3][3])
 		projectile->flags &= ~PROJECTILEFLAG_AIRBORNE;
 		projectile->flags |= PROJECTILEFLAG_FALLING;
 		projectile->flags &= ~PROJECTILEFLAG_STICKY;
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 		projectile->flags &= ~PROJECTILEFLAG_LAUNCHED; // MOD: gravity - falling as an item now
 #endif
 
@@ -4225,6 +4282,23 @@ bool objEmbed(struct prop *prop, struct prop *parent, struct model *model, struc
 		struct coord sp28;
 		Mtxf *sp24;
 
+#ifndef PLATFORM_N64
+		// MOD: embed crash - a part with no matrix this frame (a body the ragdolls draw, its
+		// matrices not made, or a part cut off it): nothing to stick to (the bolt or knife lands
+		// as it would on anything else). Its matrix was read from address 0
+		if (model == NULL || model->matrices == NULL || node == NULL || modelFindNodeMtx(model, node, 0) == NULL) {
+			static s32 logged = 0;
+
+			if (logged < 8) {
+				logged++;
+				sysLogPrintf(LOG_NOTE, "PROPS: a thrown or fired thing can't stick to prop type %d (%s): not embedded",
+						parent->type, model == NULL ? "no model" : model->matrices == NULL ? "its model has no matrices" : "its part has no matrix");
+			}
+
+			return false;
+		}
+#endif
+
 		obj->embedment = embedmentAllocate();
 
 		if (obj->embedment) {
@@ -4310,9 +4384,18 @@ void objLand(struct prop *prop, struct coord *arg1, struct coord *arg2, bool *em
 		if (obj->type == OBJTYPE_WEAPON) {
 			struct weaponobj *weapon = (struct weaponobj *)obj;
 
+#ifdef PD_MODS
+			modweaponsSetLandingProp(prop); // MOD: mods - the thrown thing landing (its game's sound)
+#endif
 			bgunPlayPropHitSound(&weapon->gset, g_EmbedProp, -1);
+#ifdef PD_MODS
+			modweaponsSetLandingProp(NULL);
+#endif
 
 			if (weapon->weaponnum == WEAPON_COMBATKNIFE
+#ifdef PD_MODS
+					&& modweaponsThrownPickup(weapon->weaponnum, obj->modelnum) == WEAPON_COMBATKNIFE // MOD: mods - another game's knife: no poison (its game has none)
+#endif
 					&& (g_EmbedProp->type == PROPTYPE_CHR || g_EmbedProp->type == PROPTYPE_PLAYER)) {
 				chrSetPoisoned(g_EmbedProp->chr, ownerprop);
 			}
@@ -4322,20 +4405,50 @@ void objLand(struct prop *prop, struct coord *arg1, struct coord *arg2, bool *em
 			if (objEmbed(prop, g_EmbedProp, g_EmbedModel, g_EmbedNode)) {
 				*embedded = true;
 			}
+#ifndef PLATFORM_N64
+			// MOD: embed crash - nothing to stick to (objEmbed): gone, as one hitting a chr out
+			// of view is, instead of staying where it hit, floating in the air
+			else {
+				obj->hidden |= OBJHFLAG_DELETING;
+			}
+#endif
 		} else {
 			obj->hidden |= OBJHFLAG_DELETING;
 		}
 	} else if (obj->type == OBJTYPE_WEAPON) {
 		struct weaponobj *weapon = (struct weaponobj *)obj;
 
+#ifdef PD_MODS
+		modweaponsSetLandingProp(prop); // MOD: mods - the thrown thing landing (its game's sound)
+#endif
 		bgunPlayBgHitSound(&weapon->gset, arg1, -1, prop->rooms);
+#ifdef PD_MODS
+		modweaponsSetLandingProp(NULL);
+#endif
 	}
 }
 
 bool propExplode(struct prop *prop, s32 exptype)
+#ifdef PD_MODS
+{
+	// MOD: mods - the exploding thing (the explosion has no source prop): another game's grenade,
+	// mine or rocket explodes with its game's sound (explosions.c)
+	bool propExplodeGame(struct prop *prop, s32 exptype);
+	struct prop *prev = modweaponsGetLandingProp();
+	bool result;
+
+	modweaponsSetLandingProp(prop);
+	result = propExplodeGame(prop, exptype);
+	modweaponsSetLandingProp(prev);
+
+	return result;
+}
+
+bool propExplodeGame(struct prop *prop, s32 exptype)
+#endif
 {
 	struct defaultobj *obj = prop->obj;
-	s32 playernum = (obj->hidden & 0xf0000000) >> 28;
+	s32 playernum = OBJOWNER(obj);
 	bool result;
 
 	if (prop->parent) {
@@ -4528,7 +4641,7 @@ void weaponTick(struct prop *prop)
 				// Nbombs detonate when they hit the ground, so this code only
 				// runs if it's airborne for the entire duration of its timer.
 				struct prop *ownerprop = NULL;
-				s32 ownerplayernum = (obj->hidden & 0xf0000000) >> 28;
+				s32 ownerplayernum = OBJOWNER(obj);
 
 				if (g_Vars.normmplayerisrunning) {
 					struct chrdata *chr = mpGetChrFromPlayerIndex(ownerplayernum);
@@ -4597,6 +4710,13 @@ void weaponTick(struct prop *prop)
 					weapon->timer240 = -1;
 					obj->hidden |= OBJHFLAG_DELETING;
 				}
+#ifndef PLATFORM_N64
+				else {
+					// MOD: timed mines - every explosion slot in use: it goes off as soon as one
+					// is free (it was left lying there with its timer run out: a mine to pick up)
+					weapon->timer240 = 0;
+				}
+#endif
 			}
 		} else {
 			// empty
@@ -4604,12 +4724,24 @@ void weaponTick(struct prop *prop)
 	} else if (weapon->weaponnum == WEAPON_REMOTEMINE) {
 		// Handle remote mines
 		if (g_PlayersDetonatingMines != 0) {
-			s32 ownerplayernum = (obj->hidden & 0xf0000000) >> 28;
+			s32 ownerplayernum = OBJOWNER(obj);
 			struct chrdata *parentchr = prop->parent ? prop->parent->chr : NULL;
 
 			// If a player manages to throw a mine on themselves, it will not detonate.
 			// You can't throw a mine on yourself anyway, so this check always passes
+#ifndef PLATFORM_N64
+			// MOD: body awareness - a mine still in a hand (the player's own body's, with Body
+			// Awareness: the held weapon is a real object then) isn't one that was thrown.
+			// Nor is one on a body shown only for the view (which can't be hit:
+			// projectileFindCollidingProp)
+			const s32 held = parentchr && (parentchr->weapons_held[0] == prop || parentchr->weapons_held[1] == prop
+					|| (parentchr->prop && parentchr->prop->type == PROPTYPE_PLAYER
+						&& bodyViewOwnsBodyOf(playermgrGetPlayerNumByProp(parentchr->prop))));
+
+			if (!held && (prop->parent == NULL || parentchr == NULL || mpPlayerGetIndex(parentchr) != ownerplayernum)) {
+#else
 			if (prop->parent == NULL || parentchr == NULL || mpPlayerGetIndex(parentchr) != ownerplayernum) {
+#endif
 				if (g_Vars.coopplayernum >= 0 || g_Vars.antiplayernum >= 0) {
 					if (ownerplayernum == 2) {
 						u32 mask = 0;
@@ -4656,6 +4788,14 @@ void weaponTick(struct prop *prop)
 				obj->hidden |= OBJHFLAG_DELETING;
 			}
 		}
+
+#ifndef PLATFORM_N64
+		// MOD: remote mine detonation - by Gogglebrian (perfect_dark PR #762): ticked for every
+		// player each frame now (func0f07063c), the rest of this runs once a frame
+		if (g_FixRemoteMineDetonation && g_Vars.currentplayernum != playermgrGetPlayerAtOrder(0)) {
+			return;
+		}
+#endif
 	} else if (weapon->weaponnum == WEAPON_PROXIMITYMINE
 			|| (weapon->weaponnum == WEAPON_DRAGON && weapon->gunfunc == FUNC_SECONDARY)
 			|| (weapon->weaponnum == WEAPON_GRENADE && weapon->gunfunc == FUNC_SECONDARY)
@@ -4686,7 +4826,7 @@ void weaponTick(struct prop *prop)
 			if (weapon->weaponnum == WEAPON_NBOMB) {
 				u32 stack;
 				struct prop *ownerprop = NULL;
-				s32 ownerplayernum = (obj->hidden & 0xf0000000) >> 28;
+				s32 ownerplayernum = OBJOWNER(obj);
 
 				if (g_Vars.normmplayerisrunning) {
 					struct chrdata *chr = mpGetChrFromPlayerIndex(ownerplayernum);
@@ -4874,9 +5014,26 @@ void weaponTick(struct prop *prop)
 	}
 }
 
+#ifndef PLATFORM_N64
+// MOD: remote mine detonation - by Gogglebrian (perfect_dark PR #762). Original bug: in
+// multiplayer a detonator press set off a player's remote mines only about one time in as many
+// as there are players. A mine ticks fully in one player's props tick only, and the detonating
+// flags (g_PlayersDetonatingMines) are cleared in the last player's (alarmTick): a press made
+// after the mine's tick was gone before it saw it. Remote mines now tick in every player's
+// props tick, so they see every press (the rest of weaponTick still runs once a frame)
+s32 g_FixRemoteMineDetonation = true;
+#endif
+
 void func0f07063c(struct prop *prop, bool arg1)
 {
 	struct defaultobj *obj = prop->obj;
+
+#ifndef PLATFORM_N64
+	if (g_FixRemoteMineDetonation && !arg1 && obj->type == OBJTYPE_WEAPON && prop->weapon->weaponnum == WEAPON_REMOTEMINE) {
+		weaponTick(prop);
+		return;
+	}
+#endif
 
 	if (arg1) {
 		if (obj->type == OBJTYPE_AMMOCRATE || obj->type == OBJTYPE_MULTIAMMOCRATE) {
@@ -5003,6 +5160,15 @@ struct hovtype g_HovTypes[] = {
 	/* HOVTYPE_3     */ { 170, BOB(2, 2, 0.0010, 1.0), BOB(0.0031410926021636, 0.0031410926021636, 0.000005235154276306, 0.00018846555030905), BOB(0.0031410926021636, 0.0031410926021636, 0.000005235154276306, 0.00018846555030905) },
 	/* HOVTYPE_4     */ { 170, BOB(2, 2, 0.0010, 1.0), BOB(0.0031410926021636, 0.0031410926021636, 0.000005235154276306, 0.00018846555030905), BOB(0.0031410926021636, 0.0031410926021636, 0.000005235154276306, 0.00018846555030905) },
 };
+
+#ifdef PD_MODS
+// MOD: mods - the hover types as words, for another game's (GoldenEye X's motorbike doesn't bob:
+// port/src/modrom.c modromApplyOwnArenas)
+struct modu32array g_ModHovTypes[] = {
+	{ (u32 *) g_HovTypes, sizeof(g_HovTypes) / 4 },
+	{ NULL, 0 },
+};
+#endif
 
 void func0f070a1c(struct modelrodata_bbox *bbox, f32 rot[3][3], struct coord *pos, struct coord *vertices)
 {
@@ -5320,7 +5486,11 @@ f32 objGetHovBobOffsetY(struct defaultobj *obj)
 	if (obj->type == OBJTYPE_HOVERPROP) {
 		struct hoverpropobj *tmp = (struct hoverpropobj *) obj;
 		hov = &tmp->hov;
-	} else if (obj->type == OBJTYPE_HOVERBIKE) {
+	} else if (obj->type == OBJTYPE_HOVERBIKE
+#ifdef PD_MODS
+			&& !g_ModBikeOnGround // MOD: mods - another game's bike (GoldenEye X's) sits on the ground
+#endif
+			) {
 		struct hoverbikeobj *tmp = (struct hoverbikeobj *) obj;
 		hov = &tmp->hov;
 	}
@@ -5486,7 +5656,7 @@ void hovTick(struct defaultobj *obj, struct hov *hov)
 			hov->flags &= ~HOVFLAG_FIRSTTICK;
 
 			if (obj->type == OBJTYPE_HOVERBIKE) {
-				psCreate(NULL, obj->prop, SFX_BIKE_PULSE, -1, -1, 0, 0, PSTYPE_NONE, 0, -1.0f, 0, -1, -1.0f, -1.0f, -1.0f);
+				psCreate(NULL, obj->prop, BBIKE_SOUND(SFX_BIKE_PULSE), -1, -1, 0, 0, PSTYPE_NONE, 0, -1.0f, 0, -1, -1.0f, -1.0f, -1.0f);
 			}
 		}
 
@@ -6044,6 +6214,13 @@ void hoverbikeUpdateMovement(struct hoverbikeobj *bike, f32 speedforwards, f32 s
 			f12 = speedforwards * 0.5f;
 		}
 	}
+
+#ifdef PD_MODS
+	// MOD: mods - another game's bike (GoldenEye X's) doesn't lean back (its constant is 0)
+	if (g_ModBikeNoLean) {
+		f12 = 0;
+	}
+#endif
 
 	sp70 += f12 * 0.04f * M_BADTAU;
 
@@ -7097,7 +7274,7 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 
 					projectile->speed.y += (projectile->unk014 + projectile->unk01c) * g_Vars.lvupdate60freal;
 
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 					// MOD: gravity - items follow Gravity; thrown or fired
 					// projectiles keep the original
 					f32 gscale = (projectile->flags & PROJECTILEFLAG_LAUNCHED) ? 1.0f : gravityScale();
@@ -7119,7 +7296,7 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 
 					projectile->speed.y = f0;
 
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 					// MOD: gravity - an item rising stops at the ceilings ragdolls
 					// collide with (the game's collision has no ceilings): at low
 					// gravity a knocked item flew up for good, and even at the
@@ -7160,7 +7337,7 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 				sp5dc.x += projectile->speed.x * g_Vars.lvupdate60freal;
 				sp5dc.z += projectile->speed.z * g_Vars.lvupdate60freal;
 
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 				// MOD: gravity - and bounces off the walls ragdolls collide with
 				if ((projectile->flags & (PROJECTILEFLAG_POWERED | PROJECTILEFLAG_LAUNCHED)) == 0 && gravityScale() != 1.0f) {
 					gravityItemWall(prop, &sp5dc, &projectile->speed);
@@ -7256,6 +7433,17 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 									}
 								}
 							}
+
+#ifdef PD_MODS
+							// MOD: mods - another game's knife (GoldenEye X's Hunting Knife, thrown as the
+							// Combat Knife) sticks in characters only: off walls, floors and objects it
+							// bounces and falls, unlike the Combat Knife
+							if (stick && weapon2->weaponnum == WEAPON_COMBATKNIFE
+									&& modweaponsThrownPickup(weapon2->weaponnum, obj->modelnum) != WEAPON_COMBATKNIFE
+									&& (hitprop == NULL || (hitprop->type != PROPTYPE_CHR && hitprop->type != PROPTYPE_PLAYER))) {
+								stick = false;
+							}
+#endif
 						}
 
 						if (stick) {
@@ -7308,7 +7496,8 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 										}
 									}
 								} else if ((hitprop->type == PROPTYPE_CHR || hitprop->type == PROPTYPE_PLAYER)
-										&& chrGetShield(hitprop->chr) > 0.0f) {
+										&& chrGetShield(hitprop->chr) > 0.0f
+										&& !CHRARMOUR(hitprop->chr)) { // MOD: mods - another game's armour: mines stick to its wearer
 									stick = false;
 								}
 							}
@@ -7328,7 +7517,15 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 										ownerprop = obj->projectile->ownerprop;
 										ownershield = chrGetShield(hitchr);
 
+#ifdef PD_MODS
+										// MOD: mods - another game's knife thrown (as the game's Combat Knife):
+										// its own throw's damage and its own weapon's rules
+										struct gset hitgset = weapon->gset;
+										hitgset.weaponnum = modweaponsThrownPickup(weapon->weaponnum, obj->modelnum);
+										func0f0341dc(hitchr, gsetGetDamage(&hitgset), &var8009ce78, &hitgset, ownerprop,
+#else
 										func0f0341dc(hitchr, gsetGetDamage(&weapon->gset), &var8009ce78, &weapon->gset, ownerprop,
+#endif
 												g_EmbedHitPart, g_EmbedProp, g_EmbedNode, g_EmbedModel, g_EmbedSide, var8006993c);
 
 										if (ownershield <= 0.0f) {
@@ -7364,11 +7561,11 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 									}
 								}
 							} else if (weapon->weaponnum == WEAPON_ROCKET || weapon->weaponnum == WEAPON_HOMINGROCKET) {
-								s32 ownerplayernum = (obj->hidden & 0xf0000000) >> 28;
+								s32 ownerplayernum = OBJOWNER(obj);
 
 								if (g_EmbedProp->type == PROPTYPE_CHR || (g_EmbedProp->type == PROPTYPE_PLAYER && g_EmbedProp->chr)) {
 #if VERSION < VERSION_NTSC_1_0
-									s32 ownerplayernum = (obj->hidden & 0xf0000000) >> 28;
+									s32 ownerplayernum = OBJOWNER(obj);
 #endif
 									struct prop *ownerprop2 = NULL;
 
@@ -7756,14 +7953,14 @@ s32 projectileTick(struct defaultobj *obj, bool *embedded)
 							if (projectile->unk0a4 < g_Vars.lvframenum - 2) {
 #endif
 								if (weapon->weaponnum == WEAPON_COMBATKNIFE || weapon->weaponnum == WEAPON_COMBATKNIFE) {
-									psCreate(0, prop, SFX_808B, -1, -1, 0, 0, PSTYPE_NONE, 0, -1.0f, 0, -1, -1.0f, -1.0f, -1.0f);
+									psCreate(0, prop, THROWNSOUND(prop, SFX_808B), -1, -1, 0, 0, PSTYPE_NONE, 0, -1.0f, 0, -1, -1.0f, -1.0f, -1.0f); // MOD: mods - another game's thrown things: its sounds
 								} else if (weapon->weaponnum == WEAPON_GRENADE && weapon->gunfunc == FUNC_SECONDARY) {
 									u16 sp100[] = {SFX_0027, SFX_0028, SFX_0029, SFX_002A};
 
-									psCreate(0, prop, sp100[rngRandom() % 4], -1, -1, 0, 0, PSTYPE_NONE, 0, -1.0f, 0, -1, -1.0f, -1.0f, -1.0f);
-									psCreate(0, prop, SFX_EYESPYHIT, -1, -1, 0, 0, PSTYPE_NONE, 0, -1.0f, 0, -1, -1.0f, -1.0f, -1.0f);
+									psCreate(0, prop, THROWNSOUND(prop, sp100[rngRandom() % 4]), -1, -1, 0, 0, PSTYPE_NONE, 0, -1.0f, 0, -1, -1.0f, -1.0f, -1.0f); // MOD: mods - another game's thrown things: its sounds
+									psCreate(0, prop, THROWNSOUND(prop, SFX_EYESPYHIT), -1, -1, 0, 0, PSTYPE_NONE, 0, -1.0f, 0, -1, -1.0f, -1.0f, -1.0f); // MOD: mods - another game's thrown things: its sounds
 								} else {
-									psCreate(0, prop, SFX_EYESPYHIT, -1, -1, 0, 0, PSTYPE_NONE, 0, -1.0f, 0, -1, -1.0f, -1.0f, -1.0f);
+									psCreate(0, prop, THROWNSOUND(prop, SFX_EYESPYHIT), -1, -1, 0, 0, PSTYPE_NONE, 0, -1.0f, 0, -1, -1.0f, -1.0f, -1.0f); // MOD: mods - another game's thrown things: its sounds
 								}
 							}
 
@@ -8244,6 +8441,21 @@ void platformDisplaceProps(struct prop *platform, s16 *propnums, struct coord *p
 			struct chrdata *chr = prop->chr;
 			s32 nodetype;
 
+#ifndef PLATFORM_N64
+			// MOD: camspy escalators - a prop counts as on an escalator step if it's anywhere above
+			// the step (cdGetPropsOnPlatform has no height limit), so the CamSpy/DrugSpy flying
+			// over or beside an escalator was carried down with its steps, through the floor and
+			// out of the level (Air Base, by the conveyor belt). It follows the ground itself.
+			// MOD: spy lift fix - nor does anything carry it while it's put away (hidden: picked
+			// up, its prop left where it was)
+			if (CHRRACE(chr) == RACE_EYESPY && ((chr->chrflags & CHRCFLAG_HIDDEN)
+						|| (platform->obj && platform->obj->type == OBJTYPE_ESCASTEP))) {
+				propnumptr++;
+				continue;
+			}
+
+#endif
+
 #ifdef PD_PHYSICS
 			// MOD: ragdoll physics - a body is carried by the physics lift
 			// (ragdollCarryOnLift). Moving its prop here also moved its death
@@ -8500,6 +8712,14 @@ void liftTick(struct prop *prop)
 	lift->prevpos.x = prop->pos.x;
 	lift->prevpos.y = prop->pos.y;
 	lift->prevpos.z = prop->pos.z;
+
+#ifndef PLATFORM_N64
+	// MOD: combat simulator extras - Auto Lifts (Perfect Dark Kai): never left waiting to be
+	// called, so the idle code below keeps sending it on to its next stop
+	if (mpextrasAutoLifts()) {
+		obj->flags &= ~(OBJFLAG_DEACTIVATED | OBJFLAG_LIFT_TRIGGERDISABLE);
+	}
+#endif
 
 #ifndef PLATFORM_N64
 	liftResumeSilentStart(prop);
@@ -9123,7 +9343,7 @@ void autogunTick(struct prop *prop)
 				}
 
 				if (g_Vars.normmplayerisrunning) {
-					ownerplayernum = (obj->hidden & 0xf0000000) >> 28;
+					ownerplayernum = OBJOWNER(obj);
 
 					if (autogun->nextchrtest == ownerplayernum) {
 						continue;
@@ -9580,7 +9800,7 @@ void autogunTickShoot(struct prop *autogunprop)
 				struct gset gset = { WEAPON_RCP45, 0, 0, FUNC_PRIMARY };
 				struct prop *ownerprop = NULL;
 				struct chrdata *ownerchr = NULL;
-				s32 ownerplayernum = (obj->hidden & 0xf0000000) >> 28;
+				s32 ownerplayernum = OBJOWNER(obj);
 
 				if (g_Vars.normmplayerisrunning) {
 					// Multiplayer - it must be a laptop gun
@@ -9693,7 +9913,7 @@ void autogunTickShoot(struct prop *autogunprop)
 							if (fireleft || fireright) {
 								bgunPlayPropHitSound(&gset, hitprop, -1);
 
-								if (hitchr->model && chrGetShield(hitchr) > 0.0f) {
+								if (hitchr->model && chrGetShield(hitchr) > 0.0f && !CHRARMOUR(hitchr)) { // MOD: mods - (armour: no shield)
 									chrCalculateShieldHit(hitchr, &hitpos, &dir, &hitnode, &hitpart, &hitmodel, &hitside);
 								}
 
@@ -11558,7 +11778,12 @@ u32 objTick(struct prop *prop)
 				shield->amount = shield->initialamount;
 			}
 
+#ifndef PLATFORM_N64
+			// MOD: item respawn time - unless Respawn Sound is off (the setup's)
+			if (!silent && mpextrasRespawnSoundWanted()) {
+#else
 			if (!silent) {
+#endif
 				// Play respawn sound
 				psCreate(NULL, prop, SFX_REGEN, -1,
 						-1, 0, 0, PSTYPE_NONE, 0, -1, 0, -1, -1, -1, -1);
@@ -12054,7 +12279,7 @@ s32 objTickPlayer(struct prop *prop)
 
 	if (obj->hidden & OBJHFLAG_DAMAGEFORBOUNCE) {
 		obj->hidden &= ~OBJHFLAG_DAMAGEFORBOUNCE;
-		objDamage(obj, RANDOMFRAC() * 4.0f + 2.0f, &prop->pos, WEAPON_NONE, (obj->hidden & 0xf0000000) >> 28);
+		objDamage(obj, RANDOMFRAC() * 4.0f + 2.0f, &prop->pos, WEAPON_NONE, OBJOWNER(obj));
 	}
 
 	if (fulltick) {
@@ -12672,6 +12897,65 @@ u32 var8006aae4[] = {
 	tvcmd_pause(20),
 	tvcmd_restart(),
 };
+
+#ifdef PD_MODS
+// MOD: mods - the tv screens' command lists, for the ROM patch mods that change them
+// (the picture a monitor shows: port/src/modromdata.c)
+struct modu32array g_ModTvCmdlists[] = {
+	{ g_TvCmdlist00, ARRAYCOUNT(g_TvCmdlist00) },
+	{ g_TvCmdlist01, ARRAYCOUNT(g_TvCmdlist01) },
+	{ g_TvCmdlist02, ARRAYCOUNT(g_TvCmdlist02) },
+	{ g_TvCmdlist03, ARRAYCOUNT(g_TvCmdlist03) },
+	{ g_TvCmdlist15, ARRAYCOUNT(g_TvCmdlist15) },
+	{ g_TvCmdlist04, ARRAYCOUNT(g_TvCmdlist04) },
+	{ g_TvCmdlist05, ARRAYCOUNT(g_TvCmdlist05) },
+	{ g_TvCmdlist06, ARRAYCOUNT(g_TvCmdlist06) },
+	{ g_TvCmdlist07, ARRAYCOUNT(g_TvCmdlist07) },
+	{ g_TvCmdlist08, ARRAYCOUNT(g_TvCmdlist08) },
+	{ g_TvCmdlist0F, ARRAYCOUNT(g_TvCmdlist0F) },
+	{ g_TvCmdlist10, ARRAYCOUNT(g_TvCmdlist10) },
+	{ g_TvCmdlist11, ARRAYCOUNT(g_TvCmdlist11) },
+	{ g_TvCmdlist12, ARRAYCOUNT(g_TvCmdlist12) },
+	{ g_TvCmdlist13, ARRAYCOUNT(g_TvCmdlist13) },
+	{ g_TvCmdlist16, ARRAYCOUNT(g_TvCmdlist16) },
+	{ g_TvCmdlist17, ARRAYCOUNT(g_TvCmdlist17) },
+	{ g_TvCmdlist18, ARRAYCOUNT(g_TvCmdlist18) },
+	{ g_TvCmdlist19, ARRAYCOUNT(g_TvCmdlist19) },
+	{ g_TvCmdlist1A, ARRAYCOUNT(g_TvCmdlist1A) },
+	{ g_TvCmdlist1B, ARRAYCOUNT(g_TvCmdlist1B) },
+	{ g_TvCmdlist1C, ARRAYCOUNT(g_TvCmdlist1C) },
+	{ g_TvCmdlist24, ARRAYCOUNT(g_TvCmdlist24) },
+	{ g_TvCmdlist1D, ARRAYCOUNT(g_TvCmdlist1D) },
+	{ var8006a4dc, ARRAYCOUNT(var8006a4dc) },
+	{ var8006a52c, ARRAYCOUNT(var8006a52c) },
+	{ var8006a57c, ARRAYCOUNT(var8006a57c) },
+	{ var8006a5cc, ARRAYCOUNT(var8006a5cc) },
+	{ var8006a5fc, ARRAYCOUNT(var8006a5fc) },
+	{ var8006a65c, ARRAYCOUNT(var8006a65c) },
+	{ g_TvCmdlist25, ARRAYCOUNT(g_TvCmdlist25) },
+	{ g_TvCmdlist26, ARRAYCOUNT(g_TvCmdlist26) },
+	{ g_TvCmdlist27, ARRAYCOUNT(g_TvCmdlist27) },
+	{ g_TvCmdlist28, ARRAYCOUNT(g_TvCmdlist28) },
+	{ g_TvCmdlist29, ARRAYCOUNT(g_TvCmdlist29) },
+	{ g_TvCmdlist2A, ARRAYCOUNT(g_TvCmdlist2A) },
+	{ g_TvCmdlist2B, ARRAYCOUNT(g_TvCmdlist2B) },
+	{ g_TvCmdlist2C, ARRAYCOUNT(g_TvCmdlist2C) },
+	{ g_TvCmdlist2D, ARRAYCOUNT(g_TvCmdlist2D) },
+	{ g_TvCmdlist2E, ARRAYCOUNT(g_TvCmdlist2E) },
+	{ g_TvCmdlist2F, ARRAYCOUNT(g_TvCmdlist2F) },
+	{ g_TvCmdlist30, ARRAYCOUNT(g_TvCmdlist30) },
+	{ g_TvCmdlist31, ARRAYCOUNT(g_TvCmdlist31) },
+	{ g_TvCmdlist32, ARRAYCOUNT(g_TvCmdlist32) },
+	{ g_TvCmdlist33, ARRAYCOUNT(g_TvCmdlist33) },
+	{ g_TvCmdlist34, ARRAYCOUNT(g_TvCmdlist34) },
+	{ g_TvCmdlist35, ARRAYCOUNT(g_TvCmdlist35) },
+	{ g_TvCmdlist36, ARRAYCOUNT(g_TvCmdlist36) },
+	{ g_TvCmdlist14, ARRAYCOUNT(g_TvCmdlist14) },
+	{ var8006aaa0, ARRAYCOUNT(var8006aaa0) },
+	{ var8006aae4, ARRAYCOUNT(var8006aae4) },
+	{ NULL, 0 },
+};
+#endif
 
 void tvscreenSetImageByNum(struct tvscreen *screen, s32 imagenum)
 {
@@ -14185,9 +14469,22 @@ void objRenderProp(struct prop *prop, struct modelrenderdata *renderdata, bool x
 			gSPMatrix(gdl++, camGetOrthogonalMtxL(), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_PROJECTION);
 		}
 
+#ifndef PLATFORM_N64
+		// MOD: object decals - its pixels marked for its decals (wallhitRenderPropHits)
+		if (obj->hidden2 & (OBJH2FLAG_HASOPA << xlupass)) {
+			gSPPropMaskEXT(gdl++, G_PROPMASK_MARK);
+		}
+#endif
+
 		renderdata->gdl = gdl;
 		modelRender(renderdata, model);
 		gdl = renderdata->gdl;
+
+#ifndef PLATFORM_N64
+		if (obj->hidden2 & (OBJH2FLAG_HASOPA << xlupass)) {
+			gSPPropMaskEXT(gdl++, G_PROPMASK_OFF);
+		}
+#endif
 
 		if (obj->type == OBJTYPE_DOOR) {
 			gSPClearGeometryMode(gdl++, G_CULL_BOTH);
@@ -14289,6 +14586,22 @@ Gfx *gfxRenderRadialShadow(Gfx *gdl, f32 x, f32 y, f32 z, f32 angle, f32 radius,
 	}
 
 	gSPSetGeometryMode(gdl++, G_CULL_BACK);
+
+#ifndef PLATFORM_N64
+	// MOD: shadow conforming - laid on the floors under it (stairs, slopes: port/src/decalclip.c)
+	{
+		extern s32 decalClipShadow(Gfx **gdlptr, Mtxf *local2world, f32 radius, u32 colour, s32 texw, s32 texh);
+		Mtxf placing;
+
+		pos.y = y; // (it lifts it itself)
+		mtx4LoadYRotationWithTranslation(&pos, angle, &placing);
+
+		if (tconfig && decalClipShadow(&gdl, &placing, radius, colour, tconfig->width, tconfig->height)) {
+			return gdl;
+		}
+	}
+#endif
+
 	gSPMatrix(gdl++, osVirtualToPhysical(mtx), G_MTX_NOPUSH | G_MTX_LOAD | G_MTX_MODELVIEW);
 
 	gSPColor(gdl++, osVirtualToPhysical(colours), 1);
@@ -14353,10 +14666,19 @@ Gfx *objRender(struct prop *prop, Gfx *gdl, bool xlupass)
 
 	if (obj->type != OBJTYPE_TINTEDGLASS) {
 		frac = objCalculateFadeDistOpacityFrac(prop, modelGetEffectiveScale(obj->model));
+#ifdef PD_MODS
+		if (modaioNoPropFade()) {
+			frac = 1.0f; // MOD: All in One - its arenas' props don't fade with distance (as in the mod)
+		}
+#endif
 
 		if (prop->timetoregen > 0 && prop->timetoregen < TICKS(60)) {
 			frac *= (TICKS(60.0f) - prop->timetoregen) * (PAL ? 0.019999999552965f : 0.016666667535901f);
 		}
+
+#ifndef PLATFORM_N64
+		frac *= mpextrasPickupOpacity(prop); // MOD: persistent spawns - see-through while the viewer waits for it
+#endif
 
 		alpha = frac * 255.0f;
 
@@ -14701,7 +15023,19 @@ void objDeform(struct defaultobj *obj, s32 level)
 	obj->realrot[1][1] *= mult;
 	obj->realrot[1][2] *= mult;
 
+#ifndef PLATFORM_N64
+	// MOD: destroyed objects - the squash above keeps the object's base where it
+	// was, but the shift was in the model's units, not the world's: a scaled
+	// object (most are) went too far, sinking into the floor (a computer on a
+	// desk dropped through it, a G5 chair sank to its seat). Scaled as the object.
+	if (axis == 1) {
+		obj->prop->pos.f[axis] += (1.0f - mult) * min * spb0[axis];
+	} else {
+		obj->prop->pos.f[axis] += (1.0f - mult) * min;
+	}
+#else
 	obj->prop->pos.f[axis] += (1.0f - mult) * min;
+#endif
 
 	node = modeldef->rootnode;
 
@@ -14925,7 +15259,7 @@ void objSetDropped(struct prop *prop, u32 droptype)
 			obj->embedment->projectile->droptype = droptype;
 		} else if (obj->hidden & OBJHFLAG_PROJECTILE) {
 			obj->projectile->droptype = droptype;
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 			// MOD: gravity - a guard's grenade throw keeps the original
 			// gravity; anything else dropped is an item
 			if (droptype == DROPTYPE_THROWGRENADE) {
@@ -15388,10 +15722,12 @@ void objFall(struct defaultobj *obj, s32 playernum)
 	} else {
 		obj->hidden &= 0x0fffffff;
 		obj->hidden |= (playernum << 28) & 0xf0000000;
+		OBJSETOWNERHI(obj, playernum); // MOD: 32 simulants - the owner's high bits
 	}
 #else
 	obj->hidden &= 0x0fffffff;
 	obj->hidden |= (playernum << 28) & 0xf0000000;
+	OBJSETOWNERHI(obj, playernum); // MOD: 32 simulants - the owner's high bits
 #endif
 
 	if ((obj->flags2 & OBJFLAG2_NOFALL) == 0
@@ -15481,7 +15817,13 @@ void objCheckDestroyed(struct defaultobj *obj, struct coord *pos, s32 playernum)
 	if (obj->damage > obj->maxdamage || objGetDestroyedLevel(obj)) {
 		struct prop *prop = obj->prop;
 		struct prop *rootprop = prop;
+#ifdef PD_MODS
+		// MOD: All in One - GoldenEye X's explosions in the All in One Mod's arenas of its kind
+		s16 exptype = modaioGetExplosionType(8 + obj->modelnum, g_PropExplosionTypes[8 + obj->modelnum]);
+		exptype = modloaderGetExplosionType(obj->modelnum, exptype); // MOD: data folder mods - mod.ini [arena] explosion
+#else
 		s16 exptype = g_PropExplosionTypes[8 + obj->modelnum];
+#endif
 		RoomNum rooms[8];
 
 		// If in Deep Sea outro
@@ -15976,10 +16318,12 @@ void func0f085050(struct prop *prop, f32 damage, struct coord *pos, s32 arg3, s3
 	} else {
 		obj->hidden &= 0x0fffffff;
 		obj->hidden |= (playernum << 28) & 0xf0000000;
+		OBJSETOWNERHI(obj, playernum); // MOD: 32 simulants - the owner's high bits
 	}
 #else
 	obj->hidden &= 0x0fffffff;
 	obj->hidden |= (playernum << 28) & 0xf0000000;
+	OBJSETOWNERHI(obj, playernum); // MOD: 32 simulants - the owner's high bits
 #endif
 
 	if ((obj->hidden & OBJHFLAG_HASOWNER) == 0) {
@@ -16075,10 +16419,12 @@ void objDamage(struct defaultobj *obj, f32 damage, struct coord *pos, s32 weapon
 	if (obj->type != OBJTYPE_AUTOGUN || !g_Vars.normmplayerisrunning) {
 		obj->hidden &= 0x0fffffff;
 		obj->hidden |= (playernum << 28) & 0xf0000000;
+		OBJSETOWNERHI(obj, playernum); // MOD: 32 simulants - the owner's high bits
 	}
 #else
 	obj->hidden &= 0x0fffffff;
 	obj->hidden |= (playernum << 28) & 0xf0000000;
+	OBJSETOWNERHI(obj, playernum); // MOD: 32 simulants - the owner's high bits
 #endif
 
 	if (obj->type == OBJTYPE_GASBOTTLE && objGetDestroyedLevel(obj) == 1) {
@@ -16124,6 +16470,24 @@ void objDamage(struct defaultobj *obj, f32 damage, struct coord *pos, s32 weapon
 					weapon->timer240 = 0;
 				}
 			}
+#ifdef PD_MODS
+			// MOD: mods - another game's grenade or mine lying there (dropped, not primed: its own
+			// weapon number, which no fuse handles): shot, it goes off at once, as the game's
+			else if (modweaponIsExtra(weapon->weaponnum)
+					&& (WEAPONKIND(weapon->weaponnum) == WEAPON_GRENADE
+						|| WEAPONKIND(weapon->weaponnum) == WEAPON_TIMEDMINE
+						|| WEAPONKIND(weapon->weaponnum) == WEAPON_REMOTEMINE
+						|| WEAPONKIND(weapon->weaponnum) == WEAPON_PROXIMITYMINE)
+					&& !(obj->hidden & OBJHFLAG_DELETING)) {
+				// (with every explosion slot in use it stays, as the game's do until theirs goes off,
+				// instead of vanishing without one)
+				if (propExplode(obj->prop, (obj->flags2 & OBJFLAG2_WEAPON_HUGEEXP) ? EXPLOSIONTYPE_HUGE17 : EXPLOSIONTYPE_ROCKET)) {
+					sysLogPrintf(LOG_NOTE, "MODS: weapon %d (a %d) lying there was shot: it goes off", weapon->weaponnum, WEAPONKIND(weapon->weaponnum));
+					obj->hidden |= OBJHFLAG_DELETING;
+					weapon->timer240 = -1;
+				}
+			}
+#endif
 
 			return;
 		}
@@ -16408,7 +16772,12 @@ void func0f0859a0(struct prop *prop, struct shotdata *shotdata)
 					model, isnotglass && shotdata->gset.weaponnum != WEAPON_FARSIGHT,
 					(obj->flags2 & OBJFLAG2_BULLETPROOF)
 						&& shotdata->gset.weaponnum != WEAPON_DY357MAGNUM
-						&& shotdata->gset.weaponnum != WEAPON_FARSIGHT,
+						&& shotdata->gset.weaponnum != WEAPON_FARSIGHT
+#ifdef PD_MODS
+						// MOD: mods - another game's weapons that its code lets through (GoldenEye X's Cougar Magnum and Silver PP7)
+						&& !modweaponHasBehaviour(shotdata->gset.weaponnum, MWB_BULLETPROOF)
+#endif
+						,
 					&sp7c, &sp70);
 		}
 	}
@@ -16420,6 +16789,14 @@ void objTestHit(struct prop *prop, struct shotdata *shotdata)
 	struct defaultobj *obj = prop->obj;
 	struct model *model = obj->model;
 	struct modelrodata_bbox *bbox = objFindBboxRodata(obj);
+
+#ifndef PLATFORM_N64
+	// MOD: persistent spawns - an item the shooting player took (see-through for them) takes
+	// none of their shots; the others' still hit it and knock it about
+	if (mpextrasPickupCoolingDown(prop, g_Vars.currentplayer->prop->chr)) {
+		return;
+	}
+#endif
 
 	if ((prop->flags & PROPFLAG_ONTHISSCREENTHISTICK)
 			&& (obj->hidden & OBJHFLAG_00001000) == 0
@@ -16537,7 +16914,7 @@ void objHit(struct shotdata *shotdata, struct hit *hit)
 	if (!ismeleefunc
 			&& hit->hitthing.texturenum != 10000
 			&& shotdata->gset.weaponnum != WEAPON_UNARMED
-			&& shotdata->gset.weaponnum != WEAPON_LASER
+			&& WEAPONKIND(shotdata->gset.weaponnum) != WEAPON_LASER
 			&& shotdata->gset.weaponnum != WEAPON_TRANQUILIZER
 			&& shotdata->gset.weaponnum != WEAPON_FARSIGHT) {
 		if (!hit->slowsbullet) {
@@ -16923,8 +17300,27 @@ bool propobjInteract(struct prop *prop)
 
 			if (playernum >= 0 && laptop == &g_ThrownLaptops[playernum]) {
 				obj->hidden |= OBJHFLAG_DELETING;
+#ifndef PLATFORM_N64
+				// MOD: dual wielded deploys - Laptop Guns dual wielded (Classic Weapons All): the
+				// deployed one picked up while the other is still held is the second one again
+				// (it went for nothing: the one held was already in the inventory)
+				if (weaponHasFlag(WEAPON_LAPTOPGUN, WEAPONFLAG_DUALWIELD)
+						&& invHasSingleWeaponExcAllGuns(WEAPON_LAPTOPGUN)
+						&& !invHasDoubleWeaponExcAllGuns(WEAPON_LAPTOPGUN, WEAPON_LAPTOPGUN)) {
+					invGiveDoubleWeapon(WEAPON_LAPTOPGUN, WEAPON_LAPTOPGUN);
+					currentPlayerQueuePickupWeaponHudmsg(WEAPON_LAPTOPGUN, true);
+
+					// (held: the second one comes up in the other hand straight away)
+					if (bgunGetWeaponNum(HAND_RIGHT) == WEAPON_LAPTOPGUN && bgunGetWeaponNum(HAND_LEFT) == WEAPON_NONE) {
+						bgunEquipWeapon2(HAND_LEFT, WEAPON_LAPTOPGUN);
+					}
+					sysLogPrintf(LOG_NOTE, "GUN: player %d picked up their deployed Laptop Gun: the second one", g_Vars.currentplayernum);
+				} else
+#endif
+				{
 				invGiveSingleWeapon(WEAPON_LAPTOPGUN);
 				currentPlayerQueuePickupWeaponHudmsg(WEAPON_LAPTOPGUN, false);
+				}
 				weaponPlayPickupSound(WEAPON_LAPTOPGUN);
 
 				if (laptop->ammoquantity > 0 && laptop->ammoquantity != 255) {
@@ -17041,7 +17437,7 @@ void ammotypeGetPickedUpText(char *dst)
 }
 #endif
 
-#if VERSION >= VERSION_PAL_BETA
+#if VERSION >= VERSION_PAL_BETA || defined(MODLANG)
 struct nameinfo {
 	s32 id;
 	u16 singulartext;
@@ -17065,7 +17461,16 @@ struct nameinfo *func0f087888pf(s32 id, struct nameinfo *info)
 }
 #endif
 
-#if VERSION >= VERSION_PAL_BETA
+#if VERSION >= VERSION_PAL_BETA || defined(MODLANG)
+// MOD: languages - in the NTSC build too, for the PAL ROM's languages: the PAL
+// version's pickup messages, with its text IDs (its numbers) and its texts
+#ifdef MODLANG
+#define PALTEXT(id) PALTEXT_##id
+#define PALLANGGET(id) modjpnText(modlangGetPalNative(id)) // (a mod's English name translated: modjpn.c)
+#else
+#define PALTEXT(id) id
+#define PALLANGGET(id) langGet(id)
+#endif
 
 #define DETERMINER_A     1
 #define DETERMINER_AN    2
@@ -17078,132 +17483,151 @@ struct nameinfo *func0f087888pf(s32 id, struct nameinfo *info)
 #define DETERMINER_YOUR  9
 
 struct nameinfo var8006a944pf[] = {
-#if VERSION >= VERSION_PAL_FINAL
-	{ 999,                   L_PROPOBJ_009, L_PROPOBJ_073, { DETERMINER_A,        DETERMINER_A,     DETERMINER_SOME6,    0,                   DETERMINER_SOME7    } },
+#if VERSION >= VERSION_PAL_FINAL || defined(MODLANG)
+	{ 999,                   PALTEXT(L_PROPOBJ_009), PALTEXT(L_PROPOBJ_073), { DETERMINER_A,        DETERMINER_A,     DETERMINER_SOME6,    0,                   DETERMINER_SOME7    } },
 #else
-	{ 999,                   L_PROPOBJ_009, L_PROPOBJ_073, { DETERMINER_A,        DETERMINER_A,     DETERMINER_SOME6,    0,                   DETERMINER_SOME6    } },
+	{ 999,                   PALTEXT(L_PROPOBJ_009), PALTEXT(L_PROPOBJ_073), { DETERMINER_A,        DETERMINER_A,     DETERMINER_SOME6,    0,                   DETERMINER_SOME6    } },
 #endif
-	{ AMMOTYPE_KNIFE,        L_PROPOBJ_020, L_PROPOBJ_021, { DETERMINER_A,        DETERMINER_A,     DETERMINER_A,        DETERMINER_A,        DETERMINER_A        } },
-	{ AMMOTYPE_CROSSBOW,     L_PROPOBJ_045, L_PROPOBJ_068, { DETERMINER_A,        DETERMINER_A,     DETERMINER_A,        DETERMINER_AN,       DETERMINER_A        } },
-	{ AMMOTYPE_SHOTGUN,      L_PROPOBJ_010, L_PROPOBJ_074, { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_A,        DETERMINER_AN       } },
-	{ AMMOTYPE_FARSIGHT,     L_PROPOBJ_046, L_PROPOBJ_069, { DETERMINER_AN,       DETERMINER_A,     DETERMINER_AN,       DETERMINER_A,        DETERMINER_A        } },
-	{ AMMOTYPE_GRENADE,      L_PROPOBJ_013, L_PROPOBJ_077, { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_AN,       DETERMINER_AN       } },
-	{ AMMOTYPE_ROCKET,       L_PROPOBJ_015, L_PROPOBJ_079, { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_A,        DETERMINER_A        } },
-	{ AMMOTYPE_MAGNUM,       L_PROPOBJ_011, L_PROPOBJ_075, { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_AN,       DETERMINER_AN       } },
-	{ AMMOTYPE_DEVASTATOR,   L_PROPOBJ_014, L_PROPOBJ_078, { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_A,        DETERMINER_AN       } },
-	{ AMMOTYPE_REMOTE_MINE,  L_PROPOBJ_017, L_PROPOBJ_081, { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_AN,       DETERMINER_AN       } },
-	{ AMMOTYPE_PROXY_MINE,   L_PROPOBJ_018, L_PROPOBJ_082, { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_AN,       DETERMINER_AN       } },
-	{ AMMOTYPE_TIMED_MINE,   L_PROPOBJ_019, L_PROPOBJ_083, { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_AN,       DETERMINER_AN       } },
-#if VERSION >= VERSION_PAL_FINAL
-	{ AMMOTYPE_REAPER,       L_PROPOBJ_047, L_PROPOBJ_070, { DETERMINER_A,        DETERMINER_A,     DETERMINER_SOME6,    0,                   DETERMINER_SOME7    } },
+	{ AMMOTYPE_KNIFE,        PALTEXT(L_PROPOBJ_020), PALTEXT(L_PROPOBJ_021), { DETERMINER_A,        DETERMINER_A,     DETERMINER_A,        DETERMINER_A,        DETERMINER_A        } },
+	{ AMMOTYPE_CROSSBOW,     PALTEXT(L_PROPOBJ_045), PALTEXT(L_PROPOBJ_068), { DETERMINER_A,        DETERMINER_A,     DETERMINER_A,        DETERMINER_AN,       DETERMINER_A        } },
+	{ AMMOTYPE_SHOTGUN,      PALTEXT(L_PROPOBJ_010), PALTEXT(L_PROPOBJ_074), { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_A,        DETERMINER_AN       } },
+	{ AMMOTYPE_FARSIGHT,     PALTEXT(L_PROPOBJ_046), PALTEXT(L_PROPOBJ_069), { DETERMINER_AN,       DETERMINER_A,     DETERMINER_AN,       DETERMINER_A,        DETERMINER_A        } },
+	{ AMMOTYPE_GRENADE,      PALTEXT(L_PROPOBJ_013), PALTEXT(L_PROPOBJ_077), { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_AN,       DETERMINER_AN       } },
+	{ AMMOTYPE_ROCKET,       PALTEXT(L_PROPOBJ_015), PALTEXT(L_PROPOBJ_079), { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_A,        DETERMINER_A        } },
+	{ AMMOTYPE_MAGNUM,       PALTEXT(L_PROPOBJ_011), PALTEXT(L_PROPOBJ_075), { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_AN,       DETERMINER_AN       } },
+	{ AMMOTYPE_DEVASTATOR,   PALTEXT(L_PROPOBJ_014), PALTEXT(L_PROPOBJ_078), { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_A,        DETERMINER_AN       } },
+	{ AMMOTYPE_REMOTE_MINE,  PALTEXT(L_PROPOBJ_017), PALTEXT(L_PROPOBJ_081), { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_AN,       DETERMINER_AN       } },
+	{ AMMOTYPE_PROXY_MINE,   PALTEXT(L_PROPOBJ_018), PALTEXT(L_PROPOBJ_082), { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_AN,       DETERMINER_AN       } },
+	{ AMMOTYPE_TIMED_MINE,   PALTEXT(L_PROPOBJ_019), PALTEXT(L_PROPOBJ_083), { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_AN,       DETERMINER_AN       } },
+#if VERSION >= VERSION_PAL_FINAL || defined(MODLANG)
+	{ AMMOTYPE_REAPER,       PALTEXT(L_PROPOBJ_047), PALTEXT(L_PROPOBJ_070), { DETERMINER_A,        DETERMINER_A,     DETERMINER_SOME6,    0,                   DETERMINER_SOME7    } },
 #else
-	{ AMMOTYPE_REAPER,       L_PROPOBJ_047, L_PROPOBJ_070, { DETERMINER_A,        DETERMINER_A,     DETERMINER_SOME6,    0,                   0                   } },
+	{ AMMOTYPE_REAPER,       PALTEXT(L_PROPOBJ_047), PALTEXT(L_PROPOBJ_070), { DETERMINER_A,        DETERMINER_A,     DETERMINER_SOME6,    0,                   0                   } },
 #endif
-	{ AMMOTYPE_HOMINGROCKET, L_PROPOBJ_016, L_PROPOBJ_080, { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_A,        DETERMINER_A        } },
-	{ AMMOTYPE_DART,         L_PROPOBJ_025, L_PROPOBJ_084, { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_A,        DETERMINER_AN       } },
-	{ AMMOTYPE_NBOMB,        L_PROPOBJ_026, L_PROPOBJ_085, { DETERMINER_AN,       DETERMINER_A,     DETERMINER_AN,       DETERMINER_AN,       DETERMINER_AN       } },
-	{ AMMOTYPE_SEDATIVE,     L_PROPOBJ_027, L_PROPOBJ_086, { DETERMINER_SOME5,    DETERMINER_SOME5, DETERMINER_A,        DETERMINER_SOME5,    DETERMINER_SOME5    } },
-	{ AMMOTYPE_PSYCHOSIS,    L_PROPOBJ_027, L_PROPOBJ_086, { DETERMINER_SOME5,    DETERMINER_SOME5, DETERMINER_A,        DETERMINER_SOME5,    DETERMINER_SOME5    } },
-	{ AMMOTYPE_CLOAK,        L_PROPOBJ_048, L_PROPOBJ_071, { DETERMINER_A | 0x80, DETERMINER_A,     DETERMINER_A | 0x80, DETERMINER_A | 0x80, DETERMINER_A | 0x80 } },
-	{ AMMOTYPE_BOOST,        L_PROPOBJ_049, L_PROPOBJ_072, { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_A,        DETERMINER_AN       } },
+	{ AMMOTYPE_HOMINGROCKET, PALTEXT(L_PROPOBJ_016), PALTEXT(L_PROPOBJ_080), { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_A,        DETERMINER_A        } },
+	{ AMMOTYPE_DART,         PALTEXT(L_PROPOBJ_025), PALTEXT(L_PROPOBJ_084), { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_A,        DETERMINER_AN       } },
+	{ AMMOTYPE_NBOMB,        PALTEXT(L_PROPOBJ_026), PALTEXT(L_PROPOBJ_085), { DETERMINER_AN,       DETERMINER_A,     DETERMINER_AN,       DETERMINER_AN,       DETERMINER_AN       } },
+	{ AMMOTYPE_SEDATIVE,     PALTEXT(L_PROPOBJ_027), PALTEXT(L_PROPOBJ_086), { DETERMINER_SOME5,    DETERMINER_SOME5, DETERMINER_A,        DETERMINER_SOME5,    DETERMINER_SOME5    } },
+	{ AMMOTYPE_PSYCHOSIS,    PALTEXT(L_PROPOBJ_027), PALTEXT(L_PROPOBJ_086), { DETERMINER_SOME5,    DETERMINER_SOME5, DETERMINER_A,        DETERMINER_SOME5,    DETERMINER_SOME5    } },
+	{ AMMOTYPE_CLOAK,        PALTEXT(L_PROPOBJ_048), PALTEXT(L_PROPOBJ_071), { DETERMINER_A | 0x80, DETERMINER_A,     DETERMINER_A | 0x80, DETERMINER_A | 0x80, DETERMINER_A | 0x80 } },
+	{ AMMOTYPE_BOOST,        PALTEXT(L_PROPOBJ_049), PALTEXT(L_PROPOBJ_072), { DETERMINER_A,        DETERMINER_A,     DETERMINER_AN,       DETERMINER_A,        DETERMINER_AN       } },
 	{ 0 },
 };
 
 struct nameinfo var8006aa94pf[] = {
-	{ WEAPON_FALCON2,          L_GUN_007, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_FALCON2_SILENCER, L_GUN_008, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_FALCON2_SCOPE,    L_GUN_009, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_MAGSEC4,          L_GUN_010, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_MAULER,           L_GUN_011, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_PHOENIX,          L_GUN_014, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_DY357MAGNUM,      L_GUN_012, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_DY357LX,          L_GUN_013, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_CMP150,           L_GUN_015, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN    } },
-	{ WEAPON_CYCLONE,          L_GUN_020, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_CALLISTO,         L_GUN_023, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_RCP120,           L_GUN_022, 0,         { DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_LAPTOPGUN,        L_GUN_024, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN    } },
-	{ WEAPON_DRAGON,           L_GUN_017, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_K7AVENGER,        L_GUN_019, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN    } },
-	{ WEAPON_AR34,             L_GUN_016, 0,         { DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_THE   } },
-	{ WEAPON_SUPERDRAGON,      L_GUN_018, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_SHOTGUN,          L_GUN_025, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_REAPER,           L_GUN_026, 0,         { DETERMINER_THE,   DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A     } },
-	{ WEAPON_SNIPERRIFLE,      L_GUN_032, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
-	{ WEAPON_FARSIGHT,         L_GUN_031, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN    } },
-	{ WEAPON_DEVASTATOR,       L_GUN_028, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
-	{ WEAPON_ROCKETLAUNCHER,   L_GUN_027, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
-	{ WEAPON_SLAYER,           L_GUN_029, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
-	{ WEAPON_COMBATKNIFE,      L_GUN_035, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
-	{ WEAPON_CROSSBOW,         L_GUN_033, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_TRANQUILIZER,     L_GUN_034, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
-	{ WEAPON_LASER,            L_GUN_047, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
-	{ WEAPON_GRENADE,          L_GUN_036, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_NBOMB,            L_GUN_037, 0,         { DETERMINER_AN,    DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_TIMEDMINE,        L_GUN_038, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_PROXIMITYMINE,    L_GUN_039, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_REMOTEMINE,       L_GUN_040, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_COMBATBOOST,      L_GUN_074, L_GUN_242, { DETERMINER_SOME5, DETERMINER_SOME5, DETERMINER_SOME5, DETERMINER_SOME5, DETERMINER_SOME5 } },
-	{ WEAPON_PP9I,             L_GUN_050, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_CC13,             L_GUN_051, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_KL01313,          L_GUN_052, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_KF7SPECIAL,       L_GUN_053, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_ZZT,              L_GUN_054, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_DMC,              L_GUN_055, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN    } },
-	{ WEAPON_AR53,             L_GUN_056, 0,         { DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_THE   } },
-	{ WEAPON_RCP45,            L_GUN_057, 0,         { DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_PSYCHOSISGUN,     L_GUN_049, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_NIGHTVISION,      L_GUN_059, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    0,                0                } },
-	{ WEAPON_EYESPY,           L_GUN_060, 0,         { DETERMINER_YOUR,  DETERMINER_A,     DETERMINER_YOUR,  DETERMINER_YOUR,  DETERMINER_YOUR  } },
-	{ 998,                     L_GUN_061, 0,         { DETERMINER_YOUR,  DETERMINER_A,     DETERMINER_YOUR,  DETERMINER_YOUR,  DETERMINER_YOUR  } },
-	{ 997,                     L_GUN_062, 0,         { DETERMINER_YOUR,  DETERMINER_A,     DETERMINER_YOUR,  DETERMINER_YOUR,  DETERMINER_YOUR  } },
-	{ WEAPON_XRAYSCANNER,      L_GUN_065, 0,         { DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_4     } },
-	{ WEAPON_IRSCANNER,        L_GUN_069, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_4     } },
-	{ WEAPON_CLOAKINGDEVICE,   L_GUN_073, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
-	{ WEAPON_HORIZONSCANNER,   L_GUN_076, 0,         { DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
-	{ WEAPON_ECMMINE,          L_GUN_041, 0,         { DETERMINER_AN,    DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_DATAUPLINK,       L_GUN_075, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
-	{ WEAPON_RTRACKER,         L_GUN_070, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
-	{ WEAPON_PRESIDENTSCANNER, L_GUN_219, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
-	{ WEAPON_DOORDECODER,      L_GUN_063, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
-	{ WEAPON_AUTOSURGEON,      L_GUN_220, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                DETERMINER_A     } },
-	{ WEAPON_EXPLOSIVES,       L_GUN_064, 0,         { DETERMINER_SOME5, DETERMINER_SOME5, DETERMINER_SOME5, DETERMINER_THE,   0                } },
-	{ WEAPON_SKEDARBOMB,       L_GUN_221, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
-	{ WEAPON_COMMSRIDER,       L_GUN_222, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
-	{ WEAPON_TRACERBUG,        L_GUN_223, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
-	{ WEAPON_TARGETAMPLIFIER,  L_GUN_224, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
-	{ WEAPON_DISGUISE40,       L_GUN_043, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
-	{ WEAPON_DISGUISE41,       L_GUN_043, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
-	{ WEAPON_FLIGHTPLANS,      L_GUN_225, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
-	{ WEAPON_RESEARCHTAPE,     L_GUN_226, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
-	{ WEAPON_BACKUPDISK,       L_GUN_227, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
-	{ WEAPON_KEYCARD45,        L_GUN_228, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
-	{ WEAPON_KEYCARD46,        L_GUN_228, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
-	{ WEAPON_KEYCARD47,        L_GUN_228, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
-	{ WEAPON_KEYCARD48,        L_GUN_228, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
-	{ WEAPON_KEYCARD49,        L_GUN_228, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
-	{ WEAPON_KEYCARD4A,        L_GUN_228, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
-	{ WEAPON_KEYCARD4B,        L_GUN_228, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
-	{ WEAPON_KEYCARD4C,        L_GUN_228, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
-	{ WEAPON_SUITCASE,         L_GUN_067, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_BRIEFCASE,        L_GUN_229, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A,     DETERMINER_AN    } },
-	{ WEAPON_SHIELDTECHITEM,   L_GUN_240, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_SOME5, 0,                0                } },
-	{ WEAPON_NECKLACE,         L_GUN_230, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
-	{ WEAPON_SUICIDEPILL,      L_GUN_072, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
-	{ WEAPON_ROCKET,           L_GUN_044, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A,     DETERMINER_A     } },
-	{ WEAPON_HOMINGROCKET,     L_GUN_045, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A,     DETERMINER_A     } },
-	{ WEAPON_GRENADEROUND,     L_GUN_046, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A,     DETERMINER_AN    } },
-	{ WEAPON_BOLT,             L_GUN_048, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A     } },
-	{ WEAPON_BRIEFCASE2,       L_GUN_071, 0,         { DETERMINER_THE,   DETERMINER_A,     DETERMINER_AN,    DETERMINER_A,     DETERMINER_AN    } },
-	{ WEAPON_SKROCKET,         L_GUN_044, 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A,     DETERMINER_AN    } },
+	{ WEAPON_FALCON2,          PALTEXT(L_GUN_007), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_FALCON2_SILENCER, PALTEXT(L_GUN_008), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_FALCON2_SCOPE,    PALTEXT(L_GUN_009), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_MAGSEC4,          PALTEXT(L_GUN_010), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_MAULER,           PALTEXT(L_GUN_011), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_PHOENIX,          PALTEXT(L_GUN_014), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_DY357MAGNUM,      PALTEXT(L_GUN_012), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_DY357LX,          PALTEXT(L_GUN_013), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_CMP150,           PALTEXT(L_GUN_015), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN    } },
+	{ WEAPON_CYCLONE,          PALTEXT(L_GUN_020), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_CALLISTO,         PALTEXT(L_GUN_023), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_RCP120,           PALTEXT(L_GUN_022), 0,         { DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_LAPTOPGUN,        PALTEXT(L_GUN_024), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN    } },
+	{ WEAPON_DRAGON,           PALTEXT(L_GUN_017), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_K7AVENGER,        PALTEXT(L_GUN_019), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN    } },
+	{ WEAPON_AR34,             PALTEXT(L_GUN_016), 0,         { DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_THE   } },
+	{ WEAPON_SUPERDRAGON,      PALTEXT(L_GUN_018), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_SHOTGUN,          PALTEXT(L_GUN_025), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_REAPER,           PALTEXT(L_GUN_026), 0,         { DETERMINER_THE,   DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A     } },
+	{ WEAPON_SNIPERRIFLE,      PALTEXT(L_GUN_032), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
+	{ WEAPON_FARSIGHT,         PALTEXT(L_GUN_031), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN    } },
+	{ WEAPON_DEVASTATOR,       PALTEXT(L_GUN_028), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
+	{ WEAPON_ROCKETLAUNCHER,   PALTEXT(L_GUN_027), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
+	{ WEAPON_SLAYER,           PALTEXT(L_GUN_029), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
+	{ WEAPON_COMBATKNIFE,      PALTEXT(L_GUN_035), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
+	{ WEAPON_CROSSBOW,         PALTEXT(L_GUN_033), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_TRANQUILIZER,     PALTEXT(L_GUN_034), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
+	{ WEAPON_LASER,            PALTEXT(L_GUN_047), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
+	{ WEAPON_GRENADE,          PALTEXT(L_GUN_036), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_NBOMB,            PALTEXT(L_GUN_037), 0,         { DETERMINER_AN,    DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_TIMEDMINE,        PALTEXT(L_GUN_038), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_PROXIMITYMINE,    PALTEXT(L_GUN_039), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_REMOTEMINE,       PALTEXT(L_GUN_040), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_COMBATBOOST,      PALTEXT(L_GUN_074), PALTEXT(L_GUN_242), { DETERMINER_SOME5, DETERMINER_SOME5, DETERMINER_SOME5, DETERMINER_SOME5, DETERMINER_SOME5 } },
+	{ WEAPON_PP9I,             PALTEXT(L_GUN_050), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_CC13,             PALTEXT(L_GUN_051), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_KL01313,          PALTEXT(L_GUN_052), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_KF7SPECIAL,       PALTEXT(L_GUN_053), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_ZZT,              PALTEXT(L_GUN_054), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_DMC,              PALTEXT(L_GUN_055), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN    } },
+	{ WEAPON_AR53,             PALTEXT(L_GUN_056), 0,         { DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_THE   } },
+	{ WEAPON_RCP45,            PALTEXT(L_GUN_057), 0,         { DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_PSYCHOSISGUN,     PALTEXT(L_GUN_049), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_NIGHTVISION,      PALTEXT(L_GUN_059), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    0,                0                } },
+	{ WEAPON_EYESPY,           PALTEXT(L_GUN_060), 0,         { DETERMINER_YOUR,  DETERMINER_A,     DETERMINER_YOUR,  DETERMINER_YOUR,  DETERMINER_YOUR  } },
+	{ 998,                     PALTEXT(L_GUN_061), 0,         { DETERMINER_YOUR,  DETERMINER_A,     DETERMINER_YOUR,  DETERMINER_YOUR,  DETERMINER_YOUR  } },
+	{ 997,                     PALTEXT(L_GUN_062), 0,         { DETERMINER_YOUR,  DETERMINER_A,     DETERMINER_YOUR,  DETERMINER_YOUR,  DETERMINER_YOUR  } },
+	{ WEAPON_XRAYSCANNER,      PALTEXT(L_GUN_065), 0,         { DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_4     } },
+	{ WEAPON_IRSCANNER,        PALTEXT(L_GUN_069), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_4     } },
+	{ WEAPON_CLOAKINGDEVICE,   PALTEXT(L_GUN_073), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
+	{ WEAPON_HORIZONSCANNER,   PALTEXT(L_GUN_076), 0,         { DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
+	{ WEAPON_ECMMINE,          PALTEXT(L_GUN_041), 0,         { DETERMINER_AN,    DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_DATAUPLINK,       PALTEXT(L_GUN_075), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
+	{ WEAPON_RTRACKER,         PALTEXT(L_GUN_070), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
+	{ WEAPON_PRESIDENTSCANNER, PALTEXT(L_GUN_219), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
+	{ WEAPON_DOORDECODER,      PALTEXT(L_GUN_063), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
+	{ WEAPON_AUTOSURGEON,      PALTEXT(L_GUN_220), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                DETERMINER_A     } },
+	{ WEAPON_EXPLOSIVES,       PALTEXT(L_GUN_064), 0,         { DETERMINER_SOME5, DETERMINER_SOME5, DETERMINER_SOME5, DETERMINER_THE,   0                } },
+	{ WEAPON_SKEDARBOMB,       PALTEXT(L_GUN_221), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
+	{ WEAPON_COMMSRIDER,       PALTEXT(L_GUN_222), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
+	{ WEAPON_TRACERBUG,        PALTEXT(L_GUN_223), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
+	{ WEAPON_TARGETAMPLIFIER,  PALTEXT(L_GUN_224), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
+	{ WEAPON_DISGUISE40,       PALTEXT(L_GUN_043), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
+	{ WEAPON_DISGUISE41,       PALTEXT(L_GUN_043), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A     } },
+	{ WEAPON_FLIGHTPLANS,      PALTEXT(L_GUN_225), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
+	{ WEAPON_RESEARCHTAPE,     PALTEXT(L_GUN_226), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
+	{ WEAPON_BACKUPDISK,       PALTEXT(L_GUN_227), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
+	{ WEAPON_KEYCARD45,        PALTEXT(L_GUN_228), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
+	{ WEAPON_KEYCARD46,        PALTEXT(L_GUN_228), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
+	{ WEAPON_KEYCARD47,        PALTEXT(L_GUN_228), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
+	{ WEAPON_KEYCARD48,        PALTEXT(L_GUN_228), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
+	{ WEAPON_KEYCARD49,        PALTEXT(L_GUN_228), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
+	{ WEAPON_KEYCARD4A,        PALTEXT(L_GUN_228), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
+	{ WEAPON_KEYCARD4B,        PALTEXT(L_GUN_228), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
+	{ WEAPON_KEYCARD4C,        PALTEXT(L_GUN_228), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
+	{ WEAPON_SUITCASE,         PALTEXT(L_GUN_067), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_BRIEFCASE,        PALTEXT(L_GUN_229), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A,     DETERMINER_AN    } },
+	{ WEAPON_SHIELDTECHITEM,   PALTEXT(L_GUN_240), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_SOME5, 0,                0                } },
+	{ WEAPON_NECKLACE,         PALTEXT(L_GUN_230), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     0,                0                } },
+	{ WEAPON_SUICIDEPILL,      PALTEXT(L_GUN_072), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN    } },
+	{ WEAPON_ROCKET,           PALTEXT(L_GUN_044), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A,     DETERMINER_A     } },
+	{ WEAPON_HOMINGROCKET,     PALTEXT(L_GUN_045), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A,     DETERMINER_A     } },
+	{ WEAPON_GRENADEROUND,     PALTEXT(L_GUN_046), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A,     DETERMINER_AN    } },
+	{ WEAPON_BOLT,             PALTEXT(L_GUN_048), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A     } },
+	{ WEAPON_BRIEFCASE2,       PALTEXT(L_GUN_071), 0,         { DETERMINER_THE,   DETERMINER_A,     DETERMINER_AN,    DETERMINER_A,     DETERMINER_AN    } },
+	{ WEAPON_SKROCKET,         PALTEXT(L_GUN_044), 0,         { DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A,     DETERMINER_AN    } },
 	{ 0 },
 };
+
+#ifdef MODLANG
+// The PAL version's language numbers (its tables' columns, g_LanguageId): its
+// files' order, English, German, French, Spanish, Italian (not the MODLANG_*
+// order, nor the LANGUAGE_PAL_* names': its 1 is German, its 2 French...)
+static const u8 g_ModLangPalOrder[MODLANG_NUMLANGS] = {
+	0, // MODLANG_EN
+	2, // MODLANG_FR
+	1, // MODLANG_DE
+	4, // MODLANG_IT
+	3, // MODLANG_ES
+	0, // MODLANG_GB
+};
+#endif
 
 void func0f0878c8pf(char *dst, s32 id, bool plural, bool full, bool dual, struct nameinfo *table)
 {
 	struct nameinfo *info;
 	u8 *ptr;
+#ifdef MODLANG
+	const s32 modlanguage = modlangGetLanguage(); // MOD: languages
+	s32 languageid = (modlanguage >= 0 && modlanguage < MODLANG_NUMLANGS) ? g_ModLangPalOrder[modlanguage] : 0;
+#else
 	s32 languageid = g_LanguageId;
+#endif
 	u16 nametextid = 0;
 	u16 determinertextid = 0;
 	s32 index = 0;
@@ -17281,38 +17705,38 @@ void func0f0878c8pf(char *dst, s32 id, bool plural, bool full, bool dual, struct
 		if (nametextid != 0) {
 			switch (determiner) {
 			case DETERMINER_A:
-				determinertextid = full ? L_PROPOBJ_061 : L_PROPOBJ_060; // "A", "a"
+				determinertextid = full ? PALTEXT(L_PROPOBJ_061) : PALTEXT(L_PROPOBJ_060); // "A", "a"
 				break;
 			case DETERMINER_AN:
-				determinertextid = full ? L_PROPOBJ_063 : L_PROPOBJ_062; // "An", "an"
+				determinertextid = full ? PALTEXT(L_PROPOBJ_063) : PALTEXT(L_PROPOBJ_062); // "An", "an"
 				index = 1;
 				break;
 			case DETERMINER_THE:
-				determinertextid = full ? L_PROPOBJ_065 : L_PROPOBJ_064; // "The", "the"
+				determinertextid = full ? PALTEXT(L_PROPOBJ_065) : PALTEXT(L_PROPOBJ_064); // "The", "the"
 				index = 2;
 				break;
 			case DETERMINER_4:
-				determinertextid = full ? L_PROPOBJ_067 : L_PROPOBJ_066; // "", ""
+				determinertextid = full ? PALTEXT(L_PROPOBJ_067) : PALTEXT(L_PROPOBJ_066); // "", ""
 				index = 3;
 				break;
 			case DETERMINER_SOME5:
-				determinertextid = full ? L_PROPOBJ_053 : L_PROPOBJ_052; // "Some", "some"
+				determinertextid = full ? PALTEXT(L_PROPOBJ_053) : PALTEXT(L_PROPOBJ_052); // "Some", "some"
 				index = 4;
 				break;
 			case DETERMINER_SOME6:
-				determinertextid = full ? L_PROPOBJ_055 : L_PROPOBJ_054; // "Some", "some"
+				determinertextid = full ? PALTEXT(L_PROPOBJ_055) : PALTEXT(L_PROPOBJ_054); // "Some", "some"
 				index = 5;
 				break;
 			case DETERMINER_SOME7:
-				determinertextid = full ? L_PROPOBJ_057 : L_PROPOBJ_056; // "Some", "some"
+				determinertextid = full ? PALTEXT(L_PROPOBJ_057) : PALTEXT(L_PROPOBJ_056); // "Some", "some"
 				index = 6;
 				break;
 			case DETERMINER_8:
-				determinertextid = full ? L_PROPOBJ_059 : L_PROPOBJ_058; // "", ""
+				determinertextid = full ? PALTEXT(L_PROPOBJ_059) : PALTEXT(L_PROPOBJ_058); // "", ""
 				index = 7;
 				break;
 			case DETERMINER_YOUR:
-				determinertextid = full ? L_PROPOBJ_051 : L_PROPOBJ_050; // "Your", "your"
+				determinertextid = full ? PALTEXT(L_PROPOBJ_051) : PALTEXT(L_PROPOBJ_050); // "Your", "your"
 				index = 1;
 				break;
 			}
@@ -17326,9 +17750,9 @@ void func0f0878c8pf(char *dst, s32 id, bool plural, bool full, bool dual, struct
 			}
 
 			if (determinertextid) {
-				sprintf(buffer, "%s%s", langGet(determinertextid), langGet(nametextid));
+				sprintf(buffer, "%s%s", PALLANGGET(determinertextid), PALLANGGET(nametextid));
 			} else {
-				sprintf(buffer, "%s", langGet(nametextid));
+				sprintf(buffer, "%s", PALLANGGET(nametextid));
 			}
 
 			ptr = buffer;
@@ -17341,26 +17765,228 @@ void func0f0878c8pf(char *dst, s32 id, bool plural, bool full, bool dual, struct
 				}
 			}
 
+#ifdef MODLANG
+			// MOD: languages - the name's first letter as the message needs it: capital
+			// when it starts the message ("Munición."), small after Spain's "Recogiste"
+			// (its ammo's names: "Recogiste munición.", not "Recogiste Munición.")
+			if (full) {
+				if (buffer[0] >= 'a' && buffer[0] <= 'z') {
+					buffer[0] -= 'a' - 'A';
+				}
+			} else if (!dual && !determinertextid && table == var8006a944pf && modlanguage == MODLANG_ES) {
+				if (buffer[0] >= 'A' && buffer[0] <= 'Z') {
+					buffer[0] += 'a' - 'A';
+				}
+			}
+#endif
+
 #if VERSION == VERSION_JPN_FINAL
 			// JPN removes the full stops from the format strings
 			if (dual) {
-				sprintf(dst, "%s%s\n", langGet(L_PROPOBJ_008), buffer); // "Double"
+				sprintf(dst, "%s%s\n", PALLANGGET(PALTEXT(L_PROPOBJ_008)), buffer); // "Double"
 			} else if (!full) {
-				sprintf(dst, langGet(L_PROPOBJ_000 + index), buffer); // "Picked up %s.\n"
+				sprintf(dst, PALLANGGET(PALTEXT(L_PROPOBJ_000) + index), buffer); // "Picked up %s.\n"
 			} else {
 				sprintf(dst, "%s\n", buffer);
 			}
 #else
-			if (dual) {
-				sprintf(dst, "%s%s.\n", langGet(L_PROPOBJ_008), buffer); // "Double"
-			} else if (!full) {
-				sprintf(dst, langGet(L_PROPOBJ_000 + index), buffer); // "Picked up %s.\n"
-			} else {
-				sprintf(dst, "%s.\n", buffer);
+#ifdef MODLANG
+			if (g_Jpn) {
+				// MOD: languages - Japanese: as the JPN version (no full stops)
+				if (dual) {
+					sprintf(dst, "%s%s\n", PALLANGGET(PALTEXT(L_PROPOBJ_008)), buffer); // "Double"
+				} else if (!full) {
+					sprintf(dst, PALLANGGET(PALTEXT(L_PROPOBJ_000) + index), buffer); // "Picked up %s.\n"
+				} else {
+					sprintf(dst, "%s\n", buffer);
+				}
+			} else
+#endif
+			{
+				if (dual) {
+					sprintf(dst, "%s%s.\n", PALLANGGET(PALTEXT(L_PROPOBJ_008)), buffer); // "Double"
+				} else if (!full) {
+					sprintf(dst, PALLANGGET(PALTEXT(L_PROPOBJ_000) + index), buffer); // "Picked up %s.\n"
+				} else {
+					sprintf(dst, "%s.\n", buffer);
+				}
 			}
 #endif
 		}
 	}
+}
+#endif
+
+#if defined(MODLANG) && defined(PD_MODS)
+/**
+ * MOD: languages - another game's weapons and ammo (a mod's: GoldenEye X's) in
+ * the PAL ROM's languages: found by their English names, with each language's
+ * determiner as the PAL version's tables have them (EN FR DE IT ES: the
+ * gender of the name in that language), their names translated by modjpn.c's
+ * table, and the message made as func0f0878c8pf makes the game's.
+ */
+struct modpickupname {
+	const char *name;   // the mod's English
+	const char *plural; // the mod's English plural (ammo), NULL: none
+	u8 flags[5];
+};
+
+static const struct modpickupname g_ModPickupNames[] = {
+	{ "PP7 Special Issue",  NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN } },
+	{ "PP7",                NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN } },
+	{ "PP7 (silenced)",     NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN } },
+	{ "DD44 Dostovei",      NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN } },
+	{ "DD44",               NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN } },
+	{ "Klobb",              NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A } },
+	{ "KF7 Soviet",         NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN } },
+	{ "ZMG (9mm)",          NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A } },
+	{ "D5K Deutsche",       NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A } },
+	{ "D5K",                NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A } },
+	{ "D5K (silenced)",     NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A } },
+	{ "Phantom",            NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_A } },
+	{ "AR33 Assault Rifle", NULL,             { DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A } },
+	{ "AR33",               NULL,             { DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A } },
+	{ "RC-P90",             NULL,             { DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN } },
+	{ "Hunting Knife",      NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A } },
+	{ "Knife",              NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A } },
+	{ "Shotgun",            NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN } },
+	{ "Automatic Shotgun",  NULL,             { DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN } },
+	{ "Auto Shotgun",       NULL,             { DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN } },
+	{ "Sniper Rifle",       NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A } },
+	{ "Cougar Magnum",      NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN } },
+	{ "Magnum",             NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN } },
+	{ "Golden Gun",         NULL,             { DETERMINER_THE,   DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN } },
+	{ "Silver PP7",         NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN } },
+	{ "Gold PP7",           NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN } },
+	{ "Moonraker Laser",    NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A } },
+	{ "Moonraker",          NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A } },
+	{ "Watch Laser",        NULL,             { DETERMINER_A,     DETERMINER_AN,    DETERMINER_A,     DETERMINER_A,     DETERMINER_A } },
+	{ "Grenade Launcher",   NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A } },
+	{ "G-Launcher",         NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A } },
+	{ "Rocket Launcher",    NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A } },
+	{ "R-Launcher",         NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A } },
+	{ "Grenade",            NULL,             { DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN } },
+	{ "Timed Mine",         NULL,             { DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN } },
+	{ "Proximity Mine",     NULL,             { DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN } },
+	{ "Proxy Mine",         NULL,             { DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN } },
+	{ "Remote Mine",        NULL,             { DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN } },
+	{ "Taser",              NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A } },
+	{ "Platinum Gun",       NULL,             { DETERMINER_THE,   DETERMINER_A,     DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN } },
+	{ "Rudolph",            NULL,             { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A } },
+	{ "hunting knife",      "hunting knives", { DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A,     DETERMINER_A } },
+	{ "golden bullet",      "golden bullets", { DETERMINER_A,     DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN,    DETERMINER_AN } },
+	{ "battery packs",      "battery packs",  { DETERMINER_SOME5, DETERMINER_SOME6, DETERMINER_SOME5, DETERMINER_SOME6, DETERMINER_SOME6 } },
+};
+
+// A mod's weapon or ammo name (with or without its newline): its row, or NULL
+static const struct modpickupname *modPickupFind(const char *name)
+{
+	s32 len;
+	s32 i;
+
+	if (name == NULL) {
+		return NULL;
+	}
+
+	len = strlen(name);
+
+	if (len && name[len - 1] == '\n') {
+		len--;
+	}
+
+	for (i = 0; i < ARRAYCOUNT(g_ModPickupNames); i++) {
+		if (strncmp(g_ModPickupNames[i].name, name, len) == 0 && g_ModPickupNames[i].name[len] == '\0') {
+			return &g_ModPickupNames[i];
+		}
+	}
+
+	return NULL;
+}
+
+// func0f0878c8pf for a mod's name: false if it's not one of the table's (or the
+// language has no message for it), dst then empty
+static bool modPickupMessage(char *dst, const char *name, bool plural, bool full, bool dual)
+{
+	const struct modpickupname *info = modPickupFind(name);
+	s32 languageid = MODLANG_PALCOLUMN(modlangGetLanguage());
+	u16 determinertextid = 0;
+	const char *nametext;
+	char buffer[100];
+	char *ptr;
+	s32 index = 0;
+	u8 determiner;
+
+	*dst = '\0';
+
+	if (info == NULL || languageid < 0 || languageid >= ARRAYCOUNT(info->flags)) {
+		return false;
+	}
+
+	determiner = info->flags[languageid] & 0x7f;
+
+	switch (determiner) {
+	case DETERMINER_SOME5:
+	case DETERMINER_SOME6:
+	case DETERMINER_SOME7:
+	case DETERMINER_8:
+		plural = true;
+		break;
+	}
+
+	if (plural && info->plural) {
+		nametext = info->plural;
+
+		switch (determiner) {
+		case DETERMINER_A:   determiner = DETERMINER_SOME5; break;
+		case DETERMINER_AN:  determiner = DETERMINER_SOME6; break;
+		case DETERMINER_THE: determiner = DETERMINER_SOME7; break;
+		case DETERMINER_4:   determiner = DETERMINER_8;     break;
+		}
+	} else {
+		nametext = info->name;
+	}
+
+	switch (determiner) {
+	case DETERMINER_A:     determinertextid = full ? PALTEXT(L_PROPOBJ_061) : PALTEXT(L_PROPOBJ_060); break;
+	case DETERMINER_AN:    determinertextid = full ? PALTEXT(L_PROPOBJ_063) : PALTEXT(L_PROPOBJ_062); index = 1; break;
+	case DETERMINER_THE:   determinertextid = full ? PALTEXT(L_PROPOBJ_065) : PALTEXT(L_PROPOBJ_064); index = 2; break;
+	case DETERMINER_4:     determinertextid = full ? PALTEXT(L_PROPOBJ_067) : PALTEXT(L_PROPOBJ_066); index = 3; break;
+	case DETERMINER_SOME5: determinertextid = full ? PALTEXT(L_PROPOBJ_053) : PALTEXT(L_PROPOBJ_052); index = 4; break;
+	case DETERMINER_SOME6: determinertextid = full ? PALTEXT(L_PROPOBJ_055) : PALTEXT(L_PROPOBJ_054); index = 5; break;
+	case DETERMINER_SOME7: determinertextid = full ? PALTEXT(L_PROPOBJ_057) : PALTEXT(L_PROPOBJ_056); index = 6; break;
+	case DETERMINER_8:     determinertextid = full ? PALTEXT(L_PROPOBJ_059) : PALTEXT(L_PROPOBJ_058); index = 7; break;
+	}
+
+	if ((!full && (languageid == MODLANG_FR || languageid == MODLANG_DE)) || dual) { // (as the game's: "Grenade obtenue", "Granate aufgenommen")
+		determinertextid = 0;
+	}
+
+	snprintf(buffer, sizeof(buffer), "%s%s", determinertextid ? PALLANGGET(determinertextid) : "", modjpnText((char *) nametext));
+
+	for (ptr = buffer; *ptr != '\0'; ptr++) {
+		if (*ptr == '\n') {
+			*ptr = '\0';
+			break;
+		}
+	}
+
+	if (full && buffer[0] >= 'a' && buffer[0] <= 'z') {
+		buffer[0] -= 'a' - 'A'; // (it starts the message)
+	}
+
+	if (dual) {
+		sprintf(dst, g_Jpn ? "%s%s\n" : "%s%s.\n", PALLANGGET(PALTEXT(L_PROPOBJ_008)), buffer); // "Double" (Japanese: no full stop)
+	} else if (!full) {
+		const char *format = PALLANGGET(PALTEXT(L_PROPOBJ_000) + index); // "Picked up %s.\n"
+
+		if (strstr(format, "%s")) {
+			sprintf(dst, format, buffer);
+		}
+	} else {
+		sprintf(dst, g_Jpn ? "%s\n" : "%s.\n", buffer);
+	}
+
+	return *dst != '\0';
 }
 #endif
 
@@ -17518,6 +18144,10 @@ void ammotypeGetPickupName(char *dst, s32 ammotype2, s32 qty)
 
 void ammotypePlayPickupSound(u32 ammotype)
 {
+#ifdef PD_MODS
+	ammotype = modweaponsAmmoBase(ammotype); // MOD: mods - another game's ammo type: the game's it was
+#endif
+
 	switch (ammotype) {
 	case AMMOTYPE_PISTOL:
 	case AMMOTYPE_SMG:
@@ -17606,14 +18236,50 @@ void weaponPlayPickupSound(s32 weaponnum)
 		sound = SFX_PICKUP_GUN;
 	} else if (weaponnum == WEAPON_EYESPY) {
 		sound = SFX_PICKUP_KEYCARD;
+#ifdef PD_MODS
+	} else if (weaponnum > WEAPON_PSYCHOSISGUN && !modweaponIsExtra(weaponnum)) { // MOD: mods
+#else
 	} else if (weaponnum > WEAPON_PSYCHOSISGUN) {
+#endif
 		sound = SFX_PICKUP_KEYCARD;
 	} else {
 		sound = SFX_PICKUP_GUN;
 	}
 
+#ifdef PD_MODS
+	sound = modweaponsPickupSound(weaponnum, sound); // MOD: mods - another game's weapon: its own sound
+#endif
+
 	sndStart(var80095200, sound, NULL, -1, -1, -1, -1, -1);
 }
+
+#ifdef PD_MODS
+// MOD: mods - an ammo type's name (its text), to know the ones another game renames (modweapons.c)
+s32 ammotypeGetNameTextId(s32 ammotype)
+{
+	switch (ammotype) {
+	case AMMOTYPE_CROSSBOW:     return L_PROPOBJ_045; // "bolt"
+	case AMMOTYPE_SHOTGUN:      return L_PROPOBJ_011; // "cartridge"
+	case AMMOTYPE_FARSIGHT:     return L_PROPOBJ_046; // "orb"
+	case AMMOTYPE_GRENADE:      return L_PROPOBJ_014; // "grenade"
+	case AMMOTYPE_ROCKET:       return L_PROPOBJ_016; // "rocket"
+	case AMMOTYPE_MAGNUM:       return L_PROPOBJ_012; // "magnum bullet"
+	case AMMOTYPE_DEVASTATOR:   return L_PROPOBJ_015; // "grenade round"
+	case AMMOTYPE_REMOTE_MINE:  return L_PROPOBJ_018; // "remote mine"
+	case AMMOTYPE_PROXY_MINE:   return L_PROPOBJ_019; // "proximity mine"
+	case AMMOTYPE_TIMED_MINE:   return L_PROPOBJ_020; // "timed mine"
+	case AMMOTYPE_REAPER:       return L_PROPOBJ_047; // "Reaper ammo"
+	case AMMOTYPE_HOMINGROCKET: return L_PROPOBJ_017; // "homing rocket"
+	case AMMOTYPE_DART:         return L_PROPOBJ_025; // "dart"
+	case AMMOTYPE_NBOMB:        return L_PROPOBJ_026; // "N-Bomb"
+	case AMMOTYPE_SEDATIVE:     return L_PROPOBJ_027; // "sedatives"
+	case AMMOTYPE_CLOAK:        return L_PROPOBJ_048; // "cloaking device"
+	case AMMOTYPE_BOOST:        return L_PROPOBJ_049; // "boost pill"
+	}
+
+	return 0;
+}
+#endif
 
 void ammotypeGetPickupMessage(char *dst, s32 ammotype, s32 qty)
 {
@@ -17622,6 +18288,62 @@ void ammotypeGetPickupMessage(char *dst, s32 ammotype, s32 qty)
 		&& !(playercount == 2 && (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL || IS4MB()));
 
 	*dst = '\0';
+
+#ifdef PD_MODS
+	// MOD: mods - another game's ammo type of its own ("Picked up some golden bullets.")
+	if (modweaponsAmmoName(ammotype)) {
+		const char *name = langGet(modweaponsAmmoName(ammotype));
+		const size_t len = name ? strlen(name) : 0;
+
+#ifdef MODLANG
+		// MOD: languages - in the PAL ROM's language, its name translated (English if it isn't one of the table's)
+		if (modlangGetLanguage() != MODLANG_EN && modPickupMessage(dst, name, qty > 1, !full, false)) {
+			return;
+		}
+#endif
+
+		if (!len) {
+			name = "ammo";
+		}
+
+		if (full) {
+			strcat(dst, "Picked up ");
+		}
+
+		// (a name that's plural already, "battery packs": "some" for one too)
+		strcat(dst, qty > 1 || (len >= 2 && name[len - 1] == 's' && name[len - 2] != 's')
+				? (full ? "some " : "Some ") : (full ? "a " : "A "));
+
+		// (a name that's plural already, "battery packs", gets no second s; a knife, knives)
+		if (qty > 1 && len >= 2 && strcmp(name + len - 2, "fe") == 0) {
+			strncat(dst, name, len - 2);
+			strcat(dst, "ves");
+		} else {
+			strcat(dst, name);
+
+			if (qty > 1 && len && name[len - 1] != 's') {
+				strcat(dst, "s");
+			}
+		}
+
+		strcat(dst, ".\n");
+		return;
+	}
+#endif
+
+#ifdef MODLANG
+	// MOD: languages - the PAL version's message, in the PAL ROM's language (English
+	// for an ammo type it doesn't have)
+	if (modlangGetLanguage() != MODLANG_EN) {
+		const s32 palammotype = (ammotype == AMMOTYPE_PISTOL || ammotype == AMMOTYPE_SMG || ammotype == AMMOTYPE_RIFLE) ? 999 : ammotype;
+
+		func0f0878c8pf(dst, palammotype, qty > 1, !full, 0, var8006a944pf);
+
+		if (*dst) {
+			return;
+		}
+	}
+#endif
 
 #if VERSION >= VERSION_JPN_FINAL
 	if (ammotype == AMMOTYPE_PISTOL || ammotype == AMMOTYPE_SMG || ammotype == AMMOTYPE_RIFLE) {
@@ -17672,6 +18394,10 @@ void ammoHandlePickup(s32 ammotype, s32 quantity, bool withsound, bool withhudms
 {
 	s32 weapon;
 
+#ifdef PD_MODS
+	ammotype = modweaponsThrownAmmoType(ammotype); // MOD: mods - another game's knife (its own knives) in this match
+#endif
+
 	if (quantity > 0) {
 		if (bgunGetReservedAmmoCount(ammotype) < bgunGetCapacityByAmmotype(ammotype)) {
 			bgunSetAmmoQuantity(ammotype, bgunGetReservedAmmoCount(ammotype) + quantity);
@@ -17709,6 +18435,14 @@ void ammoHandlePickup(s32 ammotype, s32 quantity, bool withsound, bool withhudms
 			weapon = -1;
 		}
 
+#ifdef PD_MODS
+		weapon = modweaponsThrownWeapon(weapon); // MOD: mods - another game's knife or mine in this match
+
+		if (weapon < 0) {
+			weapon = modweaponsOwnAmmoWeapon(ammotype); // MOD: mods - another game's knife's own knives
+		}
+#endif
+
 		if (weapon >= 0) {
 			invGiveSingleWeapon(weapon);
 		}
@@ -17719,7 +18453,11 @@ s32 ammocrateGetPickupAmmoQty(struct ammocrateobj *crate)
 {
 	s32 qty = 1;
 
+#ifdef PD_MODS
+	switch (modweaponsAmmoBase(crate->ammotype)) { // MOD: mods
+#else
 	switch (crate->ammotype) {
+#endif
 	case AMMOTYPE_PISTOL   : qty = 10;            break;
 	case AMMOTYPE_SMG      : qty = 10;            break;
 	case AMMOTYPE_CROSSBOW : qty = 10;            break;
@@ -17732,6 +18470,13 @@ s32 ammocrateGetPickupAmmoQty(struct ammocrateobj *crate)
 	case AMMOTYPE_SEDATIVE : qty = 16;            break;
 	case AMMOTYPE_BOOST    : qty = 1;             break;
 	}
+
+#ifdef PD_MODS
+	// MOD: mods - a laser stream's batteries (the watch laser's): MODWEAPONS_LASERSTREAMCRATE
+	if (modweaponsAmmoIsLaserStream(crate->ammotype)) {
+		qty = MODWEAPONS_LASERSTREAMCRATE;
+	}
+#endif
 
 	if (qty > 1 && !g_Vars.normmplayerisrunning) {
 		qty *= g_AmmoQuantityScale;
@@ -17751,6 +18496,10 @@ s32 weaponGetPickupAmmoQty(struct weaponobj *weapon)
 
 	ammotype = bgunGetAmmoTypeForWeapon(weapon->weaponnum, 0);
 
+#ifdef PD_MODS
+	ammotype = modweaponsAmmoBase(ammotype); // MOD: mods - another game's ammo type: the game's quantities
+#endif
+
 	if (weapon->weaponnum == WEAPON_COMBATKNIFE || weapon->weaponnum == WEAPON_BOLT) {
 		return 1;
 	}
@@ -17758,6 +18507,13 @@ s32 weaponGetPickupAmmoQty(struct weaponobj *weapon)
 	if (weapon->base.flags & OBJFLAG_WEAPON_NOAMMO) {
 		return 0;
 	}
+
+#ifdef PD_MODS
+	// MOD: mods - a laser stream (the watch laser): MODWEAPONS_LASERSTREAMPICKUP (not the Reaper's)
+	if (MODWEAPONSTREAM(weapon->weaponnum)) {
+		return MODWEAPONS_LASERSTREAMPICKUP;
+	}
+#endif
 
 	if (g_Vars.normmplayerisrunning) {
 		switch (ammotype) {
@@ -17825,6 +18581,38 @@ void weaponGetPickupText(char *buffer, s32 weaponnum, bool dual)
 		&& !(playercount == 2 && (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL || IS4MB()));
 	s32 textid;
 	bool plural = false;
+
+#ifdef MODLANG
+	// MOD: languages - the PAL version's message, in the PAL ROM's language (English
+	// for a weapon it doesn't have: another game's)
+	if (modlangGetLanguage() != MODLANG_EN) {
+		s32 palweaponnum = weaponnum;
+		const size_t start = strlen(buffer);
+
+		if (weaponnum == WEAPON_EYESPY) {
+			if (stageGetIndex(g_Vars.stagenum) == STAGEINDEX_AIRBASE) {
+				palweaponnum = 998;
+			} else if (stageGetIndex(g_Vars.stagenum) == STAGEINDEX_MBR
+					|| stageGetIndex(g_Vars.stagenum) == STAGEINDEX_CHICAGO) {
+				palweaponnum = 997;
+			}
+		}
+
+#ifdef PD_MODS
+		// (another game's weapon, also one in the place of the game's: by its name)
+		if (modweaponGetNameText(weaponnum)
+				&& modPickupMessage(buffer + start, full ? bgunGetName(weaponnum) : bgunGetShortName(weaponnum), false, !full, dual)) {
+			return;
+		}
+#endif
+
+		func0f0878c8pf(buffer + start, palweaponnum, 0, !full, dual, var8006aa94pf);
+
+		if (buffer[start]) {
+			return;
+		}
+	}
+#endif
 
 	if (dual) {
 		strcat(buffer, langGet(L_PROPOBJ_001)); // "Double"
@@ -17928,6 +18716,12 @@ s32 propPickupByPlayer(struct prop *prop, bool showhudmsg)
 		return TICKOP_NONE;
 	}
 
+#ifndef PLATFORM_N64
+	if (mpextrasPickupCoolingDown(prop, g_Vars.currentplayer->prop->chr)) {
+		return TICKOP_NONE; // MOD: persistent spawns - taken already, not again yet
+	}
+#endif
+
 	// Suppress HUD pickup messages during cutscenes (e.g. items given at
 	// mission start via aiGiveObjectToChr)
 	if (g_Vars.in_cutscene)
@@ -17977,6 +18771,18 @@ s32 propPickupByPlayer(struct prop *prop, bool showhudmsg)
 				ammoHandlePickup(i + 1, qty, false, showhudmsg);
 			}
 
+#ifdef PD_MODS
+			// MOD: mods - another game's ammo type of its own in it
+			{
+				s32 modtype;
+				s32 modqty = modweaponsCrateGetAmmo(crate, &modtype);
+
+				if (modqty > 0) {
+					ammoHandlePickup(modtype, modqty, false, showhudmsg); // (kept: the crate comes back)
+				}
+			}
+#endif
+
 			if (g_Vars.in_cutscene == false) {
 				sndStart(var80095200, SFX_PICKUP_AMMO, NULL, -1, -1, -1, -1, -1);
 			}
@@ -17991,6 +18797,12 @@ s32 propPickupByPlayer(struct prop *prop, bool showhudmsg)
 			s32 ammotype;
 			s32 count = 0;
 			s32 sp64;
+
+#ifdef PD_MODS
+			// MOD: mods - another game's knife thrown (as the game's Combat Knife): picked up as
+			// that knife, with its own knives
+			weapon->weaponnum = modweaponsThrownPickup(weapon->weaponnum, obj->modelnum);
+#endif
 
 			if (g_Vars.normmplayerisrunning) {
 				if (weapon->weaponnum == WEAPON_BRIEFCASE2) {
@@ -18019,7 +18831,13 @@ s32 propPickupByPlayer(struct prop *prop, bool showhudmsg)
 			}
 
 			if (obj->hidden & OBJHFLAG_HASTEXTOVERRIDE) {
+#ifdef PD_MODS
+				// MOD: Enemy GoldenEye Weapons - another game's added weapon given too (one of the
+				// level's weapons with its own pickup text swapped for it)
+				if (weapon->weaponnum <= WEAPON_PSYCHOSISGUN || modweaponIsExtra(weapon->weaponnum)) {
+#else
 				if (weapon->weaponnum <= WEAPON_PSYCHOSISGUN) {
+#endif
 					count = invGiveWeaponsByProp(prop);
 					given = true;
 				}
@@ -18097,6 +18915,17 @@ s32 propPickupByPlayer(struct prop *prop, bool showhudmsg)
 				}
 			}
 
+#ifdef PD_MODS
+			// MOD: Enemy GoldenEye Weapons - the watch laser given in a mission is full
+			if (!g_Vars.normmplayerisrunning && modweaponHasBehaviour(weapon->weaponnum, MWB_LASERSTREAM)) {
+				s32 lasertype = bgunGetAmmoTypeForWeapon(weapon->weaponnum, FUNC_PRIMARY);
+
+				if (lasertype > 0) {
+					bgunSetAmmoQuantity(lasertype, bgunGetCapacityByAmmotype(lasertype));
+				}
+			}
+#endif
+
 			if (weapon->weaponnum == WEAPON_SUPERDRAGON) {
 				s32 pickupqty = weaponGetPickupAmmoQty(weapon);
 
@@ -18119,13 +18948,33 @@ s32 propPickupByPlayer(struct prop *prop, bool showhudmsg)
 	case OBJTYPE_SHIELD:
 		{
 			playerSetShieldFrac(((struct shieldobj *) prop->obj)->amount);
+#ifdef PD_MODS
+			modweaponsSetChrArmour(g_Vars.currentplayer->prop->chr, modweaponsIsArmourModel(obj->modelnum)); // MOD: mods - another game's armour
+#endif
 
 			if (!g_Vars.in_cutscene) {
+#ifdef PD_MODS
+				// MOD: mods - another game's body armour: its game's pickup sound
+				sndStart(var80095200, modweaponsIsArmourModel(obj->modelnum) ? modweaponsArmourSound() : SFX_PICKUP_SHIELD, NULL, -1, -1, -1, -1, -1);
+#else
 				sndStart(var80095200, SFX_PICKUP_SHIELD, NULL, -1, -1, -1, -1, -1);
+#endif
 			}
 
 			if (showhudmsg) {
 				char *text = invGetPickupTextByObj(obj);
+#ifdef PD_MODS
+				// MOD: mods - another game's body armour: armour, not a shield
+				if (text == NULL && modweaponsIsArmourModel(obj->modelnum)) {
+					s32 playercount = PLAYERCOUNT();
+
+					if (playercount <= 2 && !(playercount == 2 && (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL || IS4MB()))) {
+						text = USUK("Picked up Armor.\n", "Picked up Armour.\n");
+					} else {
+						text = USUK("Armor.\n", "Armour.\n");
+					}
+				}
+#endif
 
 				if (text == NULL) {
 					s32 playercount = PLAYERCOUNT();
@@ -18176,6 +19025,11 @@ s32 propPickupByPlayer(struct prop *prop, bool showhudmsg)
 	}
 
 	if (result == TICKOP_FREE && (obj->hidden & OBJHFLAG_TAGGED) == 0) {
+#ifndef PLATFORM_N64
+		if (mpextrasPersistentTake(prop, g_Vars.currentplayer->prop->chr)) {
+			return TICKOP_NONE; // MOD: persistent spawns - it stays for the others
+		}
+#endif
 		objFree(obj, false, obj->hidden2 & OBJH2FLAG_CANREGEN);
 		return TICKOP_FREE;
 	}
@@ -18268,19 +19122,34 @@ s32 objTestForPickup(struct prop *prop)
 				|| weapon->weaponnum == WEAPON_BOLT
 				|| weapon->weaponnum == WEAPON_COMBATKNIFE) {
 			if (obj->hidden & OBJHFLAG_PROJECTILE) {
+#ifdef PD_MODS
+				// MOD: mods - another game's knife (the Hunting Knife, thrown as the Combat
+				// Knife): once it's bounced off something it can be picked up while still moving
+				if (weapon->weaponnum == WEAPON_COMBATKNIFE && obj->projectile->bouncecount > 0
+						&& modweaponsThrownPickup(weapon->weaponnum, obj->modelnum) != WEAPON_COMBATKNIFE) {
+					// (picked up below)
+				} else
+#endif
 				return TICKOP_NONE;
 			}
 		}
 
-		if (invHasSingleWeaponExcAllGuns(weapon->weaponnum) && bgunGetAmmoTypeForWeapon(weapon->weaponnum, FUNC_PRIMARY)) {
+		// MOD: mods - another game's knife thrown (as the game's Combat Knife): full when its
+		// own knives are, not the Combat Knife's (propPickupByPlayer gives it as that knife)
+		s32 pickupnum = weapon->weaponnum;
+#ifdef PD_MODS
+		pickupnum = modweaponsThrownPickup(pickupnum, obj->modelnum);
+#endif
+
+		if (invHasSingleWeaponExcAllGuns(pickupnum) && bgunGetAmmoTypeForWeapon(pickupnum, FUNC_PRIMARY)) {
 			if (cheatIsActive(CHEAT_UNLIMITEDAMMO) || cheatIsActive(CHEAT_UNLIMITEDAMMONORELOADS)) {
 				maybe = false;
 			} else {
-				maybe = bgunGetAmmoQtyForWeapon(weapon->weaponnum, FUNC_PRIMARY) >= bgunGetAmmoCapacityForWeapon(weapon->weaponnum, FUNC_PRIMARY);
+				maybe = bgunGetAmmoQtyForWeapon(pickupnum, FUNC_PRIMARY) >= bgunGetAmmoCapacityForWeapon(pickupnum, FUNC_PRIMARY);
 			}
 
-			if (weapon->weaponnum == WEAPON_SUPERDRAGON) {
-				if (bgunGetAmmoQtyForWeapon(weapon->weaponnum, FUNC_SECONDARY) < bgunGetAmmoCapacityForWeapon(weapon->weaponnum, FUNC_SECONDARY)) {
+			if (pickupnum == WEAPON_SUPERDRAGON) {
+				if (bgunGetAmmoQtyForWeapon(pickupnum, FUNC_SECONDARY) < bgunGetAmmoCapacityForWeapon(pickupnum, FUNC_SECONDARY)) {
 					maybe = false;
 				}
 			}
@@ -18288,15 +19157,15 @@ s32 objTestForPickup(struct prop *prop)
 			if (maybe) {
 				if (weapon->dualweapon || weapon->dualweaponnum >= 0) {
 					if (weapon->dualweapon) {
-						leftweaponnum = rightweaponnum = weapon->dualweapon->weaponnum;
+						leftweaponnum = rightweaponnum = weapon->dualweaponnum;
 					} else {
 						leftweaponnum = rightweaponnum = weapon->dualweaponnum;
 					}
 
 					if ((weapon->base.flags & OBJFLAG_DEACTIVATED)) {
-						rightweaponnum = weapon->weaponnum;
+						rightweaponnum = pickupnum;
 					} else {
-						leftweaponnum = weapon->weaponnum;
+						leftweaponnum = pickupnum;
 					}
 
 					if (invHasDoubleWeaponExcAllGuns(leftweaponnum, rightweaponnum)) {
@@ -18304,9 +19173,9 @@ s32 objTestForPickup(struct prop *prop)
 					}
 				} else {
 					if (g_Vars.normmplayerisrunning
-							&& weaponHasFlag(weapon->weaponnum, WEAPONFLAG_DUALWIELD)
-							&& !invHasDoubleWeaponExcAllGuns(weapon->weaponnum, weapon->weaponnum)) {
-						struct invitem *item = invFindSingleWeapon(weapon->weaponnum);
+							&& weaponHasFlag(pickupnum, WEAPONFLAG_DUALWIELD)
+							&& !invHasDoubleWeaponExcAllGuns(pickupnum, pickupnum)) {
+						struct invitem *item = invFindSingleWeapon(pickupnum);
 
 						if ((item && item->type_weap.pickuppad == weapon->base.pad) || weapon->base.pad < 0) {
 							return TICKOP_NONE;
@@ -18363,6 +19232,17 @@ s32 objTestForPickup(struct prop *prop)
 				}
 			}
 		}
+
+#ifdef PD_MODS
+		// MOD: mods - another game's ammo type of its own in it
+		if (ignore) {
+			s32 modtype;
+
+			if (modweaponsCrateGetAmmo(crate, &modtype) > 0 && bgunGetReservedAmmoCount(modtype) < bgunGetCapacityByAmmotype(modtype)) {
+				ignore = false;
+			}
+		}
+#endif
 
 		if (ignore) {
 			return TICKOP_NONE;
@@ -18426,6 +19306,22 @@ s32 objTestForPickup(struct prop *prop)
 					CDTYPE_DOORS | CDTYPE_BG,
 					GEOFLAG_WALL | GEOFLAG_BLOCK_SIGHT | GEOFLAG_BLOCK_SHOOT) == false) {
 			pickup = false;
+#ifndef PLATFORM_N64
+			{
+				// MOD: pickups upside down - a dropped gun that lands upside down can
+				// have its origin (its prop's position) in or under the floor: the line of
+				// sight to it went through the floor and it couldn't be picked up (the
+				// Taser). A point a little above it is tried too.
+				struct coord above = prop->pos;
+				above.y += 40;
+
+				if (cdTestLos05(&playerprop->pos, playerprop->rooms, &above, prop->rooms,
+							CDTYPE_DOORS | CDTYPE_BG,
+							GEOFLAG_WALL | GEOFLAG_BLOCK_SIGHT | GEOFLAG_BLOCK_SHOOT)) {
+					pickup = true;
+				}
+			}
+#endif
 		}
 
 		if (pickup) {
@@ -18908,7 +19804,11 @@ void playerActivateRemoteMineDetonator(s32 playernum)
 {
 	g_PlayersDetonatingMines |= 1 << playernum;
 
+#ifdef PD_MODS
+	sndStart(var80095200, modweaponsDetonateSound(SFX_DETONATE), 0, -1, -1, -1, -1, -1); // MOD: mods - another game's remote mines' own
+#else
 	sndStart(var80095200, SFX_DETONATE, 0, -1, -1, -1, -1, -1);
+#endif
 
 	bgunStartDetonateAnimation(playernum);
 }
@@ -19079,6 +19979,7 @@ bool chrEquipWeapon(struct weaponobj *weapon, struct chrdata *chr)
 
 			weapon->base.hidden &= 0x0fffffff;
 			weapon->base.hidden |= (playernum << 28) & 0xf0000000;
+			OBJSETOWNERHI(&weapon->base, playernum); // MOD: 32 simulants - the owner's high bits
 		}
 
 		if ((weapon->base.flags & OBJFLAG_WEAPON_AICANNOTUSE) == 0) {
@@ -19372,6 +20273,9 @@ struct weaponobj *weaponCreateProjectileFromGset(s32 modelnum, struct gset *gset
 			0xff, 0xff, 0xff, 0x00, // nextcol
 			0x0fff,                 // floorcol
 			0,                      // tiles
+#ifndef PLATFORM_N64
+			0,                      // ownerhi (MOD: 32 simulants)
+#endif
 			0,                      // weaponnum
 			0,                      // unk5d
 			0,                      // unk5e
@@ -19413,6 +20317,7 @@ struct weaponobj *weaponCreateProjectileFromGset(s32 modelnum, struct gset *gset
 
 				weapon->base.hidden &= 0x0fffffff;
 				weapon->base.hidden |= ((index << 28) & 0xf0000000);
+				OBJSETOWNERHI(&weapon->base, index); // MOD: 32 simulants - the owner's high bits
 			}
 
 			prop->forcetick = true;
@@ -19505,6 +20410,9 @@ struct prop *weaponCreateForChr(struct chrdata *chr, s32 modelnum, s32 weaponnum
 			0xff, 0xff, 0xff, 0x00, // nextcol
 			0x0fff,                 // floorcol
 			0,                      // tiles
+#ifndef PLATFORM_N64
+			0,                      // ownerhi (MOD: 32 simulants)
+#endif
 			0,                      // weaponnum
 			0,                      // unk5d
 			0,                      // unk5e
@@ -19598,7 +20506,12 @@ void weaponSetGunfireVisible(struct prop *prop, bool visible, RoomNum room)
 		}
 	}
 
-	if (flash && room != -1) {
+#ifndef PLATFORM_N64
+	if (flash && room != -1 && !g_GunfireNoRoomFlash)
+#else
+	if (flash && room != -1)
+#endif
+	{
 		roomFlashLighting(room, 48, 128);
 	}
 }
@@ -19637,6 +20550,13 @@ bool doorIsUnlocked(struct prop *playerprop, struct prop *doorprop)
 {
 	struct doorobj *door = doorprop->door;
 	bool canopen = false;
+
+#ifndef PLATFORM_N64
+	// MOD: unlock all doors - by KyleKart (perfect_dark fork): the cheat opens every door
+	if (cheatIsActive(CHEAT_UNLOCKALLDOORS)) {
+		return true;
+	}
+#endif
 
 	if (door->keyflags == 0) {
 		canopen = true;
@@ -20227,6 +21147,13 @@ void doorPlayOpeningSound(s32 soundtype, struct prop *prop)
 	case 27: sound1 = SFX_DOOR_8014; sound2 = SFX_DOOR_042B; break;
 	}
 
+#ifdef PD_MODS
+	// MOD: mods - a GoldenEye X map: its game's door sounds
+	sound1 = modweaponsStageSound(sound1);
+	sound2 = modweaponsStageSound(sound2);
+	sound3 = modweaponsStageSound(sound3);
+#endif
+
 	if (sound1) {
 #if VERSION >= VERSION_NTSC_1_0
 		psCreate(NULL, prop, sound1, -1,
@@ -20291,6 +21218,13 @@ void doorPlayClosingSound(s32 soundtype, struct prop *prop)
 	case 24: sound1 = SFX_DOOR_816B; sound2 = SFX_DOOR_816C; break;
 	}
 
+#ifdef PD_MODS
+	// MOD: mods - a GoldenEye X map: its game's door sounds
+	sound1 = modweaponsStageSound(sound1);
+	sound2 = modweaponsStageSound(sound2);
+	sound3 = modweaponsStageSound(sound3);
+#endif
+
 	if (sound1) {
 #if VERSION >= VERSION_NTSC_1_0
 		psCreate(NULL, prop, sound1, -1,
@@ -20354,6 +21288,10 @@ void doorPlayOpenedSound(s32 soundtype, struct prop *prop)
 	case 27: sound = SFX_DOOR_8015; break;
 	}
 
+#ifdef PD_MODS
+	sound = modweaponsStageSound(sound); // MOD: mods - a GoldenEye X map: its game's door sounds
+#endif
+
 	if (sound) {
 #if VERSION >= VERSION_NTSC_1_0
 		psCreate(NULL, prop, sound, -1,
@@ -20403,6 +21341,10 @@ void doorPlayClosedSound(s32 soundtype, struct prop *prop)
 	case 23: sound = SFX_DOOR_80AD; break;
 	case 24: sound = SFX_DOOR_816D; break;
 	}
+
+#ifdef PD_MODS
+	sound = modweaponsStageSound(sound); // MOD: mods - a GoldenEye X map: its game's door sounds
+#endif
 
 	if (sound) {
 #if VERSION >= VERSION_NTSC_1_0
@@ -20722,7 +21664,12 @@ bool func0f08e8ac(struct prop *prop, struct coord *pos, f32 arg2, bool arg3)
 
 	while (roomnum != -1) {
 		if (g_Rooms[roomnum].flags & ROOMFLAG_ONSCREEN) {
+#ifdef PD_MODS
+			// MOD: All in One - its arenas' props are seen past the fog and fade distances (as in the mod)
+			if (modaioNoPropFade() || (envIsPosInFogMaxDistance(pos, arg2) && (!arg3 || posIsInObjFadeDistance(pos, arg2)))) {
+#else
 			if (envIsPosInFogMaxDistance(pos, arg2) && (!arg3 || posIsInObjFadeDistance(pos, arg2))) {
+#endif
 				result = camIsPosInFovAndVisibleRoom(prop->rooms, pos, arg2);
 
 				if (result) {
@@ -21690,6 +22637,53 @@ void countdownTimerTick(void)
 	}
 }
 
+#ifndef PLATFORM_N64
+// MOD: split-screen hud - the match's time left drawn once for every window, centred at x, y
+// (the HUD's units: hudmsgRenderSplitScreenHud) instead of in each player's view
+Gfx *countdownTimerRenderAt(Gfx *gdl, s32 x, s32 y)
+{
+	f32 value60 = g_CountdownTimerValue60;
+	const char *fmt = ":\n";
+	s32 mins, secs, ms;
+
+	if (g_CountdownTimerOff) {
+		return gdl;
+	}
+
+	if (value60 < 0) {
+		value60 = -value60;
+	}
+
+	mins = floorf(value60 * (1.0f / 3600.0f));
+	secs = (s32)floorf(value60 * (1.0f / 60.0f)) - mins * 60;
+	ms = (s32)floorf(value60 * 1.6666666269302f) - mins * 6000 - secs * 100;
+
+	gdl = text0f153628(gdl);
+
+	// MOD: cs timer - minutes and seconds only
+	if (g_Vars.normmplayerisrunning) {
+		gdl = bgunDrawHudInteger(gdl, (mins % 100) / 10, x - 10, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+		gdl = bgunDrawHudInteger(gdl, mins % 10, x - 6, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+		gdl = bgunDrawHudString(gdl, (char *) fmt, x, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+		gdl = bgunDrawHudInteger(gdl, (secs % 60) / 10, x + 6, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+		gdl = bgunDrawHudInteger(gdl, secs % 10, x + 10, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+		return text0f153780(gdl);
+	}
+
+	gdl = bgunDrawHudInteger(gdl, (mins % 100) / 10, x - 18, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+	gdl = bgunDrawHudInteger(gdl, mins % 10, x - 14, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+	gdl = bgunDrawHudString(gdl, (char *) fmt, x - 8, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+	gdl = bgunDrawHudInteger(gdl, (secs % 60) / 10, x - 2, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+	gdl = bgunDrawHudInteger(gdl, secs % 10, x + 2, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+	gdl = bgunDrawHudString(gdl, (char *) fmt, x + 8, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+	gdl = bgunDrawHudInteger(gdl, (ms % 100) / 10, x + 14, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+	gdl = bgunDrawHudInteger(gdl, ms % 10, x + 18, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+	gdl = text0f153780(gdl);
+
+	return gdl;
+}
+#endif
+
 Gfx *countdownTimerRender(Gfx *gdl)
 {
 	s32 mins;
@@ -21744,6 +22738,17 @@ Gfx *countdownTimerRender(Gfx *gdl)
 #endif
 
 		gdl = text0f153628(gdl);
+#ifndef PLATFORM_N64
+		// MOD: cs timer - a Combat Simulator match's time left: minutes and seconds only
+		if (g_Vars.normmplayerisrunning) {
+			gdl = bgunDrawHudInteger(gdl, (mins % 100) / 10, viewright - 10, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+			gdl = bgunDrawHudInteger(gdl, mins % 10, viewright - 6, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+			gdl = bgunDrawHudString(gdl, fmt, viewright, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+			gdl = bgunDrawHudInteger(gdl, (secs % 60) / 10, viewright + 6, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+			gdl = bgunDrawHudInteger(gdl, secs % 10, viewright + 10, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+		} else
+#endif
+		{
 		gdl = bgunDrawHudInteger(gdl, (mins % 100) / 10, viewright - 18, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
 		gdl = bgunDrawHudInteger(gdl, mins % 10, viewright - 14, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
 		gdl = bgunDrawHudString(gdl, fmt, viewright - 8, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
@@ -21752,6 +22757,7 @@ Gfx *countdownTimerRender(Gfx *gdl)
 		gdl = bgunDrawHudString(gdl, fmt, viewright + 8, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
 		gdl = bgunDrawHudInteger(gdl, (ms % 100) / 10, viewright + 14, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
 		gdl = bgunDrawHudInteger(gdl, ms % 10, viewright + 18, HUDHALIGN_MIDDLE, y, HUDVALIGN_MIDDLE, 0x00ff00a0);
+		}
 		gdl = text0f153780(gdl);
 
 #ifndef PLATFORM_N64
@@ -21882,7 +22888,15 @@ void currentPlayerDropAllItems(void)
 	weaponDeleteFromChr(chr, HAND_RIGHT);
 	weaponDeleteFromChr(chr, HAND_LEFT);
 
+#ifdef PD_MODS
+	for (i = WEAPON_UNARMED; i < WEAPON_MODMAX; i++) { // MOD: mods - and another game's weapons
+		if (i > WEAPON_SUICIDEPILL && !modweaponIsExtra(i)) {
+			continue;
+		}
+
+#else
 	for (i = WEAPON_UNARMED; i <= WEAPON_SUICIDEPILL; i++) {
+#endif
 		if (playermgrGetModelOfWeapon(i) >= 0 && invHasSingleWeaponExcAllGuns(i)) {
 			if (!weaponHasFlag(i, WEAPONFLAG_UNDROPPABLE)
 					|| (g_Vars.normmplayerisrunning

@@ -6194,7 +6194,11 @@ struct weapon invitem_tester = {
 	WEAPONFLAG_00000004 | WEAPONFLAG_ONEHANDED | WEAPONFLAG_AICANUSE | WEAPONFLAG_DUALFLIP | WEAPONFLAG_00000040 | WEAPONFLAG_00000400 | WEAPONFLAG_00002000 | WEAPONFLAG_00008000,
 };
 
+#ifdef PD_MODS
+struct weapon *g_Weapons[0x80] = { // MOD: mods - and another game's weapons after the game's (modweapons.c)
+#else
 struct weapon *g_Weapons[] = {
+#endif
 	&invitem_nothing,
 	&invitem_unarmed,
 	&invitem_falcon2,

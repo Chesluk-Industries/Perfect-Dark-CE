@@ -16,6 +16,15 @@
 #include "bss.h"
 #include "data.h"
 #include "types.h"
+#ifndef PLATFORM_N64
+#include "mpextras.h" // MOD: combat simulator extras
+#endif
+#ifdef PD_MODS
+#include "game/explosions.h"
+#include "lib/rng.h"
+#include "system.h"
+#include "modaio.h" // MOD: All in One
+#endif
 
 u32 var80070590 = 0x00000000;
 
@@ -316,6 +325,22 @@ void mpstatsRecordDeath(s32 aplayernum, s32 vplayernum)
 				&& vplayernum >= PLAYERCOUNT()
 				&& aplayernum != vplayernum) {
 			g_MpAllChrPtrs[vplayernum]->aibot->lastkilledbyplayernum = aplayernum;
+
+#ifdef PD_MODS
+			// MOD: All in One - "Explosive Sims": a killed simulant blows up (a random explosion, as in the
+			// mod, but without its huge one: the Skedar shuttle's, which took a fifth of them)
+			if (modaioExplodeSims() && g_MpAllChrPtrs[vplayernum]->prop) {
+				static const s16 types[] = {
+					EXPLOSIONTYPE_24, EXPLOSIONTYPE_9, EXPLOSIONTYPE_LAPTOP,
+					EXPLOSIONTYPE_PHOENIX, EXPLOSIONTYPE_SDGRENADE, EXPLOSIONTYPE_A51TABLE, EXPLOSIONTYPE_GASBARREL, EXPLOSIONTYPE_ROCKET,
+				};
+				struct prop *prop = g_MpAllChrPtrs[vplayernum]->prop;
+				s16 type = types[rngRandom() % ARRAYCOUNT(types)];
+
+				sysLogPrintf(LOG_NOTE, "AIO: simulant %d explodes (type %d)", vplayernum, type);
+				explosionCreateSimple(prop, &prop->pos, prop->rooms, type, aplayernum);
+			}
+#endif
 		}
 	}
 
@@ -332,4 +357,9 @@ void mpstatsRecordDeath(s32 aplayernum, s32 vplayernum)
 	}
 
 	g_Vars.totalkills++;
+
+#ifndef PLATFORM_N64
+	hudmsgKillFeedAdd(aplayernum, vplayernum); // MOD: kill feed
+	mpextrasRecordDeath(vplayernum); // MOD: combat simulator extras - lives
+#endif
 }

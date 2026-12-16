@@ -28,6 +28,9 @@
 #include "lib/lib_317f0.h"
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modaio.h" // MOD: All in One
+#endif
 
 #ifndef PLATFORM_N64
 extern s32 g_RoomShinyAlphaFloor; // MOD: shiny alpha fix (port/src/video.c)
@@ -403,6 +406,9 @@ void roomInitLights(s32 roomnum)
 				&& roomnum == 0x000f) // freight elevator shaft
 			|| ((g_StageIndex == STAGEINDEX_DEFECTION || g_StageIndex == STAGEINDEX_EXTRACTION || g_StageIndex == STAGEINDEX_MBR)
 				&& roomnum == 0x0001) // moon
+#ifdef PD_MODS
+			|| (modaioIsSuburb(g_Vars.stagenum) && roomnum == 0x0001) // MOD: All in One - Suburb's sky
+#endif
 			|| ((g_StageIndex == STAGEINDEX_SKEDARRUINS || g_StageIndex == STAGEINDEX_WAR)
 				&& roomnum == 0x0002) // fake sky
 			|| ((s32)g_StageIndex == STAGEINDEX_TEST_OLD
@@ -644,7 +650,11 @@ void func0f001c0c(void)
 		}
 	}
 
+#ifdef PD_MODS
+	if (g_Vars.stagenum == STAGE_EXTRACTION || g_Vars.stagenum == STAGE_DEFECTION || modaioIsSuburb(g_Vars.stagenum)) { // MOD: All in One - Suburb
+#else
 	if (g_Vars.stagenum == STAGE_EXTRACTION || g_Vars.stagenum == STAGE_DEFECTION) {
+#endif
 		var80061438[98] = false;
 		var80061438[100] = false;
 	}

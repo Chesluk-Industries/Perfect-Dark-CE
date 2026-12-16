@@ -63,7 +63,14 @@
 #include "data.h"
 #include "types.h"
 #ifndef PLATFORM_N64
-#include "system.h" // MOD: psychosis no knockout - sysLogPrintf
+#include "mpextras.h" // MOD: combat simulator extras
+#endif
+#include "modweapons.h" // MOD: mods - another game's weapons
+#ifdef PD_MODS
+#include "modaio.h" // MOD: All in One
+#endif
+#ifndef PLATFORM_N64
+#include "system.h" // MOD: dizzy no knockout - sysLogPrintf
 #include "bodyview.h" // MOD: body awareness
 #endif
 
@@ -1358,6 +1365,18 @@ s32 g_NumBgChrs = 0;
 
 s16 *g_TeamList = NULL;
 s16 *g_SquadronList = NULL;
+#ifndef PLATFORM_N64
+// MOD: chr lists - their sizes (stageAllocateBgChrs): room for every chr slot, not the N64's
+// 32 a team and 16 a squadron (the Combat Simulator's kept bodies and 32 simulants filled
+// squadron 0 past its end, over the explosions: a crash)
+s32 g_TeamListLen = (MAX_CHRSPERTEAM + 1) * MAX_TEAMS;
+s32 g_SquadronListLen = (MAX_CHRSPERSQUADRON + 1) * MAX_SQUADRONS;
+#define TEAMLIST_LEN g_TeamListLen
+#define SQUADRONLIST_LEN g_SquadronListLen
+#else
+#define TEAMLIST_LEN ((MAX_CHRSPERTEAM + 1) * MAX_TEAMS)
+#define SQUADRONLIST_LEN ((MAX_CHRSPERSQUADRON + 1) * MAX_SQUADRONS)
+#endif
 
 struct var80067e6c var80067e6c[] = {
 	{ ANIM_0028, 0 },
@@ -2464,21 +2483,21 @@ void chrAttackWalk(struct chrdata *chr, bool run)
 				everytick[i] = true;
 			}
 
-			if (weapon->weaponnum == WEAPON_ROCKETLAUNCHER
-					|| weapon->weaponnum == WEAPON_ROCKETLAUNCHER_34
-					|| weapon->weaponnum == WEAPON_SLAYER
-					|| weapon->weaponnum == WEAPON_DEVASTATOR
+			if (WEAPONKIND(weapon->weaponnum) == WEAPON_ROCKETLAUNCHER
+					|| WEAPONKIND(weapon->weaponnum) == WEAPON_ROCKETLAUNCHER_34
+					|| WEAPONKIND(weapon->weaponnum) == WEAPON_SLAYER
+					|| WEAPONKIND(weapon->weaponnum) == WEAPON_DEVASTATOR
 					|| (
 						!g_Vars.normmplayerisrunning
-						&& weapon->weaponnum == WEAPON_DY357MAGNUM
+						&& WEAPONKIND(weapon->weaponnum) == WEAPON_DY357MAGNUM
 						&& chr->headnum != HEAD_JONATHAN
 						&& chr->headnum != HEAD_CHRIST)
 					|| (
 						!g_Vars.normmplayerisrunning
-						&& weapon->weaponnum == WEAPON_DY357LX)
+						&& WEAPONKIND(weapon->weaponnum) == WEAPON_DY357LX)
 					|| (
 						!g_Vars.normmplayerisrunning
-						&& weapon->weaponnum == WEAPON_SHOTGUN)) {
+						&& WEAPONKIND(weapon->weaponnum) == WEAPON_SHOTGUN)) {
 				singleshot[i] = true;
 			}
 		}
@@ -2621,7 +2640,7 @@ void chrAttackRoll(struct chrdata *chr, bool toleft)
 			if (weaponGetNumTicksPerShot(weapon->weaponnum, weapon->gunfunc) < 1) {
 				everytick[i] = true;
 
-				if (weapon->weaponnum == WEAPON_LASER) {
+				if (WEAPONKIND(weapon->weaponnum) == WEAPON_LASER) {
 					dorecoil = false;
 				}
 			} else {
@@ -2629,21 +2648,21 @@ void chrAttackRoll(struct chrdata *chr, bool toleft)
 				dooneburst = true;
 			}
 
-			if (weapon->weaponnum == WEAPON_ROCKETLAUNCHER
-					|| weapon->weaponnum == WEAPON_ROCKETLAUNCHER_34
-					|| weapon->weaponnum == WEAPON_SLAYER
-					|| weapon->weaponnum == WEAPON_DEVASTATOR
+			if (WEAPONKIND(weapon->weaponnum) == WEAPON_ROCKETLAUNCHER
+					|| WEAPONKIND(weapon->weaponnum) == WEAPON_ROCKETLAUNCHER_34
+					|| WEAPONKIND(weapon->weaponnum) == WEAPON_SLAYER
+					|| WEAPONKIND(weapon->weaponnum) == WEAPON_DEVASTATOR
 					|| (
 						!g_Vars.normmplayerisrunning
-						&& weapon->weaponnum == WEAPON_DY357MAGNUM
+						&& WEAPONKIND(weapon->weaponnum) == WEAPON_DY357MAGNUM
 						&& chr->headnum != HEAD_JONATHAN
 						&& chr->headnum != HEAD_CHRIST)
 					|| (
 						!g_Vars.normmplayerisrunning
-						&& weapon->weaponnum == WEAPON_DY357LX)
+						&& WEAPONKIND(weapon->weaponnum) == WEAPON_DY357LX)
 					|| (
 						!g_Vars.normmplayerisrunning
-						&& weapon->weaponnum == WEAPON_SHOTGUN)) {
+						&& WEAPONKIND(weapon->weaponnum) == WEAPON_SHOTGUN)) {
 				singleshot[i] = true;
 			}
 		}
@@ -2871,7 +2890,7 @@ void chrAttack(struct chrdata *chr, struct attackanimgroup **animgroups, bool fl
 					// Note: the only weapon that can enter this branch is the laser
 					everytick[i] = true;
 
-					if (weapon->weaponnum == WEAPON_LASER) {
+					if (WEAPONKIND(weapon->weaponnum) == WEAPON_LASER) {
 						dorecoil = false;
 					}
 				} else {
@@ -2882,21 +2901,21 @@ void chrAttack(struct chrdata *chr, struct attackanimgroup **animgroups, bool fl
 				// There's an easter egg here: Any guard with Chris T's head
 				// (Foster from the firing range) can fire multiple shots with
 				// the magnum.
-				if (weapon->weaponnum == WEAPON_ROCKETLAUNCHER
-						|| weapon->weaponnum == WEAPON_ROCKETLAUNCHER_34
-						|| weapon->weaponnum == WEAPON_SLAYER
-						|| weapon->weaponnum == WEAPON_DEVASTATOR
+				if (WEAPONKIND(weapon->weaponnum) == WEAPON_ROCKETLAUNCHER
+						|| WEAPONKIND(weapon->weaponnum) == WEAPON_ROCKETLAUNCHER_34
+						|| WEAPONKIND(weapon->weaponnum) == WEAPON_SLAYER
+						|| WEAPONKIND(weapon->weaponnum) == WEAPON_DEVASTATOR
 						|| (
 							!g_Vars.normmplayerisrunning
-							&& weapon->weaponnum == WEAPON_DY357MAGNUM
+							&& WEAPONKIND(weapon->weaponnum) == WEAPON_DY357MAGNUM
 							&& chr->headnum != HEAD_JONATHAN
 							&& chr->headnum != HEAD_CHRIST)
 						|| (
 							!g_Vars.normmplayerisrunning
-							&& weapon->weaponnum == WEAPON_DY357LX)
+							&& WEAPONKIND(weapon->weaponnum) == WEAPON_DY357LX)
 						|| (
 							!g_Vars.normmplayerisrunning
-							&& weapon->weaponnum == WEAPON_SHOTGUN)) {
+							&& WEAPONKIND(weapon->weaponnum) == WEAPON_SHOTGUN)) {
 					singleshot[i] = true;
 				}
 			}
@@ -3745,6 +3764,13 @@ s32 gsetGetBlurAmount(struct gset *gset)
 		amount = TICKS(100);
 	}
 
+#ifdef PD_MODS
+	// MOD: mods - another game's weapon with a blur of its own (GoldenEye X's Taser)
+	if (modweaponBlurAmount(gset->weaponnum) > 0) {
+		amount = TICKS(modweaponBlurAmount(gset->weaponnum));
+	}
+#endif
+
 	return amount;
 }
 
@@ -3886,6 +3912,34 @@ void chrChoke(struct chrdata *chr, s32 choketype)
 				nextindexdrcaroll = 0;
 			}
 		}
+#ifdef PD_MODS
+	} else if (modaioIsChrCarroll(chr->bodynum, chr->headnum)) {
+		// MOD: All in One - its playable Dr. Caroll
+		s16 sounds[] = {
+			SFX_ARGH_DRCAROLL_0240,
+			SFX_ARGH_DRCAROLL_024C,
+			SFX_ARGH_DRCAROLL_0250,
+			SFX_ARGH_DRCAROLL_0251,
+			SFX_ARGH_DRCAROLL_0259,
+			SFX_ARGH_DRCAROLL_025A,
+		};
+
+		soundnum = sounds[nextindexdrcaroll];
+		nextindexdrcaroll++;
+
+		if (nextindexdrcaroll >= ARRAYCOUNT(sounds)) {
+			nextindexdrcaroll = 0;
+		}
+	} else if (modaioIsChrSkedar(chr->bodynum, chr->headnum)) {
+		// MOD: All in One - its playable Skedar
+		s16 sounds[] = {
+			SFX_SKEDAR_ROAR_052D,
+			SFX_SKEDAR_ROAR_052E,
+			SFX_SKEDAR_ROAR_052F,
+		};
+
+		soundnum = sounds[rngRandom() % ARRAYCOUNT(sounds)];
+#endif
 	} else if (chr->headnum == HEAD_THEKING
 			|| chr->headnum == HEAD_ELVIS
 			|| chr->headnum == HEAD_MAIAN_S
@@ -4098,6 +4152,12 @@ void chrSetShield(struct chrdata *chr, f32 amount)
 
 	chr->cshield = amount;
 
+#ifdef PD_MODS
+	if (amount <= 0) {
+		modweaponsSetChrArmour(chr, false); // MOD: mods - another game's armour gone
+	}
+#endif
+
 	if ((chr->hidden & CHRHFLAG_INFINITESHIELD) && chr->cshield < 1) {
 		chr->cshield = 1;
 	}
@@ -4293,6 +4353,9 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 	f32 headshotdamagescale = 1;
 	bool usedshield = false;
 	bool showshield = false;
+#ifdef PD_MODS
+	bool armourhit = false; // MOD: mods - another game's body armour hit
+#endif
 	bool showdamage = false;
 	struct gset gset2 = {0};
 	f32 explosionforce = damage;
@@ -4320,7 +4383,7 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 	}
 
 	if (gset) {
-		if (gset->weaponnum == WEAPON_COMBATKNIFE) {
+		if (WEAPONKIND(gset->weaponnum) == WEAPON_COMBATKNIFE) {
 			if (gset->weaponfunc == FUNC_2) {
 				canchoke = false;
 			}
@@ -4402,6 +4465,11 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 	func = gsetGetWeaponFunction(gset);
 	ismelee = func && (func->type & 0xff) == INVENTORYFUNCTYPE_MELEE;
 	makedizzy = race != RACE_DRCAROLL && gsetHasFunctionFlags(gset, FUNCFLAG_MAKEDIZZY);
+#ifdef PD_MODS
+	if (race != RACE_DRCAROLL && modweaponBlurAmount(gset->weaponnum) > 0) {
+		makedizzy = true; // MOD: mods - another game's weapon with a blur of its own (the Taser)
+	}
+#endif
 #ifdef PD_PHYSICS
 
 	// MOD: Deadly Punch - the cheat's punch kills (a punch only dizzies and
@@ -4564,7 +4632,7 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 	}
 
 	// If using the shotgun, scale the damage based on distance
-	if (aprop && aprop->type == PROPTYPE_CHR && gset->weaponnum == WEAPON_SHOTGUN) {
+	if (aprop && aprop->type == PROPTYPE_CHR && WEAPONLIKE(gset->weaponnum, WEAPON_SHOTGUN)) { // MOD: mods - and another game's shotguns
 		f32 xdiff = aprop->pos.x - vprop->pos.x;
 		f32 ydiff = aprop->pos.y - vprop->pos.y;
 		f32 zdiff = aprop->pos.z - vprop->pos.z;
@@ -4596,7 +4664,36 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 			armourscale = 4;
 		}
 
+#ifdef PD_MODS
+		// MOD: mods - another game's body armour: a shot that hits the gun or the hat
+		// doesn't touch it, as in GoldenEye X
+		if (shield > 0 && CHRARMOUR(chr) && (hitpart == HITPART_GUN || hitpart == HITPART_HAT)) {
+			shield = 0;
+		}
+#endif
+
 		if (shield > 0) {
+#ifdef PD_MODS
+			const s32 wasarmour = CHRARMOUR(chr); // MOD: mods - (taken before the hit can use it up)
+#endif
+#ifndef PLATFORM_N64
+			// MOD: handicap on shields - the handicap is the shot player's: it was the
+			// current player's (whoever's view the hit happened in), so a simulant's
+			// shield took another player's handicap. A player's shield takes theirs as
+			// their health does; a simulant's none. Another game's body armour takes no
+			// handicap, as in GoldenEye.
+			if (g_Vars.normmplayerisrunning && vprop->type == PROPTYPE_PLAYER
+#ifdef PD_MODS
+					&& !wasarmour
+#endif
+					) {
+				s32 victimnum = playermgrGetPlayerNumByProp(vprop);
+
+				if (victimnum >= 0 && victimnum < MAX_PLAYERS) {
+					damage /= mpHandicapToDamageScale(g_PlayerConfigsArray[g_Vars.playerstats[victimnum].mpindex].handicap);
+				}
+			}
+#else
 			if (g_Vars.normmplayerisrunning) {
 #if VERSION >= VERSION_PAL_FINAL
 				// Fixing a @bug?
@@ -4605,6 +4702,7 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 				damage /= mpHandicapToDamageScale(g_PlayerConfigsArray[g_Vars.currentplayerstats->mpindex].handicap);
 #endif
 			}
+#endif
 
 			chr->chrflags |= CHRCFLAG_SHIELDDAMAGED;
 
@@ -4624,10 +4722,24 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 				chrSetShield(chr, shield);
 			} else {
 				// Shield is now gone
+#ifdef PD_MODS
+				if (wasarmour) {
+					// MOD: mods - another game's body armour: what it couldn't take goes
+					// to the wearer's health, as in GoldenEye
+					damage -= shield * armourscale;
+					sysLogPrintf(LOG_NOTE, "ARMOUR: broken, %.2f damage goes through", damage);
+				} else
+#endif
 				damage = 0;
 				chrSetShield(chr, 0);
 			}
 
+#ifdef PD_MODS
+			// MOD: mods - another game's body armour: the hit flash, not the shield's screen effect
+			if (wasarmour) { // (used up by this hit too: the armour's, not the shield's)
+				armourhit = true;
+			} else
+#endif
 			showshield = true;
 			usedshield = true;
 		}
@@ -4727,7 +4839,7 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 		angle = chrGetAngleToPos(chr, &sp9c);
 
 		// Knife in the back to an unalerted chr is lethal
-		if (gset->weaponnum == WEAPON_COMBATKNIFE
+		if (WEAPONKIND(gset->weaponnum) == WEAPON_COMBATKNIFE
 				&& gset->weaponfunc == FUNC_PRIMARY
 				&& angle > 2.0940616130829f
 				&& angle < 4.1881237030029f
@@ -4781,9 +4893,16 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 
 				if (isshoot && !usedshield) {
 					chrFlinchHead(chr, angle);
+#ifdef PD_MODS
+					// MOD: mods - another game's weapons (GoldenEye X's): no player headshot
+					// bonus, as its code has it (the head's 4x only); the game's weapons as always
+					if (headshotdamagescale != 1 && gset && modweaponIsFromGame(gset->weaponnum)) {
+						sysLogPrintf(LOG_NOTE, "HEADSHOT: weapon 0x%02x is another game's: no %.0fx bonus", gset->weaponnum, headshotdamagescale);
+					} else
+#endif
 					damage *= headshotdamagescale;
 
-					if (gset->weaponnum == WEAPON_COMBATKNIFE && gset->weaponfunc != FUNC_POISON) {
+					if (WEAPONKIND(gset->weaponnum) == WEAPON_COMBATKNIFE && gset->weaponfunc != FUNC_POISON) {
 						damage += damage;
 					}
 				}
@@ -4893,7 +5012,11 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 				g_Vars.currentplayer->bondshotspeed.x += vector->x * boostscale;
 				g_Vars.currentplayer->bondshotspeed.z += vector->z * boostscale;
 
-				if (showdamage) {
+				if (showdamage
+#ifdef PD_MODS
+						|| armourhit
+#endif
+						) {
 					playerDisplayDamage();
 				}
 
@@ -5109,13 +5232,15 @@ void chrDamage(struct chrdata *chr, f32 damage, struct coord *vector, struct gse
 					if (makedizzy && chr->damage >= chr->maxdamage) {
 						chr->damage = chr->maxdamage - 0.1f;
 #ifndef PLATFORM_N64
-						// MOD: psychosis no knockout - a psychosis headshot (4x) can
-						// reach maxdamage. In the original the argh below overwrote
-						// the knockout at once; the knockout fix in chrReactToDamage
-						// keeps it, so the guard went down. The gun never knocks out.
-						if (gsetHasFunctionFlags(gset, FUNCFLAG_PSYCHOSIS)) {
-							sysLogPrintf(LOG_NOTE, "PSYCHOSIS: chr %d took enough psychosis damage to be knocked out (hitpart %d): kept standing",
-								chr->chrnum, hitpart);
+						// MOD: dizzy no knockout - a dizzying hit reaching maxdamage (a headshot's
+						// 4x). In the original the argh below overwrote the knockout at once for
+						// weapons that stun (the tranquilizer, the psychosis gun, the crossbow):
+						// only the ones that don't (punches, pistol whips) knocked out. The
+						// knockout fix in chrReactToDamage kept it, so one tranquilizer headshot
+						// knocked a guard out. As in the original: he stays up (its drug builds up)
+						if (!gsetHasFunctionFlags(gset, FUNCFLAG_NOSTUN)) {
+							sysLogPrintf(LOG_NOTE, "KNOCKOUT: chr %d took enough dizzying damage (weapon %d, hitpart %d): kept standing, as in the original",
+								chr->chrnum, gset ? gset->weaponnum : -1, hitpart);
 						} else
 #endif
 						{
@@ -6525,9 +6650,9 @@ bool chrHasLosToEntity(struct chrdata *chr, struct coord *chrpos, RoomNum *chrro
 		if (weaponprop) {
 			struct weaponobj *weapon = weaponprop->weapon;
 
-			if (weapon->weaponnum == WEAPON_ROCKETLAUNCHER
-					|| weapon->weaponnum == WEAPON_SLAYER
-					|| weapon->weaponnum == WEAPON_ROCKETLAUNCHER_34) {
+			if (WEAPONKIND(weapon->weaponnum) == WEAPON_ROCKETLAUNCHER
+					|| WEAPONKIND(weapon->weaponnum) == WEAPON_SLAYER
+					|| WEAPONKIND(weapon->weaponnum) == WEAPON_ROCKETLAUNCHER_34) {
 				types = CDTYPE_DOORSWITHOUTFLAG | CDTYPE_OBJSIMMUNETOEXPLOSIONS | CDTYPE_ALL;
 			} else {
 				types = CDTYPE_DOORSWITHOUTFLAG | CDTYPE_OBJSIMMUNETOGUNFIRE | CDTYPE_ALL;
@@ -7788,6 +7913,12 @@ bool chrConsiderGrenadeThrow(struct chrdata *chr, u32 attackflags, u32 entityid)
 					flags = OBJFLAG_WEAPON_LEFTHANDED;
 				}
 
+#ifdef PD_MODS
+				// MOD: Enemy GoldenEye Weapons - GoldenEye X's Hand Grenade (its look), N-Bombs too
+				if (modweaponsEnemyClassicGrenadeModel() >= 0) {
+					prop = chrGiveWeapon(chr, modweaponsEnemyClassicGrenadeModel(), WEAPON_GRENADE, flags);
+				} else
+#endif
 				if (stageGetIndex(g_Vars.stagenum) == STAGEINDEX_MBR) {
 					prop = chrGiveWeapon(chr, MODEL_CHRGRENADE, WEAPON_NBOMB, flags);
 				} else {
@@ -8352,6 +8483,17 @@ void chrTickDead(struct chrdata *chr)
 			chr->fadealpha = 0;
 
 			if (aibot) {
+#ifndef PLATFORM_N64
+				// MOD: combat simulator extras - by murkantor (Perfect Dark Kai): a simulant
+				// out of lives stays down
+				if (!mpextrasCanRespawn(chr)) {
+#ifdef PD_PHYSICS
+					if (ragdollMpKeepsBody(chr)) {
+						chr->fadealpha = 0xff;
+					}
+#endif
+				} else
+#endif
 				botSpawn(chr, true);
 			} else {
 				chr->hidden |= CHRHFLAG_DELETING;
@@ -9722,7 +9864,7 @@ void chrCalculateHit(struct chrdata *chr, bool *angleokptr, bool *hit, struct gs
 	*hit = false;
 
 	// Determine the distance at which accuracy starts to taper off
-	switch (gset->weaponnum) {
+	switch (WEAPONKIND(gset->weaponnum)) {
 	case WEAPON_FALCON2:
 	case WEAPON_FALCON2_SILENCER:
 	case WEAPON_MAULER:
@@ -9812,7 +9954,7 @@ void chrCalculateHit(struct chrdata *chr, bool *angleokptr, bool *hit, struct gs
 		}
 
 		// Shotgun doubles the value due to more bullets
-		if (gset->weaponnum == WEAPON_SHOTGUN) {
+		if (WEAPONLIKE(gset->weaponnum, WEAPON_SHOTGUN)) { // MOD: mods
 			accuracy += accuracy;
 		}
 
@@ -10180,7 +10322,7 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 
 				shotdue = true;
 
-				if ((chr->unk32c_12 & (1 << handnum)) || gset.weaponnum == WEAPON_LASER) {
+				if ((chr->unk32c_12 & (1 << handnum)) || WEAPONKIND(gset.weaponnum) == WEAPON_LASER) {
 					makebeam = true;
 				}
 
@@ -10328,12 +10470,12 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 				sqshotdist = xdiff * xdiff + ydiff * ydiff + zdiff * zdiff;
 
 				// Handle projectile launchers specially
-				if (gset.weaponnum == WEAPON_ROCKETLAUNCHER
-						|| gset.weaponnum == WEAPON_SLAYER
-						|| (gset.weaponnum == WEAPON_SUPERDRAGON && gset.weaponfunc == FUNC_SECONDARY)
-						|| gset.weaponnum == WEAPON_DEVASTATOR
-						|| gset.weaponnum == WEAPON_CROSSBOW
-						|| gset.weaponnum == WEAPON_ROCKETLAUNCHER_34) {
+				if (WEAPONKIND(gset.weaponnum) == WEAPON_ROCKETLAUNCHER
+						|| WEAPONKIND(gset.weaponnum) == WEAPON_SLAYER
+						|| (WEAPONKIND(gset.weaponnum) == WEAPON_SUPERDRAGON && gset.weaponfunc == FUNC_SECONDARY)
+						|| WEAPONKIND(gset.weaponnum) == WEAPON_DEVASTATOR
+						|| WEAPONKIND(gset.weaponnum) == WEAPON_CROSSBOW
+						|| WEAPONKIND(gset.weaponnum) == WEAPON_ROCKETLAUNCHER_34) {
 					makebeam = false;
 
 					// Solo chrs won't fire their projectile weapon
@@ -10350,9 +10492,9 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 						struct weaponfunc_shootprojectile *func = weapondef->functions[gset.weaponfunc];
 
 						// Handle creating the projectile
-						if (gset.weaponnum == WEAPON_ROCKETLAUNCHER
-								|| gset.weaponnum == WEAPON_ROCKETLAUNCHER_34
-								|| gset.weaponnum == WEAPON_SLAYER) {
+						if (WEAPONKIND(gset.weaponnum) == WEAPON_ROCKETLAUNCHER
+								|| WEAPONKIND(gset.weaponnum) == WEAPON_ROCKETLAUNCHER_34
+								|| WEAPONKIND(gset.weaponnum) == WEAPON_SLAYER) {
 							s32 rocketweaponnum = WEAPON_ROCKET;
 
 							if (func->base.base.flags & FUNCFLAG_HOMINGROCKET) {
@@ -10360,19 +10502,19 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 							}
 
 							projectileobj = weaponCreateProjectileFromWeaponNum(func->projectilemodelnum, rocketweaponnum, chr);
-						} else if (gset.weaponnum == WEAPON_CROSSBOW) {
+						} else if (WEAPONKIND(gset.weaponnum) == WEAPON_CROSSBOW) {
 							projectileobj = weaponCreateProjectileFromWeaponNum(func->projectilemodelnum, WEAPON_BOLT, chr);
 
 							if (projectileobj) {
 								projectileobj->gunfunc = gset.weaponfunc;
 							}
-						} else if (gset.weaponnum == WEAPON_DEVASTATOR) {
+						} else if (WEAPONKIND(gset.weaponnum) == WEAPON_DEVASTATOR) {
 							projectileobj = weaponCreateProjectileFromWeaponNum(func->projectilemodelnum, WEAPON_GRENADEROUND, chr);
 
 							if (projectileobj) {
 								projectileobj->gunfunc = gset.weaponfunc;
 							}
-						} else if (gset.weaponnum == WEAPON_SUPERDRAGON) {
+						} else if (WEAPONKIND(gset.weaponnum) == WEAPON_SUPERDRAGON) {
 							projectileobj = weaponCreateProjectileFromWeaponNum(func->projectilemodelnum, WEAPON_GRENADEROUND, chr);
 
 							if (projectileobj) {
@@ -10397,9 +10539,9 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 								struct coord aimpos;
 
 								if (gset.weaponfunc == FUNC_PRIMARY &&
-										(gset.weaponnum == WEAPON_ROCKETLAUNCHER
-										 || gset.weaponnum == WEAPON_ROCKETLAUNCHER_34
-										 || gset.weaponnum == WEAPON_SLAYER)) {
+										(WEAPONKIND(gset.weaponnum) == WEAPON_ROCKETLAUNCHER
+										 || WEAPONKIND(gset.weaponnum) == WEAPON_ROCKETLAUNCHER_34
+										 || WEAPONKIND(gset.weaponnum) == WEAPON_SLAYER)) {
 									if (targetprop->type == PROPTYPE_CHR || targetprop->type == PROPTYPE_PLAYER) {
 										// Rockets - aim at target's feet
 										aimpos.x = targetprop->pos.x;
@@ -10413,8 +10555,8 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 										guNormalize(&vector.x, &vector.y, &vector.z);
 										hasaimpos = true;
 									}
-								} else if ((gset.weaponnum == WEAPON_DEVASTATOR && gset.weaponfunc == FUNC_PRIMARY)
-										|| gset.weaponnum == WEAPON_SUPERDRAGON) {
+								} else if ((WEAPONKIND(gset.weaponnum) == WEAPON_DEVASTATOR && gset.weaponfunc == FUNC_PRIMARY)
+										|| WEAPONKIND(gset.weaponnum) == WEAPON_SUPERDRAGON) {
 									if (targetprop->type == PROPTYPE_CHR || targetprop->type == PROPTYPE_PLAYER) {
 										// Grenades - aim at target's feet
 										aimpos.x = targetprop->pos.x;
@@ -10424,8 +10566,8 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 										chrCalculateTrajectory(&gunpos, spcc, &aimpos, &vector);
 										hasaimpos = true;
 									}
-								} else if ((gset.weaponnum == WEAPON_DEVASTATOR && gset.weaponfunc == FUNC_SECONDARY)
-										|| gset.weaponnum == WEAPON_CROSSBOW) {
+								} else if ((WEAPONKIND(gset.weaponnum) == WEAPON_DEVASTATOR && gset.weaponfunc == FUNC_SECONDARY)
+										|| WEAPONKIND(gset.weaponnum) == WEAPON_CROSSBOW) {
 									// Wall hugger grenade or crossbow - aim at target directly
 									aimpos.x = targetprop->pos.x;
 									aimpos.y = targetprop->pos.y;
@@ -10583,7 +10725,7 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 #endif
 							bgunPlayPropHitSound(&gset, targetprop, -1);
 
-							if (targetchr->model && chrGetShield(targetchr) > 0) {
+							if (targetchr->model && chrGetShield(targetchr) > 0 && !CHRARMOUR(targetchr)) { // MOD: mods - (armour: no shield)
 								chrCalculateShieldHit(targetchr, &hitpos, &vector, &node, &hitpart, &model, &side);
 							}
 
@@ -10617,7 +10759,7 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 
 									bgunPlayPropHitSound(&gset, hitprop, -1);
 
-									if (hitchr->model && chrGetShield(hitchr) > 0) {
+									if (hitchr->model && chrGetShield(hitchr) > 0 && !CHRARMOUR(hitchr)) { // MOD: mods - (armour: no shield)
 										chrCalculateShieldHit(hitchr, &hitpos, &vector, &node, &hitpart, &model, &side);
 									}
 
@@ -10669,7 +10811,13 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 						}
 
 						// Create explosion if using Phoenix
+#ifndef PLATFORM_N64
+						// MOD: mods - by the function's explosive shells, as the player's shots go
+						// (prop.c): another game's guns have them too (GoldenEye X's Platinum Gun)
+						if (gsetGetWeaponFunction(&gset) && (gsetGetWeaponFunction(&gset)->flags & FUNCFLAG_EXPLOSIVESHELLS)) {
+#else
 						if (gset.weaponnum == WEAPON_PHOENIX && gset.weaponfunc == FUNC_SECONDARY) {
+#endif
 							s32 playernum = chr->aibot ? mpPlayerGetIndex(chr) : g_Vars.currentplayernum;
 
 							if (!queriedhitrooms) {
@@ -10687,8 +10835,13 @@ void chrTickShoot(struct chrdata *chr, s32 handnum)
 			}
 		}
 
+#ifdef PD_MODS
+		if (makebeam && modweaponHasBehaviour(gset.weaponnum, MWB_TRACER)) {
+			// MOD: mods - another game's guns' tracers
+		} else
+#endif
 		if (makebeam) {
-			switch (gset.weaponnum) {
+			switch (WEAPONKIND(gset.weaponnum)) {
 			case WEAPON_FALCON2:
 			case WEAPON_FALCON2_SILENCER:
 			case WEAPON_FALCON2_SCOPE:
@@ -16505,7 +16658,11 @@ void rebuildTeams(void)
 		for (i = 0; i < numchrs; i++) {
 			chr = &g_ChrSlots[i];
 
-			if (chr->chrnum >= 0 && (chr->team & teammasks[team])) {
+			if (chr->chrnum >= 0 && (chr->team & teammasks[team])
+#ifndef PLATFORM_N64
+					&& index < TEAMLIST_LEN - 1 // MOD: chr lists - never past the end
+#endif
+					) {
 				g_TeamList[index] = chr->chrnum;
 				index++;
 			}
@@ -16514,7 +16671,7 @@ void rebuildTeams(void)
 		g_TeamList[index] = -2;
 		index++;
 
-		if (index >= (MAX_CHRSPERTEAM + 1) * MAX_TEAMS) {
+		if (index >= TEAMLIST_LEN) {
 			break;
 		}
 	}
@@ -16546,7 +16703,11 @@ void rebuildSquadrons(void)
 			struct chrdata *chr = &g_ChrSlots[i];
 
 			if (chr->chrnum >= 0 && chr->squadron == squadron) {
-				if (chr->prop == NULL || chr->prop->type != PROPTYPE_PLAYER) {
+				if ((chr->prop == NULL || chr->prop->type != PROPTYPE_PLAYER)
+#ifndef PLATFORM_N64
+						&& index < SQUADRONLIST_LEN - 1 // MOD: chr lists - never past the end
+#endif
+						) {
 					g_SquadronList[index] = chr->chrnum;
 					index++;
 				}
@@ -16556,7 +16717,7 @@ void rebuildSquadrons(void)
 		g_SquadronList[index] = -2;
 		index++;
 
-		if (index >= (MAX_CHRSPERSQUADRON + 1) * MAX_SQUADRONS) {
+		if (index >= SQUADRONLIST_LEN) {
 			break;
 		}
 	}

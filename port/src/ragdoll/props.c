@@ -13,7 +13,7 @@ static s32 g_RdNumPropSnaps = 0;
 #define RD_MAXPROPPIECES 16
 #define RD_PROPRANGE     250.0f // how far around a ragdoll to look for props
 
-struct ragdollprop g_RagdollProps[RD_MAXPROPS];
+static struct ragdollprop g_RagdollProps[RD_MAXPROPS];
 s32 g_RagdollNumProps = 0;
 
 struct propgeo {
@@ -22,6 +22,7 @@ struct propgeo {
 	s32 numpieces;
 };
 
+#define RD_LIFTFLOOR_DEPTH 30.0f // lifts' floors are this thick, downwards (props.c ragdollGetPropGeometry)
 #define RD_PROP_MINTHICK 14.0f // thin props (glass panes, railings) are made at least this thick
 
 /**
@@ -189,6 +190,34 @@ static bool ragdollGetPropGeometry(struct prop *prop, struct propgeo *pg)
 
 		} else {
 			break; // unknown type: the rest can't be walked
+		}
+
+		// MOD: ragdoll physics - a lift's floor is a slab down to RD_LIFTFLOOR_DEPTH under it, not
+		// a 4 unit tile: a moving lift went up through hands and feet lying on it (they hung under it)
+		if (piece->numverts >= 3 && piece->numverts <= PDPHYS_MAX_PIECE_VERTS / 2 && piece->thickness > 0.0f
+				&& prop->type == PROPTYPE_OBJ && prop->obj && prop->obj->type == OBJTYPE_LIFT) {
+			f32 e1[3], e2[3], nrm[3];
+
+			rdVecSub(&v[3], &v[0], e1);
+			rdVecSub(&v[6], &v[0], e2);
+			rdVecCross(e1, e2, nrm);
+
+			if (rdVecLen(nrm) > 0.0001f) {
+				rdVecNorm(nrm);
+			}
+
+			if (fabsf(nrm[1]) > 0.7f) {
+				const s32 count = piece->numverts;
+
+				for (i = 0; i < count; i++) {
+					v[(count + i) * 3 + 0] = v[i * 3 + 0];
+					v[(count + i) * 3 + 1] = v[i * 3 + 1] - RD_LIFTFLOOR_DEPTH;
+					v[(count + i) * 3 + 2] = v[i * 3 + 2];
+				}
+
+				piece->numverts = count * 2;
+				piece->thickness = 0.0f;
+			}
 		}
 
 		if (piece->numverts >= 3) {
@@ -459,20 +488,15 @@ static void rdThickenBackrest(struct propmesh *pm, struct defaultobj *obj)
 		f32 *a = &pm->verts[idx[0] * 3];
 		f32 *b = &pm->verts[idx[1] * 3];
 		f32 *c = &pm->verts[idx[2] * 3];
-		f32 e1[3], e2[3], n[3], cen[3], away[3];
+		f32 n[3], cen[3], away[3];
 		f32 nl, nup, top, side;
 		s32 base;
 
 		for (k = 0; k < 3; k++) {
-			e1[k] = b[k] - a[k];
-			e2[k] = c[k] - a[k];
 			cen[k] = (a[k] + b[k] + c[k]) / 3.0f;
 		}
 
-		n[0] = e1[1] * e2[2] - e1[2] * e2[1];
-		n[1] = e1[2] * e2[0] - e1[0] * e2[2];
-		n[2] = e1[0] * e2[1] - e1[1] * e2[0];
-		nl = rdVecLen(n);
+		nl = triCross(a, b, c, n);
 
 		if (nl < 0.0001f) {
 			continue;
@@ -557,7 +581,7 @@ static void rdThickenBackrest(struct propmesh *pm, struct defaultobj *obj)
 	}
 }
 
-static bool ragdollGetPropModelMesh(struct prop *prop, struct propmesh *pm)
+static bool ragdollGetPropModelMesh(struct prop *prop, struct propmesh *pm, bool levelsolid)
 {
 	struct defaultobj *obj;
 	struct rdmeshctx ctx;
@@ -575,8 +599,9 @@ static bool ragdollGetPropModelMesh(struct prop *prop, struct propmesh *pm)
 		return false;
 	}
 
-	// Only what the game itself treats as solid
-	if (!propUpdateGeometry(prop, &start, &end) || start == NULL || end == NULL) {
+	// Only what the game itself treats as solid (or what the level's own
+	// collision makes solid: rdObjLevelSolid)
+	if (!levelsolid && (!propUpdateGeometry(prop, &start, &end) || start == NULL || end == NULL)) {
 		return false;
 	}
 
@@ -759,17 +784,149 @@ static void ragdollSyncPropGeo(struct prop *prop, struct propgeo *pgp, f32 dt);
 static void ragdollSyncPropMesh(struct prop *prop, struct propmesh *pm, f32 dt);
 static struct propmesh g_RdPropMesh;
 
+/**
+ * Scenery objects without collision of their own whose solidity is in the
+ * level's collision instead: GoldenEye X's Streets' buildings are objects,
+ * with the level's walls around them (and nothing drawn by the rooms there,
+ * so those walls are left out as invisible ones and the rooms' drawn surfaces
+ * don't have them either). Such an object stands in for those walls: big,
+ * still, and with at least two of the level's walls inside its box. Worked
+ * out once per object for the stage.
+ */
+#define RD_LEVELSOLID_MINSIZE 200.0f
+#define RD_LEVELSOLID_MARGIN  40.0f
+
+static struct prop *g_RdLevelSolidProps = NULL; // the stage's props array the cache is for
+static s32 g_RdLevelSolidNum = 0;
+static u8 *g_RdLevelSolid = NULL; // per prop: 0 not worked out, 1 no, 2 yes
+
+static bool rdObjLevelSolidCheck(struct prop *prop)
+{
+	struct defaultobj *obj = prop->obj;
+	f32 c[8][3];
+	f32 lo[3] = { 1e9f, 1e9f, 1e9f };
+	f32 hi[3] = { -1e9f, -1e9f, -1e9f };
+	s32 i, k, r, numwalls = 0;
+
+	if (obj->unkgeo != NULL || obj->type == OBJTYPE_GLASS || obj->type == OBJTYPE_TINTEDGLASS
+			|| obj->type == OBJTYPE_LIFT || obj->type == OBJTYPE_DOOR
+			|| (obj->hidden & (OBJHFLAG_PROJECTILE | OBJHFLAG_EMBEDDED)) || prop->parent
+			|| (obj->flags3 & OBJFLAG3_PUSHABLE) || !rdObjBboxCorners(obj, c)) {
+		return false;
+	}
+
+	for (i = 0; i < 8; i++) {
+		for (k = 0; k < 3; k++) {
+			lo[k] = RD_MIN(lo[k], c[i][k]);
+			hi[k] = RD_MAX(hi[k], c[i][k]);
+		}
+	}
+
+	if (hi[0] - lo[0] < RD_LEVELSOLID_MINSIZE && hi[2] - lo[2] < RD_LEVELSOLID_MINSIZE) {
+		return false;
+	}
+
+	for (k = 0; k < 3; k++) {
+		lo[k] -= RD_LEVELSOLID_MARGIN;
+		hi[k] += RD_LEVELSOLID_MARGIN;
+	}
+
+	for (r = 0; r < 8 && prop->rooms[r] != -1 && numwalls < 2; r++) {
+		const s32 room = prop->rooms[r];
+		struct geo *geo;
+		u8 *end;
+
+		if (room <= 0 || room >= g_TileNumRooms) {
+			continue;
+		}
+
+		geo = (struct geo *) (g_TileFileData.u8 + g_TileRooms[room]);
+		end = g_TileFileData.u8 + g_TileRooms[room + 1];
+
+		for (; geo && (u8 *) geo < end && numwalls < 2; geo = rdGeoNext(geo)) {
+			struct geotilei *tile = (struct geotilei *) geo;
+			bool inside = true;
+
+			if (geo->type != GEOTYPE_TILE_I || (geo->flags & GEOFLAG_WALL) == 0) {
+				continue;
+			}
+
+			for (i = 0; i < geo->numvertices && inside; i++) {
+				for (k = 0; k < 3; k++) {
+					if (tile->vertices[i][k] < lo[k] || tile->vertices[i][k] > hi[k]) {
+						inside = false;
+						break;
+					}
+				}
+			}
+
+			numwalls += inside;
+		}
+	}
+
+	if (numwalls >= 2) {
+		sysLogPrintf(LOG_NOTE, "PHYSICS: object %d (type %d, model %d) has no collision but the level's walls around it: solid for bodies as its model",
+				(s32) (prop - g_Vars.props), obj->type, obj->modelnum);
+		return true;
+	}
+
+	return false;
+}
+
+static bool rdObjLevelSolid(struct prop *prop)
+{
+	const s32 index = (s32) (prop - g_Vars.props);
+
+	if (prop->type != PROPTYPE_OBJ || prop->obj == NULL || prop->obj->model == NULL || index < 0 || index >= g_Vars.maxprops) {
+		return false;
+	}
+
+	if (g_RdLevelSolidProps != g_Vars.props || g_RdLevelSolidNum != g_Vars.maxprops) {
+		g_RdLevelSolid = realloc(g_RdLevelSolid, g_Vars.maxprops);
+
+		if (g_RdLevelSolid == NULL) {
+			g_RdLevelSolidProps = NULL;
+			return false;
+		}
+
+		memset(g_RdLevelSolid, 0, g_Vars.maxprops);
+		g_RdLevelSolidProps = g_Vars.props;
+		g_RdLevelSolidNum = g_Vars.maxprops;
+	}
+
+	if (g_RdLevelSolid[index] == 0) {
+		g_RdLevelSolid[index] = rdObjLevelSolidCheck(prop) ? 2 : 1;
+	}
+
+	return g_RdLevelSolid[index] == 2;
+}
+
 static void ragdollSyncProp(struct prop *prop, f32 dt)
 {
 	static struct propgeo pg;
 	struct ragdollprop *rp = rdPropFind(prop, NULL);
+	bool levelsolid;
 
 	if (rp && rp->seen) {
 		return; // already handled this tick (near more than one ragdoll)
 	}
 
+	levelsolid = prop->type == PROPTYPE_OBJ && prop->obj && prop->obj->unkgeo == NULL
+		&& (prop->obj->hidden2 & OBJH2FLAG_DESTROYED) == 0 && rdObjLevelSolid(prop);
+
 	// What the player walks through, bodies fall through too (except glass
-	// without collision of its own: the game relies on the wall behind it)
+	// without collision of its own: the game relies on the wall behind it,
+	// and scenery the level's walls are around: rdObjLevelSolid)
+	if (levelsolid) {
+		if (ragdollGetPropModelMesh(prop, &g_RdPropMesh, true)) {
+			ragdollSyncPropMesh(prop, &g_RdPropMesh, dt);
+		} else if (rp) {
+			ragdollPropRelease(rp);
+		}
+
+		return;
+	}
+
 	if ((prop->type == PROPTYPE_OBJ && prop->obj && !propIsOfCdType(prop, CDTYPE_ALL)
 				&& prop->obj->type != OBJTYPE_GLASS && prop->obj->type != OBJTYPE_TINTEDGLASS)
 			|| (prop->obj && (prop->obj->hidden2 & OBJH2FLAG_DESTROYED))) { // (broken glass: gone at once)
@@ -780,7 +937,7 @@ static void ragdollSyncProp(struct prop *prop, f32 dt)
 		return;
 	}
 
-	if (ragdollGetPropModelMesh(prop, &g_RdPropMesh)) {
+	if (ragdollGetPropModelMesh(prop, &g_RdPropMesh, false)) {
 		ragdollSyncPropMesh(prop, &g_RdPropMesh, dt);
 		return;
 	}
@@ -1074,10 +1231,34 @@ static void ragdollSyncPropMesh(struct prop *prop, struct propmesh *pm, f32 dt)
 	}
 }
 
-/**
- * Called each tick before stepping: makes sure every door/lift/object near a
- * simulating ragdoll exists in Jolt and is where the game says it is.
- */
+// at is within range of the object's (world, axis-aligned) box
+static bool rdObjBoxNear(struct defaultobj *obj, struct coord *at, f32 range)
+{
+	f32 c[8][3];
+	f32 lo[3] = { 1e9f, 1e9f, 1e9f };
+	f32 hi[3] = { -1e9f, -1e9f, -1e9f };
+	s32 i, k;
+
+	if (obj == NULL || !rdObjBboxCorners(obj, c)) {
+		return false;
+	}
+
+	for (i = 0; i < 8; i++) {
+		for (k = 0; k < 3; k++) {
+			lo[k] = RD_MIN(lo[k], c[i][k]);
+			hi[k] = RD_MAX(hi[k], c[i][k]);
+		}
+	}
+
+	for (k = 0; k < 3; k++) {
+		if (at->f[k] < lo[k] - range || at->f[k] > hi[k] + range) {
+			return false;
+		}
+	}
+
+	return true;
+}
+
 /**
  * The doors and objects within reach of a place a body (or a cut piece of
  * one) is: in its rooms and the rooms next to them
@@ -1109,14 +1290,20 @@ static void ragdollSyncPropsAround(struct coord *at, RoomNum *atrooms, bool lift
 		if ((prop->type == PROPTYPE_OBJ || prop->type == PROPTYPE_DOOR) && prop->obj
 				&& (!liftsonly || (prop->type == PROPTYPE_OBJ && prop->obj->type == OBJTYPE_LIFT))) {
 			// Rooms can be big; skip props that are clearly out of reach
-			// (prop->pos is roughly the centre, so allow for large objects)
-			if (rdDistSqCoord(prop->pos.f, at) < RD_SQ(RD_PROPRANGE + 400.0f)) {
+			// (prop->pos is roughly the centre, so allow for large objects;
+			// scenery bigger than that by its box: Streets' buildings)
+			if (rdDistSqCoord(prop->pos.f, at) < RD_SQ(RD_PROPRANGE + 400.0f)
+					|| (prop->type == PROPTYPE_OBJ && rdObjBoxNear(prop->obj, at, RD_PROPRANGE))) {
 				ragdollSyncProp(prop, dt); // once a tick, however many bodies and pieces are near
 			}
 		}
 	}
 }
 
+/**
+ * Called each tick before stepping: makes sure every door/lift/object near a
+ * simulating ragdoll exists in Jolt and is where the game says it is.
+ */
 void ragdollSyncProps(f32 dt)
 {
 	RD_CRASHCTX("syncprops", -1, -1);
@@ -1301,8 +1488,34 @@ static void ragdollCarryOnLift(struct prop *lift, const f32 *d, const f32 *dv, c
 
 		ragdollUnsolid(rd, "a moving lift"); // MOD: combat simulator ragdolls - a moving lift carries it
 
+		// asleep, it stays where it is while the lift moves away from under it (or up through it)
+		if (rd->state == RDSTATE_SIMULATING && rd->handle >= 0 && pdphysRagdollIsAsleep(rd->handle)) {
+			const f32 zero[3] = { 0, 0, 0 };
+			pdphysRagdollAddVelocity(rd->handle, -1, zero); // wakes every part
+		}
+
 		rd->liftnear60 = g_Vars.lvframe60 > 0 ? g_Vars.lvframe60 : 1;
 		rdVecCopy(vel, rd->liftvel);
+
+		// the lift's floor under it (the highest point of the lift not above the body): where
+		// its shadow goes while it rides (the game's floor test doesn't see a moving lift)
+		{
+			f32 top = -1e9f;
+
+			for (p = 0; p < pg.numpieces; p++) {
+				for (k = 0; k < pg.pieces[p].numverts; k++) {
+					const f32 y = pg.pieces[p].verts[k * 3 + 1];
+
+					if (y <= pelvis[1] + 10.0f && y > top) {
+						top = y;
+					}
+				}
+			}
+
+			rd->liftfloor = top;
+			rd->liftprop = top > -1e8f ? lift : NULL;
+			rd->liftflooroff = top - lift->pos.y;
+		}
 
 		// Animation blend: the death animation plays on the lift, so its path
 		// (and the floor it expects) moves with the lift

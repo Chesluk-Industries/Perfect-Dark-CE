@@ -14,6 +14,9 @@
 #include "lib/ailist.h"
 #include "data.h"
 #include "types.h"
+#ifndef PLATFORM_N64
+#include "mpextras.h" // MOD: configure simulants
+#endif
 
 void botmgrRemoveAll(void)
 {
@@ -47,7 +50,12 @@ void botmgrAllocateBot(s32 chrnum, s32 aibotnum)
 		bodynum = BODY_DDSHOCK;
 	}
 
+#ifndef PLATFORM_N64
+	// MOD: configure simulants - Randomise Heights off: its body's height
+	model = bodyAllocateModel(bodynum, headnum, g_MpExtras.varysimheight ? 0 : SPAWNFLAG_FIXEDHEIGHT);
+#else
 	model = bodyAllocateModel(bodynum, headnum, 0);
+#endif
 
 	if (model != NULL) {
 		struct coord pos = {0.0f, 0.0f, 0.0f};

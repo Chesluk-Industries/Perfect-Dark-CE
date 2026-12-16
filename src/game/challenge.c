@@ -19,6 +19,17 @@
 #include "lib/rng.h"
 #include "data.h"
 #include "types.h"
+#ifndef PLATFORM_N64
+#include "modlang.h" // MOD: languages
+#endif
+#ifdef PD_MODS
+// MOD: All in One - the lists have room for the mod's characters: their counts
+#define CHALLENGE_NUMMPBODIES mpGetNumBodies()
+#define CHALLENGE_NUMMPHEADS mpGetNumHeads()
+#else
+#define CHALLENGE_NUMMPBODIES ARRAYCOUNT(g_MpBodies)
+#define CHALLENGE_NUMMPHEADS ARRAYCOUNT(g_MpHeads)
+#endif
 
 u8 g_MpFeaturesForceUnlocked[40];
 u8 g_MpFeaturesUnlocked[80];
@@ -66,7 +77,7 @@ bool challengeIsAvailable(s32 challengeindex)
 
 bool challengeIsAvailableToPlayer(s32 chrnum, s32 challengeindex)
 {
-	if ((g_MpSetup.chrslots & (1 << chrnum)) == 0) {
+	if ((g_MpSetup.chrslots & MPCHRSLOT(chrnum)) == 0) {
 		return 0;
 	}
 
@@ -224,7 +235,7 @@ void challengeDetermineUnlockedFeatures(void)
 	// If the ability to have 8 simulants hasn't been unlocked, limit them to 4
 	if (!challengeIsFeatureUnlocked(MPFEATURE_8BOTS)) {
 		for (k = 4; k < MAX_BOTS; k++) {
-			if (g_MpSetup.chrslots & (1 << (MAX_PLAYERS + k))) {
+			if (g_MpSetup.chrslots & MPCHRSLOT(MAX_PLAYERS + k)) {
 				mpRemoveSimulant(k);
 			}
 		}
@@ -243,7 +254,7 @@ void challengePerformSanityChecks(void)
 
 		// Reset player handicaps
 		for (i = 0; i < MAX_PLAYERS; i++) {
-			if (g_MpSetup.chrslots & (1 << i)) {
+			if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 				g_PlayerConfigsArray[i].handicap = 0x80;
 				numplayers++;
 			}
@@ -253,11 +264,11 @@ void challengePerformSanityChecks(void)
 		// for this number of players
 		g_MpSetup.chrslots &= 0x000f;
 
-		for (i = 0; i < MAX_BOTS; i++) {
+		for (i = 0; i < MAX_BOTS_PRESET; i++) { // MOD: 32 simulants - a challenge has 8
 			g_BotConfigsArray[i].difficulty = g_MpSimulantDifficultiesPerNumPlayers[i][numplayers - 1];
 
 			if (g_BotConfigsArray[i].difficulty != BOTDIFF_DISABLED) {
-				g_MpSetup.chrslots |= 1 << (i + MAX_PLAYERS);
+				g_MpSetup.chrslots |= MPCHRSLOT(i + MAX_PLAYERS);
 			}
 		}
 
@@ -421,6 +432,12 @@ struct mpconfigfull *challengeLoadConfig(s32 confignum, u8 *buffer, s32 len)
 
 	// Load mpstrings
 	bank = banks[language_id][0];
+
+#ifdef MODLANG
+	if (modlangGetMpStrings()) {
+		bank = (BTYPE)modlangGetMpStrings(); // MOD: languages - the PAL or JPN ROM's, in the language
+	}
+#endif
 	loadedstrings = dmaExecWithAutoAlign(buffer2, bank + confignum * sizeof(struct mpstrings), sizeof(struct mpstrings));
 
 	mpconfig->config = g_MpConfigs[confignum];
@@ -531,7 +548,7 @@ void challengeForceUnlockConfigFeatures(struct mpconfig *config, u8 *array, s32 
 	s32 numplayers;
 	s32 i;
 
-	for (i = 0; i < MAX_BOTS; i++) {
+	for (i = 0; i < MAX_BOTS_PRESET; i++) {
 		s32 simtype = mpFindBotProfile(config->simulants[i].type, BOTDIFF_NORMAL);
 
 		if (simtype >= 0) {
@@ -554,7 +571,7 @@ void challengeForceUnlockConfigFeatures(struct mpconfig *config, u8 *array, s32 
 			}
 		}
 
-		if (config->simulants[i].mpbodynum < ARRAYCOUNT(g_MpBodies)) {
+		if (config->simulants[i].mpbodynum < CHALLENGE_NUMMPBODIES) {
 			featurenum = g_MpBodies[config->simulants[i].mpbodynum].requirefeature;
 
 			if (featurenum) {
@@ -562,7 +579,7 @@ void challengeForceUnlockConfigFeatures(struct mpconfig *config, u8 *array, s32 
 			}
 		}
 
-		if (config->simulants[i].mpheadnum < ARRAYCOUNT(g_MpHeads)) {
+		if (config->simulants[i].mpheadnum < CHALLENGE_NUMMPHEADS) {
 			featurenum = g_MpHeads[config->simulants[i].mpheadnum].requirefeature;
 
 			if (featurenum) {
@@ -637,7 +654,7 @@ void challengeForceUnlockBotFeatures(void)
 		}
 
 		// Force unlock the simulant's body
-		if (g_BotConfigsArray[i].base.mpbodynum < ARRAYCOUNT(g_MpBodies)) {
+		if (g_BotConfigsArray[i].base.mpbodynum < CHALLENGE_NUMMPBODIES) {
 			s32 featurenum = g_MpBodies[g_BotConfigsArray[i].base.mpbodynum].requirefeature;
 
 			if (featurenum) {
@@ -646,7 +663,7 @@ void challengeForceUnlockBotFeatures(void)
 		}
 
 		// Force unlock the simulant's head
-		if (g_BotConfigsArray[i].base.mpheadnum < ARRAYCOUNT(g_MpHeads)) {
+		if (g_BotConfigsArray[i].base.mpheadnum < CHALLENGE_NUMMPHEADS) {
 			s32 featurenum = g_MpHeads[g_BotConfigsArray[i].base.mpheadnum].requirefeature;
 
 			if (featurenum) {
@@ -682,9 +699,9 @@ void challengeRemoveForceUnlocks(void)
 void challengeApply(void)
 {
 	s32 i;
-	u8 buffer[0x1ca];
+	u8 buffer[MPCONFIGFULL_BUFLEN];
 
-	mpApplyConfig(challengeLoadCurrent(buffer, 0x1ca));
+	mpApplyConfig(challengeLoadCurrent(buffer, MPCONFIGFULL_BUFLEN));
 	mpSetLock(MPLOCKTYPE_CHALLENGE, 5);
 
 	for (i = 0; i < MAX_PLAYERS; i++) {

@@ -20,6 +20,7 @@
 #include "lib/model.h"
 #include "data.h"
 #include "types.h"
+#include "modweapons.h" // MOD: mods - another game's gun animations
 
 /**
  * -- Model Definitions --
@@ -100,6 +101,10 @@ bool var8005efd8_2 = false;
 
 Vtx *(*g_ModelVtxAllocatorFunc)(s32 numvertices) = NULL;
 void (*g_ModelJointPositionedFunc)(s32 mtxindex, Mtxf *mtx) = NULL;
+#ifndef PLATFORM_N64
+// MOD: cut piece lighting - a display list node's shade colour (fog colour) when set
+u32 (*g_ModelNodeFogFunc)(struct model *model, struct modelnode *node, u32 fog) = NULL;
+#endif
 
 void modelSetDistanceChecksDisabled(bool disabled)
 {
@@ -1175,6 +1180,22 @@ void modelUpdatePositionNodeMtx(struct modelrenderdata *renderdata, struct model
 
 			if (spe0 != 0.0f) {
 				animGetRotTranslateScale(animpart, anim->flip, skel, anim->animnum, anim->frameslot2, &rot2, &translate2, &scale2);
+
+#ifdef PD_MODS
+				// MOD: mods - another game's gun animation (made for whole frames): a part
+				// that jumps between two frames (a magazine taken out) isn't moved through the
+				// in-between at high frame rates, it's at one frame or the other
+				if (var8005efd8_2 && modweaponsAnimJumps(anim->animnum, &rot1, &rot2, &translate1, &translate2)) {
+					if (spe0 >= 0.5f) {
+						rot1 = rot2;
+						translate1 = translate2;
+					}
+
+					spe0 = 0.0f;
+				}
+
+				if (spe0 != 0.0f)
+#endif
 				modelTweenRot(&rot1, &rot2, spe0);
 
 #if VERSION >= VERSION_PAL_BETA || !defined(PLATFORM_N64) // MOD: smooth gun (PAL's tweened gun joints)
@@ -3591,11 +3612,20 @@ void modelRender(struct modelrenderdata *renderdata, struct model *model)
 	union modelrwdata *rwdata;
 	u32 type;
 	struct modelnode *node = model->definition->rootnode;
+#ifndef PLATFORM_N64
+	const u32 basefog = renderdata->fogcolour;
+#endif
 
 	gSPSegment(renderdata->gdl++, SPSEGMENT_MODEL_MTX, osVirtualToPhysical(model->matrices));
 
 	while (node) {
 		type = node->type & 0xff;
+
+#ifndef PLATFORM_N64
+		if (g_ModelNodeFogFunc && (type == MODELNODETYPE_DL || type == MODELNODETYPE_GUNDL)) {
+			renderdata->fogcolour = g_ModelNodeFogFunc(model, node, basefog);
+		}
+#endif
 
 		switch (type) {
 		case MODELNODETYPE_DISTANCE:
@@ -3658,6 +3688,10 @@ void modelRender(struct modelrenderdata *renderdata, struct model *model)
 			}
 		}
 	}
+
+#ifndef PLATFORM_N64
+	renderdata->fogcolour = basefog;
+#endif
 }
 
 bool modelTestBboxNodeForHit(struct modelrodata_bbox *bbox, Mtxf *mtx, struct coord *arg2, struct coord *arg3)

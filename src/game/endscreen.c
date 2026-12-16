@@ -30,6 +30,10 @@
 #include "lib/str.h"
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modloader.h"
+#include "system.h"
+#endif
 
 MenuItemHandlerResult endscreenHandleDeclineMission(s32 operation, struct menuitem *item, union handlerdata *data)
 {
@@ -611,7 +615,19 @@ void endscreenContinue(s32 context)
 	} else if (g_Vars.coopplayernum >= 0 && PLAYERCOUNT() >= 2 && context == 0) {
 		menuPopDialog();
 	} else {
+#ifdef PD_MODS
+		// MOD: mods - a custom level is played as its base stage, but one made on Deep Sea
+		// or Skedar Ruins doesn't go on to the next mission or the credits: as any other
+		// custom level, its endscreen goes back to the menus
+		if (modloaderIsSoloStageIndex(g_MissionConfig.stageindex)) {
+			sysLogPrintf(LOG_NOTE, "MODS: custom level completed (base stage 0x%02x): back to the menus", g_Vars.stagenum);
+		}
+
+		if ((g_Vars.stagenum == STAGE_DEEPSEA || g_Vars.stagenum == STAGE_SKEDARRUINS)
+				&& !modloaderIsSoloStageIndex(g_MissionConfig.stageindex)) {
+#else
 		if (g_Vars.stagenum == STAGE_DEEPSEA || g_Vars.stagenum == STAGE_SKEDARRUINS) {
+#endif
 			if (context == 2 || g_Menus[g_MpPlayerNum].endscreen.isfirstcompletion) {
 				// Pressed continue
 				if (g_Vars.stagenum == STAGE_DEEPSEA) {
@@ -1380,6 +1396,16 @@ char *endscreenMenuTextTargetTime(struct menuitem *item)
 
 void endscreenSetCoopCompleted(void)
 {
+#ifdef PD_MODS
+	if (modloaderIsSoloStageIndex(g_MissionConfig.stageindex)) {
+		// MOD: mods - custom levels keep their records in their own file, not the game's save
+		if (g_CheatsActiveBank0 == 0 && g_CheatsActiveBank1 == 0) {
+			modloaderSetCoopDone(g_MissionConfig.stageindex, g_MissionConfig.difficulty);
+		}
+		return;
+	}
+#endif
+
 	if (g_CheatsActiveBank0 == 0 && g_CheatsActiveBank1 == 0) {
 #if VERSION >= VERSION_NTSC_1_0
 		if (g_GameFile.coopcompletions[g_MissionConfig.difficulty] & (1 << g_MissionConfig.stageindex)) {
@@ -1498,6 +1524,12 @@ void endscreenPrepare(void)
 			// Update total mission time
 			secs = playerGetMissionTime() / 60;
 
+#ifdef PD_MODS
+			if (modloaderIsSoloStageIndex(g_MissionConfig.stageindex)) {
+				secs = 0; // MOD: mods - a custom level's time doesn't go into the game's save
+			}
+#endif
+
 			if (secs != 0) {
 				if (secs >= S32_MAX || S32_MAX - secs <= g_GameFile.totaltime) {
 					g_GameFile.totaltime = S32_MAX;
@@ -1506,9 +1538,35 @@ void endscreenPrepare(void)
 				}
 			}
 
-			g_GameFile.autostageindex = g_MissionConfig.stageindex;
-			g_GameFile.autodifficulty = g_MissionConfig.difficulty;
+#ifdef PD_MODS
+			if (modloaderIsSoloStageIndex(g_MissionConfig.stageindex)) {
+				// MOD: mods - custom levels keep no records
+			} else
+#endif
+			{
+				g_GameFile.autostageindex = g_MissionConfig.stageindex;
+				g_GameFile.autodifficulty = g_MissionConfig.difficulty;
+			}
 
+#ifdef PD_MODS
+			if (modloaderIsSoloStageIndex(g_MissionConfig.stageindex)) {
+				// MOD: mods - custom levels keep their best times in their own file (modrecords.ini),
+				// under the same conditions as the game's
+				if (g_CheatsActiveBank0 == 0
+						&& g_CheatsActiveBank1 == 0
+						&& g_MissionConfig.pdmode == false
+						&& g_Vars.currentplayer->isdead == false
+						&& g_Vars.currentplayer->aborted == false
+						&& objectiveIsAllComplete()) {
+					secs = playerGetMissionTime() / 60;
+					secs = secs > 0xfff ? 0xfff : secs == 0 ? 1 : secs;
+
+					if (modloaderSetBestTime(g_MissionConfig.stageindex, g_MissionConfig.difficulty, secs)) {
+						g_Menus[g_MpPlayerNum].endscreen.isfirstcompletion = true;
+					}
+				}
+			} else
+#endif
 #if VERSION >= VERSION_NTSC_1_0 && defined(DEBUG)
 			if (g_CheatsActiveBank0 == 0
 					&& g_CheatsActiveBank1 == 0

@@ -405,10 +405,18 @@ s32 func00038ba8(s32 arg0, u8 *arg1, s32 arg2, s32 arg3)
 		arg2 = g_Mp3Vars.filesize - g_Mp3Vars.var8009c3c4;
 	}
 
+#ifndef PLATFORM_N64
+	// MOD: mp3 crash - the file is in memory: read from it directly (the audio DMA reads a
+	// whole 1 KB block, past the end of a file near its end: see mp3Dma)
+	(void)proc;
+	(void)sp1c;
+	bcopy((u8 *)(g_Mp3Vars.romaddr + g_Mp3Vars.var8009c3c4), arg1, arg2);
+#else
 	proc = n_syn->dma(&sp1c);
 	sp1c = OS_K0_TO_PHYSICAL(proc(g_Mp3Vars.romaddr + g_Mp3Vars.var8009c3c4, arg2, 0));
 
 	bcopy((u8 *)sp1c, arg1, arg2);
+#endif
 
 	g_Mp3Vars.var8009c3c4 += arg2;
 
@@ -419,6 +427,16 @@ void mp3Dma(void)
 {
 	uintptr_t state;
 	ALDMAproc proc;
+
+#ifndef PLATFORM_N64
+	// MOD: mp3 crash - this prefetch reads a whole 1 KB block (more with its alignment) from
+	// where the decoder is, also past the end of the file when near it. On the N64 that's
+	// still ROM; here the file is its own block of memory (a voice clip loaded from a mod or
+	// the data folder), and reading past it crashed (3 crash logs: memcpy in osPiStartDma
+	// from admaExec). The port's decoder is given the whole file (acmd07), so nothing reads
+	// what this fetches: it's left out
+	return;
+#endif
 
 	proc = n_syn->dma(&state);
 

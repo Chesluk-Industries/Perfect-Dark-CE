@@ -14,6 +14,9 @@
 #include "data.h"
 #include "string.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modweapons.h" // MOD: mods - another game's weapons' names
+#endif
 
 u32 g_CheatsActiveBank0;
 u32 g_CheatsActiveBank1;
@@ -101,13 +104,65 @@ struct cheat g_Cheats[] = {
 	{ L_MPWEAPONS_115, WEAPON_AR53,       0,                             0,       CHEATFLAG_FIRINGRANGE                        }, // AR53
 	{ L_MPWEAPONS_116, WEAPON_RCP45,      0,                             0,       CHEATFLAG_FIRINGRANGE                        }, // RC-P45
 #ifndef PLATFORM_N64
-	{ L_MPWEAPONS_215, 0,                 SOLOSTAGEINDEX_EXTRACTION,     DIFF_A,  CHEATFLAG_COMPLETION                         }, // Dual wield all guns
+	// MOD: dual wielding cheat removed - the port's "(Two-Handed)" cheat (Classic Weapons does it): its
+	// row keeps its number, so saved cheats keep theirs, but it is never unlocked or active
+	{ L_MPWEAPONS_215, 0,                 SOLOSTAGEINDEX_EXTRACTION,     DIFF_A,  CHEATFLAG_COMPLETION                         }, // (removed: dual wield all guns)
 #ifdef PD_PHYSICS
 	// MOD: Deadly Punch - unlocked the same way as Hurricane Fists (its name is in cheatNameText)
 	{ L_MPWEAPONS_075, TIME(2 m,  3 s),   SOLOSTAGEINDEX_EXTRACTION,     DIFF_A,  CHEATFLAG_TIMED | CHEATFLAG_TRANSFERPAK      }, // Deadly Punch
 #endif
+#ifdef PD_MODS
+	// MOD: mods - Classic Weapons: unlocked the same way as Classic Sight (its name is in cheatLangName)
+	{ L_MPWEAPONS_090, 0,                 SOLOSTAGEINDEX_DEFECTION,      DIFF_A,  CHEATFLAG_COMPLETION                         }, // Classic Weapons
+#endif
+	// MOD: unlock all doors - always available (cheatIsUnlocked; its name is in cheatLangName)
+	{ 0,               0,                 0xff,                          DIFF_A,  CHEATFLAG_COMPLETION                         }, // Unlock All Doors
+#ifdef PD_MODS
+	// MOD: Enemy GoldenEye Weapons - available when GoldenEye X's weapons are in the game (cheatIsUnlocked; its name is in cheatLangName)
+	{ 0,               0,                 0xff,                          DIFF_A,  CHEATFLAG_COMPLETION                         }, // Enemy GoldenEye Weapons
+#endif
 #endif
 };
+#ifndef PLATFORM_N64
+#ifdef PD_MODS
+_Static_assert(ARRAYCOUNT(g_Cheats) == CHEAT_ENEMYGOLDENEYEWEAPONS + 1, "the port's cheats: their numbers and rows"); // MOD: Enemy GoldenEye Weapons
+#else
+_Static_assert(ARRAYCOUNT(g_Cheats) == CHEAT_UNLOCKALLDOORS + 1, "the port's cheats: their numbers and rows"); // MOD: unlock all doors
+#endif
+#endif
+// a cheat's name: MOD: mods - a classic weapon's whose place another game's weapon takes: that
+// weapon's name
+static char *cheatLangName(s32 cheat_id)
+{
+#ifndef PLATFORM_N64
+	if (cheat_id == CHEAT_UNLOCKALLDOORS) {
+		return "Unlock All Doors\n"; // MOD: unlock all doors
+	}
+
+	// MOD: all guns - its weapons are in the Combat Simulator too, not just solo
+	if (cheat_id == CHEAT_ALLGUNS) {
+		return "All Guns\n";
+	}
+#endif
+
+#ifdef PD_MODS
+	if (cheat_id == CHEAT_CLASSICWEAPONS) {
+		return "Classic Weapons\n";
+	}
+
+	if (cheat_id == CHEAT_ENEMYGOLDENEYEWEAPONS) {
+		return "Enemy GoldenEye Weapons\n"; // MOD: Enemy GoldenEye Weapons
+	}
+
+	if ((g_Cheats[cheat_id].flags & CHEATFLAG_FIRINGRANGE) && g_Cheats[cheat_id].time > 0
+			&& modweaponGetNameText(g_Cheats[cheat_id].time)) {
+		return langGet(modweaponGetNameText(g_Cheats[cheat_id].time));
+	}
+#endif
+
+	return langGet(g_Cheats[cheat_id].nametextid);
+}
+
 #ifdef PD_PHYSICS
 
 // MOD: Deadly Punch - port-only cheats have no text in the game's language files
@@ -117,7 +172,7 @@ static char *cheatNameText(s32 cheat_id)
 		return "Deadly Punch\n";
 	}
 
-	return langGet(g_Cheats[cheat_id].nametextid);
+	return cheatLangName(cheat_id);
 }
 
 /**
@@ -135,6 +190,22 @@ u32 cheatIsUnlocked(s32 cheat_id)
 {
 	struct cheat *cheat = &g_Cheats[cheat_id];
 	u32 unlocked = 0;
+
+#ifndef PLATFORM_N64
+	if (cheat_id == CHEAT_UNLOCKALLDOORS) {
+		return 1; // MOD: unlock all doors - always available
+	}
+
+#ifdef PD_MODS
+	if (cheat_id == CHEAT_ENEMYGOLDENEYEWEAPONS) {
+		return modweaponsIsGoldenEyeX(); // MOD: Enemy GoldenEye Weapons - only with GoldenEye X's weapons
+	}
+#endif
+
+	if (cheat_id == CHEAT_DUALWIELDALLGUNS) {
+		return 0; // MOD: dual wielding cheat removed (g_Cheats)
+	}
+#endif
 
 	if (cheat->flags & CHEATFLAG_FIRINGRANGE) {
 		if (frIsClassicWeaponUnlocked(cheat->time)) {
@@ -166,6 +237,12 @@ u32 cheatIsUnlocked(s32 cheat_id)
 
 bool cheatIsActive(s32 cheat_id)
 {
+#ifndef PLATFORM_N64
+	if (cheat_id == CHEAT_DUALWIELDALLGUNS) {
+		return false; // MOD: dual wielding cheat removed (g_Cheats), whatever a save has
+	}
+#endif
+
 	if (cheat_id < 32) {
 		return g_CheatsActiveBank0 & (1 << cheat_id);
 	}
@@ -398,6 +475,18 @@ MenuItemHandlerResult cheatCheckboxMenuHandler(s32 operation, struct menuitem *i
 	return 0;
 }
 
+#if defined(PD_MODS) && !defined(PLATFORM_N64)
+// MOD: Enemy GoldenEye Weapons - its checkbox is shown only with GoldenEye X's weapons in the game
+MenuItemHandlerResult cheatEnemyGoldenEyeMenuHandler(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_CHECKHIDDEN) {
+		return !modweaponsIsGoldenEyeX();
+	}
+
+	return cheatCheckboxMenuHandler(operation, item, data);
+}
+#endif
+
 MenuItemHandlerResult cheatMenuHandleBuddyCheckbox(s32 operation, struct menuitem *item, union handlerdata *data)
 {
 	switch (operation) {
@@ -445,7 +534,7 @@ char *cheatGetNameIfUnlocked(struct menuitem *item)
 #ifdef PD_PHYSICS
 		return cheatNameText(item->param);
 #else
-		return langGet(g_Cheats[item->param].nametextid);
+		return cheatLangName(item->param);
 #endif
 	}
 
@@ -570,7 +659,7 @@ char *cheatGetMarquee(struct menuitem *arg0)
 #ifdef PD_PHYSICS
 					cheatNameText(cheat_id)
 #else
-					langGet(g_Cheats[cheat_id].nametextid)
+					cheatLangName(cheat_id)
 #endif
 			);
 		} else {
@@ -578,7 +667,7 @@ char *cheatGetMarquee(struct menuitem *arg0)
 #ifdef PD_PHYSICS
 			strcpy(cheatname, cheatNameText(cheat_id));
 #else
-			strcpy(cheatname, langGet(g_Cheats[cheat_id].nametextid));
+			strcpy(cheatname, cheatLangName(cheat_id));
 #endif
 			ptr = cheatname;
 
@@ -661,7 +750,7 @@ char *cheatGetMarquee(struct menuitem *arg0)
 #ifdef PD_PHYSICS
 					cheatNameText(cheat_id)
 #else
-					langGet(g_Cheats[cheat_id].nametextid)
+					cheatLangName(cheat_id)
 #endif
 			);
 		} else {
@@ -669,7 +758,7 @@ char *cheatGetMarquee(struct menuitem *arg0)
 #ifdef PD_PHYSICS
 			strcpy(cheatname, cheatNameText(cheat_id));
 #else
-			strcpy(cheatname, langGet(g_Cheats[cheat_id].nametextid));
+			strcpy(cheatname, cheatLangName(cheat_id));
 #endif
 			ptr = cheatname;
 
@@ -748,7 +837,7 @@ char *cheatGetMarquee(struct menuitem *arg0)
 #ifdef PD_PHYSICS
 					cheatNameText(cheat_id)
 #else
-					langGet(g_Cheats[cheat_id].nametextid)
+					cheatLangName(cheat_id)
 #endif
 			);
 		} else {
@@ -756,7 +845,7 @@ char *cheatGetMarquee(struct menuitem *arg0)
 #ifdef PD_PHYSICS
 			strcpy(cheatname, cheatNameText(cheat_id));
 #else
-			strcpy(cheatname, langGet(g_Cheats[cheat_id].nametextid));
+			strcpy(cheatname, cheatLangName(cheat_id));
 #endif
 			ptr = cheatname;
 
@@ -825,7 +914,7 @@ char *cheatGetMarquee(struct menuitem *arg0)
 #ifdef PD_PHYSICS
 					cheatNameText(cheat_id)
 #else
-					langGet(g_Cheats[cheat_id].nametextid)
+					cheatLangName(cheat_id)
 #endif
 			);
 		} else {
@@ -833,7 +922,7 @@ char *cheatGetMarquee(struct menuitem *arg0)
 #ifdef PD_PHYSICS
 			strcpy(cheatname, cheatNameText(cheat_id));
 #else
-			strcpy(cheatname, langGet(g_Cheats[cheat_id].nametextid));
+			strcpy(cheatname, cheatLangName(cheat_id));
 #endif
 			ptr = cheatname;
 
@@ -947,7 +1036,7 @@ char *cheatGetName(s32 cheat_id)
 #ifdef PD_PHYSICS
 	return cheatNameText(cheat_id);
 #else
-	return langGet(g_Cheats[cheat_id].nametextid);
+	return cheatLangName(cheat_id);
 #endif
 }
 #endif
@@ -1175,6 +1264,16 @@ struct menuitem g_CheatsGameplayMenuItems[] = {
 		0,
 		cheatCheckboxMenuHandler,
 	},
+#if defined(PD_MODS) && !defined(PLATFORM_N64)
+	{
+		MENUITEMTYPE_CHECKBOX,
+		CHEAT_ENEMYGOLDENEYEWEAPONS, // MOD: Enemy GoldenEye Weapons - hidden without GoldenEye X's weapons
+		0,
+		(uintptr_t)&cheatGetNameIfUnlocked,
+		0,
+		cheatEnemyGoldenEyeMenuHandler,
+	},
+#endif
 	{
 		MENUITEMTYPE_CHECKBOX,
 		CHEAT_PERFECTDARKNESS,
@@ -1186,7 +1285,7 @@ struct menuitem g_CheatsGameplayMenuItems[] = {
 #ifndef PLATFORM_N64
 	{
 		MENUITEMTYPE_CHECKBOX,
-		CHEAT_DUALWIELDALLGUNS,
+		CHEAT_UNLOCKALLDOORS, // MOD: unlock all doors
 		0,
 		(uintptr_t)&cheatGetNameIfUnlocked,
 		0,
@@ -1464,6 +1563,16 @@ struct menuitem g_CheatsWeaponsMenuItems[] = {
 		0,
 		cheatCheckboxMenuHandler,
 	},
+#ifdef PD_MODS
+	{
+		MENUITEMTYPE_CHECKBOX,
+		CHEAT_CLASSICWEAPONS, // MOD: mods - every gun classic (no reload animations, one hand, dual wielded)
+		0,
+		(uintptr_t)&cheatGetNameIfUnlocked,
+		0,
+		cheatCheckboxMenuHandler,
+	},
+#endif
 	{
 		MENUITEMTYPE_CHECKBOX,
 		CHEAT_UNLIMITEDAMMOLAPTOP,

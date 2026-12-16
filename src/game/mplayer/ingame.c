@@ -19,6 +19,9 @@
 #include "lib/main.h"
 #include "data.h"
 #include "types.h"
+#ifdef JPNLAYOUT
+#include <string.h> // MOD: languages - (mpUseJpnLayout)
+#endif
 
 struct menudialogdef g_MpEndscreenChallengeCompletedMenuDialog;
 struct menudialogdef g_MpEndscreenIndGameOverMenuDialog;
@@ -40,7 +43,7 @@ MenuItemHandlerResult mpStatsForPlayerDropdownHandler(s32 operation, struct menu
 		data->list.value = 0;
 
 		for (v0 = 0; v0 < MAX_MPCHRS; v0++) {
-			if (g_MpSetup.chrslots & (1 << v0)) {
+			if (g_MpSetup.chrslots & MPCHRSLOT(v0)) {
 				data->list.value++;
 			}
 		}
@@ -49,7 +52,7 @@ MenuItemHandlerResult mpStatsForPlayerDropdownHandler(s32 operation, struct menu
 		v0 = 0;
 
 		for (a1 = 0; a1 < MAX_MPCHRS; a1++) {
-			if (g_MpSetup.chrslots & (1 << a1)) {
+			if (g_MpSetup.chrslots & MPCHRSLOT(a1)) {
 				mpchr = MPCHR(a1);
 
 				if (v0 == data->list.value) {
@@ -65,7 +68,7 @@ MenuItemHandlerResult mpStatsForPlayerDropdownHandler(s32 operation, struct menu
 		v0 = 0;
 
 		for (a1 = 0; a1 < MAX_MPCHRS; a1++) {
-			if (g_MpSetup.chrslots & (1 << a1)) {
+			if (g_MpSetup.chrslots & MPCHRSLOT(a1)) {
 				if (v0);
 
 				if (data->list.value == v0) {
@@ -81,7 +84,7 @@ MenuItemHandlerResult mpStatsForPlayerDropdownHandler(s32 operation, struct menu
 		v0 = 0;
 
 		for (v1 = 0; v1 < MAX_MPCHRS; v1++) {
-			if (g_MpSetup.chrslots & (1 << v1)) {
+			if (g_MpSetup.chrslots & MPCHRSLOT(v1)) {
 				if (v0);
 
 				if (g_MpSelectedPlayersForStats[g_MpPlayerNum] == v1) {
@@ -178,6 +181,221 @@ MenuItemHandlerResult menuhandlerMpPause(s32 operation, struct menuitem *item, u
 
 	return 0;
 }
+
+#ifndef PLATFORM_N64
+/**
+ * MOD: pause options - player 1's Options (players 2-4: their Control and Player Options) in the Combat Simulator's pause menu: the solo pause's
+ * (Audio, Video as in split screen co-op: no Screen Size, Extended), with the profile's Control and
+ * Display (Player Options) as in the setup, saved with the profile when the match ends. Opening them pauses the match and gives player 1's menu the whole screen until they're
+ * back on the Control page (menu.c: menuSetSoloPlayer), where the match carries on if it wasn't
+ * paused before.
+ */
+extern struct menudialogdef g_AudioOptionsMenuDialog;
+extern struct menudialogdef g_2PMissionVideoOptionsMenuDialog;
+extern struct menudialogdef g_MpControlMenuDialog;
+extern struct menudialogdef g_MpPlayerOptionsMenuDialog;
+extern struct menudialogdef g_ExtendedMenuDialog;
+
+// MOD: jukebox - player 1 picks the track playing (mpJukeboxPlay), back to the match's tunes,
+// or a random one each time one ends (any, PD's or GE's)
+#define JUKEBOXEXTRA_MATCH 0
+
+static s32 mpJukeboxExtras(s32 *extras)
+{
+	bool pd, ge;
+	s32 n = 0;
+
+	mpJukeboxKinds(&pd, &ge);
+
+	extras[n++] = JUKEBOXEXTRA_MATCH;
+	extras[n++] = JUKEBOX_RANDOM;
+
+	if (pd) {
+		extras[n++] = JUKEBOX_RANDOMPD;
+	}
+
+	if (ge) {
+		extras[n++] = JUKEBOX_RANDOMGE;
+	}
+
+	return n;
+}
+
+static MenuItemHandlerResult menuhandlerMpJukeboxList(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	const s32 numtracks = mpGetNumUnlockedTracks();
+	s32 extras[8];
+	const s32 numextras = mpJukeboxExtras(extras);
+	s32 i;
+
+	switch (operation) {
+	case MENUOP_GETOPTIONCOUNT:
+		data->list.value = numtracks + numextras;
+		break;
+	case MENUOP_GETOPTIONTEXT:
+		if (data->list.value < numtracks) {
+			return (uintptr_t) mpGetTrackName(data->list.value);
+		}
+
+		switch (extras[data->list.value - numtracks]) {
+		case JUKEBOX_RANDOM:    return (uintptr_t) langGet(L_MISC_166); // "Random"
+		case JUKEBOX_RANDOMPD:  return (uintptr_t) "Random PD\n";
+		case JUKEBOX_RANDOMGE:  return (uintptr_t) "Random GE\n";
+		}
+
+		return (uintptr_t) "Match Tunes\n";
+	case MENUOP_SET:
+		if (data->list.value < numtracks) {
+			mpJukeboxPlay(data->list.value);
+		} else if (extras[data->list.value - numtracks] == JUKEBOXEXTRA_MATCH) {
+			mpJukeboxPlay(-1);
+		} else {
+			mpJukeboxPlayRandom(extras[data->list.value - numtracks]);
+		}
+		break;
+	case MENUOP_GETSELECTEDINDEX:
+		{
+			const s32 slot = mpJukeboxSlot();
+			const s32 want = mpJukeboxRandomMode();
+
+			data->list.value = slot >= 0 ? slot : numtracks;
+
+			if (slot < 0) {
+				for (i = 0; i < numextras; i++) {
+					if (extras[i] == want) {
+						data->list.value = numtracks + i;
+					}
+				}
+			}
+		}
+		break;
+	}
+
+	return 0;
+}
+
+struct menuitem g_MpJukeboxMenuItems[] = {
+	{
+		MENUITEMTYPE_LIST,
+		0,
+		0,
+		0x00000078,
+		0x0000004d,
+		menuhandlerMpJukeboxList,
+	},
+	{ MENUITEMTYPE_END },
+};
+
+struct menudialogdef g_MpJukeboxMenuDialog = {
+	MENUDIALOGTYPE_DEFAULT,
+	L_MPMENU_062, // "Soundtrack" (MOD: jukebox)
+	g_MpJukeboxMenuItems,
+	NULL,
+	0,
+	NULL,
+};
+
+struct menuitem g_MpPauseOptionsMenuItems[] = {
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT,
+		L_OPTIONS_181, // "Audio"
+		0,
+		(void *)&g_AudioOptionsMenuDialog,
+	},
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT,
+		L_OPTIONS_182, // "Video" (split screen's, as co-op's: no Screen Size)
+		0,
+		(void *)&g_2PMissionVideoOptionsMenuDialog,
+	},
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT,
+		L_OPTIONS_183, // "Control" (the profile's: kept when the match ends)
+		0,
+		(void *)&g_MpControlMenuDialog,
+	},
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT,
+		L_MPMENU_034, // "Player Options" (the profile's, as in the setup)
+		0,
+		(void *)&g_MpPlayerOptionsMenuDialog,
+	},
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT,
+		L_MPMENU_041, // "Soundtrack" (MOD: jukebox)
+		0,
+		(void *)&g_MpJukeboxMenuDialog, // MOD: jukebox
+	},
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Extended\n",
+		0,
+		(void *)&g_ExtendedMenuDialog,
+	},
+	{ MENUITEMTYPE_END },
+};
+
+struct menudialogdef g_MpPauseOptionsMenuDialog = {
+	MENUDIALOGTYPE_DEFAULT,
+	L_OPTIONS_180, // "Options"
+	g_MpPauseOptionsMenuItems,
+	NULL,
+	0,
+	NULL,
+};
+
+// Players 2-4: their profile's Control and Player Options only (the rest is the game's, player 1's)
+struct menuitem g_MpPauseOtherOptionsMenuItems[] = {
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT,
+		L_OPTIONS_183, // "Control"
+		0,
+		(void *)&g_MpControlMenuDialog,
+	},
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_SELECTABLE_OPENSDIALOG | MENUITEMFLAG_BIGFONT,
+		L_MPMENU_034, // "Player Options"
+		0,
+		(void *)&g_MpPlayerOptionsMenuDialog,
+	},
+	{ MENUITEMTYPE_END },
+};
+
+struct menudialogdef g_MpPauseOtherOptionsMenuDialog = {
+	MENUDIALOGTYPE_DEFAULT,
+	L_OPTIONS_180, // "Options"
+	g_MpPauseOtherOptionsMenuItems,
+	NULL,
+	0,
+	NULL,
+};
+
+MenuItemHandlerResult menuhandlerMpPauseOptions(s32 operation, struct menuitem *item, union handlerdata *data)
+{
+	if (operation == MENUOP_SET) {
+		menuSetSoloPlayerPaused(g_MpPlayerNum);
+		menuPushDialog(g_Menus[g_MpPlayerNum].playernum == 0 ? &g_MpPauseOptionsMenuDialog : &g_MpPauseOtherOptionsMenuDialog);
+	}
+
+	return 0;
+}
+#endif
 
 char *menutextPauseOrUnpause(s32 arg0)
 {
@@ -319,6 +537,16 @@ struct menuitem g_MpPauseControlMenuItems[] = {
 		(uintptr_t)&menutextMatchTime,
 		NULL,
 	},
+#ifndef PLATFORM_N64
+	{
+		MENUITEMTYPE_SELECTABLE,
+		0,
+		MENUITEMFLAG_SELECTABLE_CENTRE,
+		L_OPTIONS_180, // "Options" (MOD: pause options - above Pause, which keeps the cursor)
+		0,
+		menuhandlerMpPauseOptions,
+	},
+#endif
 	{
 		MENUITEMTYPE_SELECTABLE,
 		1,
@@ -530,7 +758,7 @@ struct menudialogdef g_MpPausePlayerStatsMenuDialog = {
 	(uintptr_t)&mpMenuTitleStatsFor,
 	g_MpInGamePlayerStatsMenuItems,
 	NULL,
-	VERSION >= VERSION_JPN_FINAL ? MENUDIALOGFLAG_1000 : 0,
+	JPNDIALOGFLAG, // (MOD: languages - Japanese: the JPN version's)
 	&g_MpPauseInventoryMenuDialog,
 };
 
@@ -539,7 +767,7 @@ struct menudialogdef g_MpEndscreenPlayerStatsMenuDialog = {
 	(uintptr_t)&mpMenuTitleStatsFor,
 	g_MpInGamePlayerStatsMenuItems,
 	NULL,
-	VERSION >= VERSION_JPN_FINAL ? MENUDIALOGFLAG_1000 : 0,
+	JPNDIALOGFLAG, // (MOD: languages - Japanese: the JPN version's)
 	NULL,
 };
 
@@ -560,7 +788,7 @@ struct menudialogdef g_MpPausePlayerRankingMenuDialog = {
 	L_MPMENU_276, // "Player Ranking"
 	g_MpPlayerRankingMenuItems,
 	NULL,
-	VERSION >= VERSION_JPN_FINAL ? MENUDIALOGFLAG_1000 : 0,
+	JPNDIALOGFLAG, // (MOD: languages - Japanese: the JPN version's)
 	&g_MpPausePlayerStatsMenuDialog,
 };
 
@@ -569,7 +797,7 @@ struct menudialogdef g_MpEndscreenPlayerRankingMenuDialog = {
 	L_MPMENU_276, // "Player Ranking"
 	g_MpPlayerRankingMenuItems,
 	NULL,
-	VERSION >= VERSION_JPN_FINAL ? MENUDIALOGFLAG_1000 : 0,
+	JPNDIALOGFLAG, // (MOD: languages - Japanese: the JPN version's)
 	&g_MpEndscreenPlayerStatsMenuDialog,
 };
 
@@ -590,7 +818,7 @@ struct menudialogdef g_MpPauseTeamRankingsMenuDialog = {
 	L_MPMENU_279, // "Team Ranking"
 	g_MpTeamRankingsMenuItems,
 	NULL,
-	VERSION >= VERSION_JPN_FINAL ? MENUDIALOGFLAG_1000 : 0,
+	JPNDIALOGFLAG, // (MOD: languages - Japanese: the JPN version's)
 	&g_MpPausePlayerRankingMenuDialog,
 };
 
@@ -599,7 +827,7 @@ struct menudialogdef g_MpEndscreenTeamRankingMenuDialog = {
 	L_MPMENU_279, // "Team Ranking"
 	g_MpTeamRankingsMenuItems,
 	NULL,
-	VERSION >= VERSION_JPN_FINAL ? MENUDIALOGFLAG_1000 : 0,
+	JPNDIALOGFLAG, // (MOD: languages - Japanese: the JPN version's)
 	&g_MpEndscreenPlayerRankingMenuDialog,
 };
 
@@ -620,7 +848,23 @@ char *mpMenuTextPlacementWithSuffix(struct menuitem *item)
 		L_MPMENU_275, // "12th"
 	};
 
+#ifndef PLATFORM_N64
+	{
+		// MOD: 32 simulants - places past 12th (the game has text for 12)
+		static char text[16];
+		const s32 n = g_PlayerConfigsArray[g_MpPlayerNum].base.placement + 1;
+
+		if (n >= 1 && n <= ARRAYCOUNT(suffixes)) {
+			return langGet(suffixes[n - 1]);
+		}
+
+		// (13th to 36th: 21st, 22nd, 23rd, 31st...)
+		snprintf(text, sizeof(text), "%d%s\n", n, n % 10 == 1 ? "st" : n % 10 == 2 ? "nd" : n % 10 == 3 ? "rd" : "th");
+		return text;
+	}
+#else
 	return langGet(suffixes[g_PlayerConfigsArray[g_MpPlayerNum].base.placement]);
+#endif
 }
 
 MenuItemHandlerResult mpPlacementMenuHandler(s32 operation, struct menuitem *item, union handlerdata *data)
@@ -686,11 +930,12 @@ MenuItemHandlerResult mpAwardsMenuHandler(s32 operation, struct menuitem *item, 
 						(renderdata->y + 5) << 2,
 						G_TX_RENDERTILE, 0x0010, 0x0150, 1024 / g_ScaleX, -1024);
 #else
+				// (MOD: languages - Japanese: the JPN version's, 4 higher)
 				gSPTextureRectangle(gdl++,
 						(x << 2) * g_ScaleX,
-						(renderdata->y - 2) << 2,
+						(renderdata->y - JPNSEL(6, 2)) << 2,
 						((x + 11) << 2) * g_ScaleX,
-						(renderdata->y + 9) << 2,
+						(renderdata->y + JPNSEL(5, 9)) << 2,
 						G_TX_RENDERTILE, 0x0010, 0x0150, 1024 / g_ScaleX, -1024);
 #endif
 
@@ -949,6 +1194,67 @@ struct menuitem g_MpGameOverMenuItems[] = {
 	},
 	{ MENUITEMTYPE_END },
 };
+
+#ifdef JPNLAYOUT
+// MOD: languages - Japanese: the JPN version's Game Over items (no "Title:" and "Awards:"
+// labels, room under the weapon of choice)
+static struct menuitem g_MpGameOverMenuItemsJpn[] = {
+	{ MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_LABEL_CUSTOMCOLOUR,
+		(uintptr_t)&mpGetCurrentPlayerName, (uintptr_t)&mpMenuTextPlacementWithSuffix, mpPlacementMenuHandler },
+	{ MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_SELECTABLE_CENTRE | MENUITEMFLAG_LABEL_CUSTOMCOLOUR,
+		(uintptr_t)&mpMenuTextPlayerTitle, 0, mpPlayerTitleMenuHandler },
+	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
+	{ MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LESSLEFTPADDING | MENUITEMFLAG_SMALLFONT, L_MPMENU_262, 0, NULL }, // "Weapon of Choice:"
+	{ MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_SELECTABLE_CENTRE | MENUITEMFLAG_LABEL_ALTCOLOUR,
+		(uintptr_t)&mpMenuTextWeaponOfChoiceName, 0, NULL },
+	{ MENUITEMTYPE_MODEL, 0, MENUITEMFLAG_00000002, 0x00000001, 0x00000003, NULL },
+	{ MENUITEMTYPE_SEPARATOR, 0, 0, 0, 0, NULL },
+	{ MENUITEMTYPE_MODEL, 0, MENUITEMFLAG_00000002 | MENUITEMFLAG_LIST_CUSTOMRENDER, 0x00000001, 0x00000002, mpAwardsMenuHandler },
+	{ MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LABEL_ALTCOLOUR, (uintptr_t)&mpMenuTextAward1, 0, NULL },
+	{ MENUITEMTYPE_LABEL, 0, MENUITEMFLAG_LABEL_ALTCOLOUR, (uintptr_t)&mpMenuTextAward2, 0, NULL },
+	{ MENUITEMTYPE_END },
+};
+
+/**
+ * MOD: languages - Japanese: the JPN version's Combat Simulator pause and Game Over dialogs
+ * (modlang.c, once at the start)
+ */
+extern struct menudialogdef g_MpPauseControlMenuDialog;
+extern struct menudialogdef g_MpEndscreenIndGameOverMenuDialog;
+extern struct menudialogdef g_MpEndscreenTeamGameOverMenuDialog;
+
+void mpUseJpnLayout(void)
+{
+	struct menuitem *item;
+
+	// Pause > Control: titled with the scenario's name (not its own line), the limits not in
+	// the small font
+	g_MpPauseControlMenuDialog.title = (uintptr_t)&mpMenuTextScenarioName;
+
+	for (item = g_MpPauseControlMenuItems; item->type != MENUITEMTYPE_END; item++) {
+		if (item->type == MENUITEMTYPE_LABEL && item->param2 == (uintptr_t)&mpMenuTextScenarioName) {
+			struct menuitem *last = item;
+
+			while (last->type != MENUITEMTYPE_END) {
+				last++;
+			}
+
+			memmove(item, item + 1, (last - item) * sizeof(*item));
+			item--;
+			continue;
+		}
+
+		if (item->type == MENUITEMTYPE_LABEL
+				&& (item->param2 == L_MPWEAPONS_162 || item->param2 == L_MPWEAPONS_163
+					|| item->param2 == L_MPWEAPONS_164 || item->param2 == L_MPMENU_286)) {
+			item->flags = (item->flags & ~MENUITEMFLAG_SMALLFONT) | MENUITEMFLAG_LESSLEFTPADDING;
+		}
+	}
+
+	g_MpEndscreenIndGameOverMenuDialog.items = g_MpGameOverMenuItemsJpn;
+	g_MpEndscreenTeamGameOverMenuDialog.items = g_MpGameOverMenuItemsJpn;
+}
+#endif
 
 struct menudialogdef g_MpEndscreenIndGameOverMenuDialog = {
 	MENUDIALOGTYPE_DEFAULT,

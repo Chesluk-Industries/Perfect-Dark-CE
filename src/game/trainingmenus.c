@@ -155,6 +155,10 @@ MenuItemHandlerResult frWeaponListMenuHandler(s32 operation, struct menuitem *it
 
 #if VERSION == VERSION_JPN_FINAL
 		y++;
+#elif defined(JPNLAYOUT)
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			y++;
+		}
 #endif
 
 		gdl = text0f153628(gdl);
@@ -589,9 +593,10 @@ MenuItemHandlerResult frScoringMenuHandler(s32 operation, struct menuitem *item,
 		u32 linecolourfig = failed ? 0xff664400 : 0x00ff0000; // line gradient colour at figures
 		u32 linecolourtex = failed ? 0xff664433 : 0x00ff0033; // line gradient colour at target texture
 #else
-		u32 linecolourmid = failed ? 0xff000077 : 0x00ff0077; // line gradient colour in middle
-		u32 linecolourfig = failed ? 0xff000000 : 0x00ff0000; // line gradient colour at figures
-		u32 linecolourtex = failed ? 0xff000033 : 0x00ff0033; // line gradient colour at target texture
+		// (MOD: languages - Japanese: the JPN version's lighter red)
+		u32 linecolourmid = failed ? JPNSEL(0xff644477, 0xff000077) : 0x00ff0077; // line gradient colour in middle
+		u32 linecolourfig = failed ? JPNSEL(0xff664400, 0xff000000) : 0x00ff0000; // line gradient colour at figures
+		u32 linecolourtex = failed ? JPNSEL(0xff664433, 0xff000033) : 0x00ff0033; // line gradient colour at target texture
 #endif
 
 #if VERSION >= VERSION_NTSC_1_0
@@ -693,7 +698,7 @@ MenuItemHandlerResult frScoringMenuHandler(s32 operation, struct menuitem *item,
 		// Bull's-eye count
 		sprintf(text, "%d\n", frdata->numhitsbullseye);
 		x = renderdata->x + 93;
-		y = renderdata->y + (VERSION == VERSION_JPN_FINAL ? 15 : 14);
+		y = renderdata->y + JPNSEL(15, 14);
 		gdl = text0f153858(gdl, &x, &y, &textheight, &textwidth);
 		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, COLOUR(), viGetWidth(), viGetHeight(), 0, 0);
 
@@ -707,59 +712,59 @@ MenuItemHandlerResult frScoringMenuHandler(s32 operation, struct menuitem *item,
 		// Bull's-eye score
 		sprintf(text, "%d\n", frdata->numhitsbullseye * 10);
 		textMeasure(&textheight, &textwidth, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
-		x = renderdata->x - textheight + (VERSION == VERSION_JPN_FINAL ? 192 : 182);
-		y = renderdata->y + (VERSION == VERSION_JPN_FINAL ? 15 : 14);
+		x = renderdata->x - textheight + JPNSEL(192, 182);
+		y = renderdata->y + JPNSEL(15, 14);
 		gdl = text0f153858(gdl, &x, &y, &textheight, &textwidth);
 		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, COLOUR(), viGetWidth(), viGetHeight(), 0, 0);
 
 		// Zone 1 count
 		sprintf(text, "%d\n", frdata->numhitsring1);
 		x = renderdata->x + 93;
-		y = renderdata->y + (VERSION == VERSION_JPN_FINAL ? 27 : 25);
+		y = renderdata->y + JPNSEL(27, 25);
 		gdl = text0f153858(gdl, &x, &y, &textheight, &textwidth);
 		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, COLOUR(), viGetWidth(), viGetHeight(), 0, 0);
 
 		// "Zone 1"
 		sprintf(text, langGet(L_MPMENU_462));
 		x = renderdata->x + 122;
-		y = renderdata->y + (VERSION == VERSION_JPN_FINAL ? 26 : 25);
+		y = renderdata->y + JPNSEL(26, 25);
 		gdl = text0f153858(gdl, &x, &y, &textheight, &textwidth);
 		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, COLOUR(), viGetWidth(), viGetHeight(), 0, 0);
 
 		// Zone 1 score
 		sprintf(text, "%d\n", frdata->numhitsring1 * 5);
 		textMeasure(&textheight, &textwidth, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
-		x = renderdata->x - textheight + (VERSION == VERSION_JPN_FINAL ? 192 : 182);
-		y = renderdata->y + (VERSION == VERSION_JPN_FINAL ? 27 : 25);
+		x = renderdata->x - textheight + JPNSEL(192, 182);
+		y = renderdata->y + JPNSEL(27, 25);
 		gdl = text0f153858(gdl, &x, &y, &textheight, &textwidth);
 		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, COLOUR(), viGetWidth(), viGetHeight(), 0, 0);
 
 		// Zone 2 count
 		sprintf(text, "%d\n", frdata->numhitsring2);
 		x = renderdata->x + 93;
-		y = renderdata->y + (VERSION == VERSION_JPN_FINAL ? 39 : 36);
+		y = renderdata->y + JPNSEL(39, 36);
 		gdl = text0f153858(gdl, &x, &y, &textheight, &textwidth);
 		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, COLOUR(), viGetWidth(), viGetHeight(), 0, 0);
 
 		// "Zone 2"
 		sprintf(text, langGet(L_MPMENU_463));
 		x = renderdata->x + 122;
-		y = renderdata->y + (VERSION == VERSION_JPN_FINAL ? 38 : 36);
+		y = renderdata->y + JPNSEL(38, 36);
 		gdl = text0f153858(gdl, &x, &y, &textheight, &textwidth);
 		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, COLOUR(), viGetWidth(), viGetHeight(), 0, 0);
 
 		// Zone 2 score
 		sprintf(text, "%d\n", frdata->numhitsring2 * 2);
 		textMeasure(&textheight, &textwidth, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
-		x = renderdata->x - textheight + (VERSION == VERSION_JPN_FINAL ? 192 : 182);
-		y = renderdata->y + (VERSION == VERSION_JPN_FINAL ? 39 : 36);
+		x = renderdata->x - textheight + JPNSEL(192, 182);
+		y = renderdata->y + JPNSEL(39, 36);
 		gdl = text0f153858(gdl, &x, &y, &textheight, &textwidth);
 		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, COLOUR(), viGetWidth(), viGetHeight(), 0, 0);
 
 		// Zone 3 count
 		sprintf(text, "%d\n", frdata->numhitsring3);
 		x = renderdata->x + 93;
-		y = renderdata->y + (VERSION == VERSION_JPN_FINAL ? 51 : 47);
+		y = renderdata->y + JPNSEL(51, 47);
 		gdl = text0f153858(gdl, &x, &y, &textheight, &textwidth);
 		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, COLOUR(), viGetWidth(), viGetHeight(), 0, 0);
 
@@ -767,15 +772,15 @@ MenuItemHandlerResult frScoringMenuHandler(s32 operation, struct menuitem *item,
 		// Note: developers forgot to remove last argument when copy/pasting
 		sprintf(text, langGet(L_MPMENU_464), frdata->numhitsring3);
 		x = renderdata->x + 122;
-		y = renderdata->y + (VERSION == VERSION_JPN_FINAL ? 50 : 47);
+		y = renderdata->y + JPNSEL(50, 47);
 		gdl = text0f153858(gdl, &x, &y, &textheight, &textwidth);
 		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, COLOUR(), viGetWidth(), viGetHeight(), 0, 0);
 
 		// Zone 3 score
 		sprintf(text, "%d\n", frdata->numhitsring3);
 		textMeasure(&textheight, &textwidth, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
-		x = renderdata->x - textheight + (VERSION == VERSION_JPN_FINAL ? 192 : 182);
-		y = renderdata->y + (VERSION == VERSION_JPN_FINAL ? 51 : 47);
+		x = renderdata->x - textheight + JPNSEL(192, 182);
+		y = renderdata->y + JPNSEL(51, 47);
 		gdl = text0f153858(gdl, &x, &y, &textheight, &textwidth);
 		gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, COLOUR(), viGetWidth(), viGetHeight(), 0, 0);
 
@@ -787,6 +792,11 @@ MenuItemHandlerResult frScoringMenuHandler(s32 operation, struct menuitem *item,
 #if VERSION >= VERSION_JPN_FINAL
 		x -= 44;
 		y += 3;
+#elif defined(JPNLAYOUT)
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			x -= 44;
+			y += 3;
+		}
 #endif
 
 		gdl = text0f153858(gdl, &x, &y, &textheight, &textwidth);
@@ -796,11 +806,16 @@ MenuItemHandlerResult frScoringMenuHandler(s32 operation, struct menuitem *item,
 		sprintf(text, "%d\n", frdata->numhitsring3 + frdata->numhitsbullseye + frdata->numhitsring1 + frdata->numhitsring2);
 		textMeasure(&textheight, &textwidth, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
 		x = renderdata->x - textheight + 188;
-		y = renderdata->y + (VERSION == VERSION_JPN_FINAL ? 64 : 63);
+		y = renderdata->y + JPNSEL(64, 63);
 
 #if VERSION >= VERSION_JPN_FINAL
 		x -= 27;
 		y += 3;
+#elif defined(JPNLAYOUT)
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			x -= 27;
+			y += 3;
+		}
 #endif
 
 		gdl = text0f153858(gdl, &x, &y, &textheight, &textwidth);
@@ -863,17 +878,17 @@ MenuItemHandlerResult frScoringMenuHandler(s32 operation, struct menuitem *item,
 		gdl = menugfxDrawDialogBorderLine(gdl, renderdata->x + 84, renderdata->y + 29, renderdata->x + 96, renderdata->y + 30, linecolourmid, linecolourfig);
 		gdl = menugfxDrawDialogBorderLine(gdl, renderdata->x + 87, renderdata->y + 41, renderdata->x + 96, renderdata->y + 42, linecolourmid, linecolourfig);
 		gdl = menugfxDrawDialogBorderLine(gdl, renderdata->x + 90, renderdata->y + 53, renderdata->x + 96, renderdata->y + 54, linecolourmid, linecolourfig);
-#else
+#else // (JPNSEL: MOD: languages - Japanese: the JPN version's rows)
 		gdl = menugfxDrawDialogBorderLine(gdl, renderdata->x + 81, renderdata->y + 17, renderdata->x + 82, renderdata->y + 37, linecolourmid, linecolourmid);
-		gdl = menugfxDrawDialogBorderLine(gdl, renderdata->x + 84, renderdata->y + 28, renderdata->x + 85, renderdata->y + 45, linecolourmid, linecolourmid);
-		gdl = menugfxDrawDialogBorderLine(gdl, renderdata->x + 87, renderdata->y + 39, renderdata->x + 88, renderdata->y + 51, linecolourmid, linecolourmid);
-		gdl = menugfxDrawDialogBorderLine(gdl, renderdata->x + 90, renderdata->y + 50, renderdata->x + 91, renderdata->y + 61, linecolourmid, linecolourmid);
+		gdl = menugfxDrawDialogBorderLine(gdl, renderdata->x + 84, renderdata->y + JPNSEL(29, 28), renderdata->x + 85, renderdata->y + 45, linecolourmid, linecolourmid);
+		gdl = menugfxDrawDialogBorderLine(gdl, renderdata->x + 87, renderdata->y + JPNSEL(41, 39), renderdata->x + 88, renderdata->y + 51, linecolourmid, linecolourmid);
+		gdl = menugfxDrawDialogBorderLine(gdl, renderdata->x + 90, renderdata->y + JPNSEL(53, 50), renderdata->x + 91, renderdata->y + 61, linecolourmid, linecolourmid);
 
 		// Horizontal lines - top right
 		gdl = menugfxDrawDialogBorderLine(gdl, renderdata->x + 81, renderdata->y + 17, renderdata->x + 96, renderdata->y + 18, linecolourmid, linecolourfig);
-		gdl = menugfxDrawDialogBorderLine(gdl, renderdata->x + 84, renderdata->y + 28, renderdata->x + 96, renderdata->y + 29, linecolourmid, linecolourfig);
-		gdl = menugfxDrawDialogBorderLine(gdl, renderdata->x + 87, renderdata->y + 39, renderdata->x + 96, renderdata->y + 40, linecolourmid, linecolourfig);
-		gdl = menugfxDrawDialogBorderLine(gdl, renderdata->x + 90, renderdata->y + 50, renderdata->x + 96, renderdata->y + 51, linecolourmid, linecolourfig);
+		gdl = menugfxDrawDialogBorderLine(gdl, renderdata->x + 84, renderdata->y + JPNSEL(29, 28), renderdata->x + 96, renderdata->y + JPNSEL(30, 29), linecolourmid, linecolourfig);
+		gdl = menugfxDrawDialogBorderLine(gdl, renderdata->x + 87, renderdata->y + JPNSEL(41, 39), renderdata->x + 96, renderdata->y + JPNSEL(42, 40), linecolourmid, linecolourfig);
+		gdl = menugfxDrawDialogBorderLine(gdl, renderdata->x + 90, renderdata->y + JPNSEL(53, 50), renderdata->x + 96, renderdata->y + JPNSEL(54, 51), linecolourmid, linecolourfig);
 #endif
 
 		return (uintptr_t)gdl;

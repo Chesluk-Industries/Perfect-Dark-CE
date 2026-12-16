@@ -252,6 +252,8 @@ static bool ragdollBlendOnLift(struct ragdoll *rd)
  * Keeps the animation's path on the floor under the body. False when there's
  * no floor where it should be (a ledge).
  */
+static char g_RdNoFloorWhy[160]; // MOD: ragdoll diagnostics - why the last "no floor" (logged with it)
+
 static bool ragdollBlendFollowFloor(struct ragdoll *rd)
 {
 	f32 expect;
@@ -292,11 +294,19 @@ static bool ragdollBlendFollowFloor(struct ragdoll *rd)
 		return true; // the pelvis is down at the floor already
 	}
 
-	if (!pdphysRagdollRaycast(rd->handle, from, to, hit, normal, &room) || normal[1] < 0.7f) {
+	if (!pdphysRagdollRaycast(rd->handle, from, to, hit, normal, &room)) {
+		snprintf(g_RdNoFloorWhy, sizeof(g_RdNoFloorWhy), "nothing from pelvis y %.0f down to %.0f (floor at death %.0f, ground %.0f)",
+				from[1], to[1], rd->blendfloor0, rd->deathground);
+		return false;
+	}
+
+	if (normal[1] < 0.7f) {
+		snprintf(g_RdNoFloorWhy, sizeof(g_RdNoFloorWhy), "hit a slope at y %.0f (normal y %.2f, room %d)", hit[1], normal[1], room);
 		return false;
 	}
 
 	if (hit[1] < expect - RD_BLEND_FLOORDROP) {
+		snprintf(g_RdNoFloorWhy, sizeof(g_RdNoFloorWhy), "a drop: floor at y %.0f, expected %.0f (room %d)", hit[1], expect, room);
 		return false;
 	}
 
@@ -304,6 +314,7 @@ static bool ragdollBlendFollowFloor(struct ragdoll *rd)
 	// animation's knock-back drove bodies up slopes, and the physics then
 	// threw them off). The animation was made for flat ground: let go.
 	if (hit[1] > rd->blendfloor + RD_BLEND_MAXRISE) {
+		snprintf(g_RdNoFloorWhy, sizeof(g_RdNoFloorWhy), "a rise: floor at y %.0f, died on %.0f (room %d)", hit[1], rd->blendfloor, room);
 		return false;
 	}
 
@@ -383,7 +394,8 @@ static void ragdollBlendTick(struct ragdoll *rd, f32 dt)
 
 	// The floor under it: follow it, or let go over a ledge
 	if (rd->blendbreak60 < 0 && !ragdollBlendFollowFloor(rd)) {
-		rdBlendBreak(rd, "no floor");
+		rdBlendBreak(rd, "no floor at (%.0f, %.0f, %.0f) room %d: %s", rd->world[0].m[3][0], rd->world[0].m[3][1],
+				rd->world[0].m[3][2], rd->bodyroom, g_RdNoFloorWhy);
 	}
 
 	if (rd->blendbreak60 < 0 && rd->legcut60 >= 0 && rd->age60 - rd->legcut60 >= RD_BLEND_LEGCUT60) {
@@ -679,6 +691,15 @@ void ragdollDriveJoints(struct ragdoll *rd, f32 dt)
 
 				for (part = 0; part < rd->numparts; part++) {
 					torque[part] = rd->skel->torque[part] * musclestrength;
+				}
+
+				// MOD: crouching death legs - the (standing) death animation doesn't straighten the
+				// legs of a body killed crouching: with its hips that low, they pushed into the
+				// floor. They stay bent and fold from the crouch
+				if (rd->crouched && rd->skel->human) {
+					for (part = 9; part <= 12; part++) {
+						torque[part] = 0.0f;
+					}
 				}
 			} else {
 				rd->powered = false;

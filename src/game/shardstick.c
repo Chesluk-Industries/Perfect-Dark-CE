@@ -3,7 +3,7 @@
 #include "bss.h"
 #include "data.h"
 #include "types.h"
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 #include "gravity.h" // MOD: gravity
 #endif
 
@@ -28,7 +28,7 @@ void shardsTick(void)
 
 				for (j = 0; j < (s32)lvupdate; j++) {
 					g_Shards[i].pos.y += g_Shards[i].vel.y;
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 					g_Shards[i].vel.y -= PALUPF(0.1f) * gravityScale(); // MOD: gravity
 #else
 					g_Shards[i].vel.y -= PALUPF(0.1f);

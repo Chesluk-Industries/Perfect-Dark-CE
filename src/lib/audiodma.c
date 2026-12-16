@@ -157,6 +157,13 @@ void *admaNew(struct admastate **state)
 			g_AdmaItems[i].ptr = alHeapAlloc(&g_SndHeap, 1, ADMA_ITEM_SIZE);
 		}
 
+#ifndef PLATFORM_N64
+		// MOD: audio - the last buffer is in the free list too, but never got its memory: the
+		// first time every buffer was in use (many sounds at once: 32 simulants), a sound's
+		// samples were copied to NULL (a crash)
+		g_AdmaItems[max - 1].ptr = alHeapAlloc(&g_SndHeap, 1, ADMA_ITEM_SIZE);
+#endif
+
 		g_AdmaState.initialised = true;
 	}
 

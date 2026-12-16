@@ -17,8 +17,8 @@
  * them, so ragdolls and props behave exactly as before. Other modules can use
  * the query functions for their own checks (players, chrs, objects, cameras).
  *
- * Built when PD_CLIPCHECK is on (CMake option, needs PD_PHYSICS). Every hook
- * in the game is wrapped in #ifdef PD_CLIPCHECK and tagged MOD: clipping checks.
+ * Built with the ragdolls (CMake option PD_PHYSICS). Every hook
+ * in the game is wrapped in #ifdef PD_PHYSICS and tagged MOD: clipping checks.
  */
 
 #include <PR/ultratypes.h>
@@ -39,11 +39,7 @@ enum {
 };
 
 extern s32 g_ClipPlayerMode;     // Game.ClipPlayerMode: CLIPMODE_* for the player (default the game's; experimental)
-extern s32 g_ClipRenderFloors;   // Game.ClipRenderFloors: stand on drawn surfaces without collision
-extern s32 g_ClipRenderCeilings; // Game.ClipRenderCeilings: drawn ceilings stop upward movement
-extern s32 g_ClipRenderWalls;    // Game.ClipRenderWalls: drawn walls stop horizontal movement
 extern s32 g_ClipDebug;          // Game.ClipDebug: 0 off, 1 drawn surfaces, 2 the game's tiles, 3 both
-extern f32 g_ClipMaxCatchFall;   // Game.ClipMaxCatchFall: a drawn floor further below than this
                                  // (from where the fall began) doesn't catch: pits stay deadly
 
 // lv.c
@@ -51,21 +47,8 @@ void clipcheckStageLoad(void);   // after ragdollStageLoad (which clears the lev
 void clipcheckTick(void);        // adds the surfaces of rooms as they get loaded
 Gfx *clipcheckRenderDebug(Gfx *gdl); // with the world effects: the debug view
 
-// Queries (PD units). A sample is a vertical ray at x/z, plus four more
-// around it at 'radius' (0: just the one).
-s32 clipcheckIsReady(void);
+// Queries (PD units)
 s32 clipcheckWaterLevel(const RoomNum *rooms, f32 x, f32 z, f32 ylo, f32 yhi, f32 *outy);
-// Highest floor (normal.y >= 0.7) between fromy (above) and toy (below)
-s32 clipcheckFindFloor(f32 x, f32 z, f32 radius, f32 fromy, f32 toy, f32 *outy);
-// Lowest ceiling between fromy (below) and toy (above)
-s32 clipcheckFindCeiling(f32 x, f32 z, f32 radius, f32 fromy, f32 toy, f32 *outy);
-// How far (0..1) a centre can move from -> to at height y before coming
-// within a margin of a drawn wall; the wall's horizontal normal is filled
-f32 clipcheckWallFraction(const struct coord *from, const struct coord *to, f32 y, f32 *outnx, f32 *outnz);
-// Same for a whole body: a vertical capsule of 'radius' from y low to top
-f32 clipcheckBodyFraction(const struct coord *from, const struct coord *to, f32 low, f32 top, f32 radius, f32 *outnx, f32 *outnz);
-// Any drawn surface between a and b (groupmask: 1 << CLIPCHECK_GROUP_*, 0 = all)
-s32 clipcheckSegment(const struct coord *a, const struct coord *b, u32 groupmask, struct coord *hit, struct coord *normal);
 
 // bondwalk.c: the player
 s32 clipcheckPlayerCdTypes(s32 types);

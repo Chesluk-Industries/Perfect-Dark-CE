@@ -21,7 +21,32 @@
 // on win32 we use waitable timers instead of nanosleep
 typedef HANDLE WINAPI (*CREATEWAITABLETIMEREXAFN)(LPSECURITY_ATTRIBUTES, LPCSTR, DWORD, DWORD);
 static HANDLE timer;
+static __thread HANDLE sysThreadTimer; // MOD: render thread - the calling thread's (sysSleep)
+static HANDLE sysCreateTimer(void);
 static CREATEWAITABLETIMEREXAFN pfnCreateWaitableTimerExA;
+
+// a high resolution waitable timer if there is one (Vista+), else a normal one
+static HANDLE sysCreateTimer(void)
+{
+	HANDLE t = NULL;
+
+	if (pfnCreateWaitableTimerExA) {
+		t = pfnCreateWaitableTimerExA(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+	}
+
+	if (!t) {
+		static s32 warned = 0;
+
+		if (!warned) {
+			warned = 1;
+			sysLogPrintf(LOG_WARNING, "SYS: hires waitable timers not available");
+		}
+
+		t = CreateWaitableTimerA(NULL, FALSE, NULL);
+	}
+
+	return t;
+}
 
 // winapi also provides a yield macro
 #define DO_YIELD() YieldProcessor()
@@ -112,15 +137,8 @@ void sysInit(void)
 #ifdef PLATFORM_WIN32
 	// this function is only present on Vista+, so try to import it from kernel32 by hand
 	pfnCreateWaitableTimerExA = (CREATEWAITABLETIMEREXAFN)GetProcAddress(GetModuleHandleA("kernel32.dll"), "CreateWaitableTimerExA");
-	if (pfnCreateWaitableTimerExA) {
-		// function exists, try to create a hires timer
-		timer = pfnCreateWaitableTimerExA(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-	}
-	if (!timer) {
-		// no function or hires timers not supported, fallback to lower resolution timer
-		sysLogPrintf(LOG_WARNING, "SYS: hires waitable timers not available");
-		timer = CreateWaitableTimerA(NULL, FALSE, NULL);
-	}
+	timer = sysCreateTimer();
+	sysThreadTimer = timer;
 #endif
 }
 
@@ -170,6 +188,16 @@ s32 sysLogIsOpen(void)
 	return (logPath[0] != '\0');
 }
 
+static FILE *g_SysLogFile = NULL; // the open log (sysLogPrintf)
+
+// MOD: logging - what's buffered of the log, written out (at exit, crashes and fatal errors)
+void sysLogFlush(void)
+{
+	if (g_SysLogFile) {
+		fflush(g_SysLogFile);
+	}
+}
+
 void sysLogPrintf(s32 level, const char *fmt, ...)
 {
 	static const char *prefix[3] = {
@@ -190,15 +218,39 @@ void sysLogPrintf(s32 level, const char *fmt, ...)
 	}
 
 	if (logPath[0]) {
-		FILE *f = fopen(logPath, "ab");
-		if (f) {
-			fprintf(f, "%s%s\n", prefix[level], logmsg);
-			fclose(f);
+		// MOD: logging - the log stays open, buffered, and is written out at most every half a
+		// second (and at once for warnings and errors). Opening, writing and closing it for every
+		// line stalled the game with lots going on (many simulants: dozens of lines a frame).
+		// A crash keeps its last lines in memory anyway (pd.crash.log).
+		static u64 lastFlush = 0;
+
+		if (g_SysLogFile == NULL) {
+			g_SysLogFile = fopen(logPath, "ab");
+
+			if (g_SysLogFile) {
+				setvbuf(g_SysLogFile, NULL, _IOFBF, 1 << 16);
+				atexit(sysLogFlush);
+			}
+		}
+
+		if (g_SysLogFile) {
+			const u64 now = sysGetMicroseconds();
+
+			fprintf(g_SysLogFile, "%s%s\n", prefix[level], logmsg);
+
+			if (level != LOG_NOTE || now - lastFlush >= 500000) {
+				fflush(g_SysLogFile);
+				lastFlush = now;
+			}
 		}
 	}
 
-	FILE *fout = (level == LOG_NOTE) ? stdout : stderr;
-	fprintf(fout, "%s%s\n", prefix[level], logmsg);
+	// MOD: logging - the console too only when logging (--log, run_with_log.bat): without it the
+	// lines only go to memory, for a crash log
+	if (logPath[0]) {
+		FILE *fout = (level == LOG_NOTE) ? stdout : stderr;
+		fprintf(fout, "%s%s\n", prefix[level], logmsg);
+	}
 }
 
 void sysFatalError(const char *fmt, ...)
@@ -247,6 +299,8 @@ static void sysWriteCrashLogFile(const char *fname, const char *text, const char
 	FILE *f = NULL;
 	u32 i;
 	u32 first;
+
+	sysLogFlush(); // (pd.log's last lines too)
 
 	// same folder as pd.log: the working dir, or the home dir
 	snprintf(path, sizeof(path), "./%s", fname);
@@ -424,10 +478,18 @@ void sysMemFree(void *ptr)
 void sysSleep(const s64 hns)
 {
 #ifdef PLATFORM_WIN32
-	static LARGE_INTEGER li;
+	// MOD: render thread - each thread its own timer: with one for all, a thread's wait could
+	// take another's signal and the other one never woke
+	HANDLE t = sysThreadTimer;
+	LARGE_INTEGER li;
+
+	if (t == NULL) {
+		t = sysThreadTimer = sysCreateTimer();
+	}
+
 	li.QuadPart = -hns;
-	SetWaitableTimer(timer, &li, 0, NULL, NULL, FALSE);
-	WaitForSingleObject(timer, INFINITE);
+	SetWaitableTimer(t, &li, 0, NULL, NULL, FALSE);
+	WaitForSingleObject(t, INFINITE);
 #else
 	const struct timespec spec = { 0, hns * 100 };
 	nanosleep(&spec, NULL);

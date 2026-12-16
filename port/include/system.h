@@ -26,6 +26,7 @@ void sysFatalError(const char *fmt, ...) __attribute__((noreturn));
 
 s32 sysLogIsOpen(void);
 void sysLogPrintf(s32 level, const char *fmt, ...);
+void sysLogFlush(void); // MOD: logging - write out what's buffered
 
 void sysGetExecutablePath(char *outPath, const u32 outLen);
 void sysGetHomePath(char *outPath, const u32 outLen);
@@ -49,6 +50,7 @@ void crashReinstall(void);
 // MOD: hang logs: called once per frame; a watchdog writes a crash log with
 // the main thread's stack if frames stop for 10 s (Windows)
 void crashHeartbeat(void);
+void crashSetRenderThread(u32 id); // MOD: render thread - its backtrace too in a hang log
 
 // MOD: crash logs
 // Writes pd.crash.log (latest) and pd.crash-<date>-<time>.log next to pd.log:

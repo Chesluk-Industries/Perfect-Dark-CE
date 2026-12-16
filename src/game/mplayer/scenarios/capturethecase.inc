@@ -30,6 +30,16 @@ struct menuitem g_CtcOptionsMenuItems[] = {
 		0,
 		menuhandlerMpSlowMotion,
 	},
+#ifndef PLATFORM_N64
+	{
+		MENUITEMTYPE_DROPDOWN,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR,
+		L_MPMENU_224, // "Fast Movement"
+		0,
+		menuhandlerMpFastMovement, // MOD: turbo mode - Off, Fast (1.25x) or Turbo (1.375x, GoldenEye's)
+	},
+#else
 	{
 		MENUITEMTYPE_CHECKBOX,
 		0,
@@ -38,6 +48,7 @@ struct menuitem g_CtcOptionsMenuItems[] = {
 		MPOPTION_FASTMOVEMENT,
 		menuhandlerMpCheckboxOption,
 	},
+#endif
 	{
 		MENUITEMTYPE_CHECKBOX,
 		0,
@@ -46,6 +57,16 @@ struct menuitem g_CtcOptionsMenuItems[] = {
 		MPOPTION_DISPLAYTEAM,
 		menuhandlerMpDisplayTeam,
 	},
+#ifndef PLATFORM_N64
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR,
+		L_OPTIONS_257, // "Friendly Fire"
+		MPOPTION_FRIENDLYFIRE,
+		menuhandlerMpDisplayTeam, // MOD: friendly fire - here, from More Options (with teams only)
+	},
+#endif
 	{
 		MENUITEMTYPE_CHECKBOX,
 		0,
@@ -62,6 +83,16 @@ struct menuitem g_CtcOptionsMenuItems[] = {
 		MPOPTION_NOAUTOAIM,
 		menuhandlerMpCheckboxOption,
 	},
+#ifndef PLATFORM_N64
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Auto-Respawn",
+		MPOPTION_AUTORESPAWN,
+		menuhandlerMpCheckboxOption, // MOD: auto-respawn - the Challenges' countdown: back in when it runs out
+	},
+#endif
 	{
 		MENUITEMTYPE_CHECKBOX,
 		0,
@@ -141,7 +172,7 @@ void ctcInit(void)
 	}
 
 	for (k = 0; k < MAX_MPCHRS; k++) {
-		if (g_MpSetup.chrslots & (1 << k)) {
+		if (g_MpSetup.chrslots & MPCHRSLOT(k)) {
 			struct mpchrconfig *mpchr = MPCHR(k);
 
 			while (mpchr->team >= scenarioGetMaxTeams()) {
@@ -197,6 +228,9 @@ void ctcInitProps(void)
 		0xff, 0xff, 0xff, 0x00, // nextcol
 		0x0fff,                 // floorcol
 		0,                      // tiles
+#ifndef PLATFORM_N64
+		0,                      // ownerhi (MOD: 32 simulants)
+#endif
 		WEAPON_BRIEFCASE2,      // weaponnum
 		0,                      // unk5d
 		0,                      // unk5e
@@ -230,7 +264,7 @@ void ctcInitProps(void)
 	}
 
 	for (k = 0; k < MAX_MPCHRS; k++) {
-		if (g_MpSetup.chrslots & (1 << k)) {
+		if (g_MpSetup.chrslots & MPCHRSLOT(k)) {
 			mpchr = MPCHR(k);
 
 			while (mpchr->team >= scenarioGetMaxTeams()) {

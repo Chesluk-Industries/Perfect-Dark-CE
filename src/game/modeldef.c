@@ -18,10 +18,17 @@
 #include "game/mplayer/mplayer.h"
 #include "game/options.h"
 #include "bss.h"
+#ifdef PD_MODS
+#include "modweapons.h" // MOD: mods
+#include "modloader.h" // MOD: data folder mods
+#endif
 #include "lib/vi.h"
 #include "lib/main.h"
 #include "lib/model.h"
 #include "data.h"
+#ifndef PLATFORM_N64
+#include "video.h" // MOD: render thread - videoRenderSync
+#endif
 #include "types.h"
 
 struct skeleton *g_Skeletons[] = {
@@ -109,8 +116,23 @@ struct skeleton *g_Skeletons[] = {
 #endif
 };
 
+#ifdef PD_MODS
+void modeldef0f1a7560Inner(struct modeldef *modeldef, u16 filenum, u32 arg2, struct modeldef *modeldef2, struct texpool *texpool, bool arg5);
+#endif
+
 void modeldef0f1a7560(struct modeldef *modeldef, u16 filenum, u32 arg2, struct modeldef *modeldef2, struct texpool *texpool, bool arg5)
 {
+#ifdef PD_MODS
+	modweaponsBeginModel(filenum); // MOD: mods - another game's weapon's model: its own textures
+	modloaderBeginModel(filenum);  // MOD: data folder mods - a model not the map's own: its textures apart
+	modeldef0f1a7560Inner(modeldef, filenum, arg2, modeldef2, texpool, arg5);
+	modloaderEndModel();
+	modweaponsEndModel();
+}
+
+void modeldef0f1a7560Inner(struct modeldef *modeldef, u16 filenum, u32 arg2, struct modeldef *modeldef2, struct texpool *texpool, bool arg5)
+{
+#endif
 	s32 allocsize;
 	s32 loadedsize;
 	s32 sp84;
@@ -188,6 +210,11 @@ struct modeldef *modeldefLoad(u16 fileid, u8 *dst, s32 size, struct texpool *arg
 	g_LoadType = LOADTYPE_MODEL;
 
 	if (dst) {
+#ifndef PLATFORM_N64
+		// MOD: render thread - memory used again (a player's body at a respawn, a menu's
+		// model): the renderer done with the frame that may still draw what was there
+		videoRenderSync();
+#endif
 		modeldef = fileLoadToAddr(fileid, FILELOADMETHOD_EXTRAMEM, dst, size);
 	} else {
 		modeldef = fileLoadToNew(fileid, FILELOADMETHOD_EXTRAMEM, LOADTYPE_MODEL);

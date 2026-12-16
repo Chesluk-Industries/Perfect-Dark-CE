@@ -7,6 +7,9 @@
 extern bool (*var8005efc4)(struct model *model, struct modelnode *node);
 extern Vtx *(*g_ModelVtxAllocatorFunc)(s32 numvertices);
 extern void (*g_ModelJointPositionedFunc)(s32 mtxindex, Mtxf *mtx);
+#ifndef PLATFORM_N64
+extern u32 (*g_ModelNodeFogFunc)(struct model *model, struct modelnode *node, u32 fog); // MOD: cut piece lighting
+#endif
 
 bool modelasm00018680(struct modelrenderdata *renderdata, struct model *model);
 void modelSetDistanceChecksDisabled(bool disabled);

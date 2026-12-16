@@ -28,6 +28,12 @@
 #include "lib/str.h"
 #include "data.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modweapons.h" // MOD: mods - another game's weapons
+#endif
+#ifndef PLATFORM_N64
+#include "system.h" // MOD: Attack for all simulants (its log)
+#endif
 
 struct activemenu g_AmMenus[MAX_PLAYERS];
 struct fontchar *g_AmFont1;
@@ -356,7 +362,7 @@ void amApply(s32 slot)
 
 						// don't unequip detonator
 						// if we already have it equipped
-						if (weaponnum == WEAPON_REMOTEMINE) {
+						if (WEAPONKIND(weaponnum) == WEAPON_REMOTEMINE) {
 							bgunEquipWeapon2(HAND_LEFT, weaponnum);
 						} else if (bgunGetWeaponNum(HAND_LEFT) != WEAPON_NONE) {
 							bgunEquipWeapon2(HAND_LEFT, WEAPON_NONE);
@@ -367,9 +373,7 @@ void amApply(s32 slot)
 		}
 		break;
 	case 1: // Function
-		if (g_Vars.currentplayer->gunctrl.weaponnum >= WEAPON_UNARMED
-				&& g_Vars.currentplayer->gunctrl.weaponnum <= WEAPON_COMBATBOOST
-				&& g_PlayerConfigsArray[g_Vars.currentplayerstats->mpindex].gunfuncs[(g_Vars.currentplayer->gunctrl.weaponnum - 1) >> 3] & (1 << ((g_Vars.currentplayer->gunctrl.weaponnum - 1) & 7))) {
+		if (FUNCISSEC()) { // MOD: mods - the same test, and another game's weapons
 			if (slot == 1) {
 				g_AmMenus[g_AmIndex].togglefunc = true;
 			}
@@ -393,6 +397,15 @@ void amApply(s32 slot)
 				}
 			}
 		} else if (g_Vars.normmplayerisrunning) {
+#ifndef PLATFORM_N64
+			// MOD: Attack for all simulants - the original opened the target list once per simulant
+			// (each one's Attack opens it), piling them up past the menu's buffers: it crashed with
+			// a few of them on your team (the more, the sooner). Once; the pick goes to them all.
+			if (g_AmMenus[g_AmIndex].allbots && g_AmBotCommands[slot] == AIBOTCMD_ATTACK) {
+				sysLogPrintf(LOG_NOTE, "MENU: Attack for all %d simulants: one target list", g_Vars.currentplayer->numaibuddies);
+				amOpenPickTarget();
+			} else
+#endif
 			if (g_AmMenus[g_AmIndex].allbots) {
 				for (i = 0; i < g_Vars.currentplayer->numaibuddies; i++) {
 					botcmdApply(g_MpAllChrPtrs[g_Vars.currentplayer->aibuddynums[i]], g_AmBotCommands[slot]);
@@ -564,6 +577,12 @@ void amReset(void)
 		g_AmFont1 = g_CharsHandelGothicSm;
 		g_AmFont2 = g_FontHandelGothicSm;
 	}
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's: the small font always
+		g_AmFont1 = g_CharsHandelGothicSm;
+		g_AmFont2 = g_FontHandelGothicSm;
+	}
+#endif
 #endif
 
 	g_AmIndex = 0;
@@ -671,6 +690,9 @@ void amAssignWeaponSlots(void)
 		weaponnum = invGetWeaponNumByIndex(i);
 
 		if ((weaponnum >= WEAPON_UNARMED && weaponnum <= WEAPON_DISGUISE41)
+#ifdef PD_MODS
+				|| modweaponIsExtra(weaponnum) // MOD: mods
+#endif
 				|| weaponnum == WEAPON_SUICIDEPILL
 				|| weaponnum == WEAPON_BACKUPDISK
 				|| weaponnum == WEAPON_SUITCASE) {
@@ -702,6 +724,9 @@ void amAssignWeaponSlots(void)
 			weaponnum = invGetWeaponNumByIndex(i);
 
 			if ((weaponnum >= WEAPON_UNARMED && weaponnum <= WEAPON_DISGUISE41)
+#ifdef PD_MODS
+					|| modweaponIsExtra(weaponnum) // MOD: mods
+#endif
 					|| weaponnum == WEAPON_SUICIDEPILL
 					|| weaponnum == WEAPON_SUITCASE) {
 				s32 useindex = -1;
@@ -788,6 +813,22 @@ bool amIsCramped(void)
 
 	return false;
 #else
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		if (PLAYERCOUNT() >= 3 && g_AmMenus[g_AmIndex].screenindex != 1) {
+			return true;
+		}
+		if (IS4MB() && PLAYERCOUNT() == 2) {
+			return true;
+		}
+		if (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL
+				&& PLAYERCOUNT() == 2
+				&& g_AmMenus[g_AmIndex].screenindex != 1) {
+			return true;
+		}
+		return false;
+	} else
+#endif
 	return (g_AmMenus[g_AmIndex].screenindex == 0 && PLAYERCOUNT() >= 3)
 		|| (IS4MB() && PLAYERCOUNT() == 2)
 		|| (PLAYERCOUNT() == 2 && optionsGetScreenSplit() == SCREENSPLIT_VERTICAL);
@@ -885,6 +926,13 @@ void amCalculateSlotPosition(s16 column, s16 row, s16 *x, s16 *y)
 		}
 	}
 
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		if (playercount >= 2) {
+			*y = (*y * 7) / 10;
+		}
+	} else
+#endif
 	if (playercount >= 2) {
 		*y = (*y * 3) / 5;
 	} else if (playercount >= 3) {
@@ -893,6 +941,11 @@ void amCalculateSlotPosition(s16 column, s16 row, s16 *x, s16 *y)
 
 	*x += viGetViewLeft() / g_ScaleX + viGetViewWidth() / (g_ScaleX * 2);
 	*y += viGetViewTop() + viGetViewHeight() / 2;
+#ifdef JPNLAYOUT
+	if (g_Jpn && playercount >= 2) {
+		*y += 4; // MOD: languages - Japanese: the JPN version's
+	}
+#endif
 
 	if ((playercount == 2 && (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL || IS4MB()))
 			|| playercount >= 3) {
@@ -1011,7 +1064,11 @@ Gfx *amRenderAibotInfo(Gfx *gdl, s32 buddynum)
 			weaponnum = 0;
 		}
 
+#ifdef PD_MODS
+		if ((weaponnum < WEAPON_FALCON2 || weaponnum > WEAPON_HORIZONSCANNER) && !modweaponIsExtra(weaponnum)) { // MOD: mods
+#else
 		if (weaponnum < WEAPON_FALCON2 || weaponnum > WEAPON_HORIZONSCANNER) {
+#endif
 			weaponname = langGet(L_MISC_173); // "No Weapon"
 		} else {
 			weaponname = bgunGetShortName(weaponnum);
@@ -1042,6 +1099,15 @@ Gfx *amRenderAibotInfo(Gfx *gdl, s32 buddynum)
 
 		y += (PLAYERCOUNT() >= 2) ? 0 : (s32)(textheight * 1.1f);
 #else
+#ifdef JPNLAYOUT
+		if (g_Jpn) {
+			// MOD: languages - Japanese: the JPN version's (the name drawn as the menus' text,
+			// no weapon under it)
+			gdl = textRenderProjected(gdl, &x, &y, aibotname, g_AmFont1, g_AmFont2, -1, SCREEN_320, SCREEN_240, 0, 0);
+			g_Vars.currentplayer->commandingaibot = g_MpAllChrPtrs[buddynum];
+			return gdl;
+		}
+#endif
 		gdl = textRender(gdl, &x, &y, aibotname, g_AmFont1, g_AmFont2, -1,
 				0x000000ff, SCREEN_320, SCREEN_240, 0, 0);
 
@@ -1090,6 +1156,11 @@ Gfx *amRenderAibotInfo(Gfx *gdl, s32 buddynum)
 		gdl = func0f1574d0jf(gdl, &x, &y, title, g_AmFont1, g_AmFont2, -1,
 				0x000000ff, SCREEN_320, SCREEN_240, 0, 0);
 #else
+#ifdef JPNLAYOUT
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			gdl = textRenderProjected(gdl, &x, &y, title, g_AmFont1, g_AmFont2, -1, SCREEN_320, SCREEN_240, 0, 0);
+		} else
+#endif
 		gdl = textRender(gdl, &x, &y, title, g_AmFont1, g_AmFont2, -1,
 				0x000000ff, SCREEN_320, SCREEN_240, 0, 0);
 #endif
@@ -1137,6 +1208,12 @@ Gfx *amRenderSlot(Gfx *gdl, char *text, s16 x, s16 y, s32 mode, s32 flags)
 		paddingtop = 5;
 		paddingbottom = 3;
 	}
+#ifdef JPNLAYOUT
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		paddingtop = 7;
+		paddingbottom = 7;
+	}
+#endif
 #endif
 
 	if (text == NULL || strcmp(text, "") == 0) {
@@ -1501,6 +1578,12 @@ Gfx *amRender(Gfx *gdl)
 				above = 5;
 				below = 3;
 			}
+#ifdef JPNLAYOUT
+			if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+				above = 7;
+				below = 7;
+			}
+#endif
 #endif
 
 			colour = (sinf(g_AmMenus[g_AmIndex].selpulse) + 1) * 127;

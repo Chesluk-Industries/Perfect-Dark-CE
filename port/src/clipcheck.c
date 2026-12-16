@@ -9,7 +9,7 @@
  * Only opaque batches count: translucent ones are glass, light beams and
  * holograms, which the player may well walk through.
  */
-#ifdef PD_CLIPCHECK
+#ifdef PD_PHYSICS
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,11 +29,15 @@
 #include "config.h"
 #include "system.h"
 #include "clipcheck.h"
+#include "geomtri.h" // MOD: ragdoll physics - shared triangle helpers
 #include "ragdoll.h"
 #include "pdphysics.h"
 #include "game/propobj.h"
 #include "fs.h"
 #include "clipcheck/clip_internal.h"
+#ifdef PD_MODS
+#include "modloader.h"
+#endif
 
 void cdClearResults(void); // collision.c
 void cdCollectGeoForCyl(struct coord *pos, f32 radius, RoomNum *rooms, u32 types, u16 geoflags, bool checkvertical, f32 ymax, f32 ymin, struct collision *collisions, s32 maxcollisions);
@@ -60,10 +64,7 @@ void cdSetObstacleVtxPropFlt(struct coord *vtx1, struct coord *vtx2, struct prop
 #define CLIP_HEAD_SINK        8.0f   // ceiling rays start this far below the top of the head
 #define CLIP_WALL_LOW         40.0f  // lowest wall ray above the feet (stair risers and curbs
                                      // below this are stepped up, not walls)
-#define CLIP_WALL_MARGIN      12.0f  // the body's centre stays this far from drawn walls
-                                     // (the game's own walls keep it a full radius away)
 #define CLIP_WALL_STEEP       0.7f   // floors steeper than this (normal.y below) block like walls
-#define CLIP_WALL_OVERHANG    -0.7f  // ... and overhangs with normal.y above this
 #define CLIP_PD_GROUPS        ((1u << 0) | (1u << 1)) // the game's own floor and wall tiles in the
                                      // level world (ragdoll.c RD_GROUP_FLOORS, RD_GROUP_WALLS)
 #define CLIP_COVER_DIST       10.0f  // drawn surfaces with the game's collision this close are
@@ -89,13 +90,14 @@ static f32 g_ClipDbgBlockFrac = 1.0f;
 f32 g_ClipDbgCapsule[4]; // low, top, radius, valid
 
 // The body being checked: its feet, and how far above them a step's top may
-// be (clipcheckPlayerMoveBlocked sets them for clipcheckBodyFraction)
+// be (clipcheckPlayerMoveBlocked sets them for clipBodyFraction)
 static f32 g_ClipBodyFeet = 0.0f;
 static f32 g_ClipBodyStepTop = 1e9f;
 s32 g_ClipDbgBudget = 300; // triangles per frame: more when the extra memory was set aside at stage load
 
 // Each added room's drawn triangles (struct in clip_internal.h)
 struct cliproomtris *g_ClipRoomTris = NULL;
+s32 g_ClipRoomTrisVersion = 0; // MOD: decal clipping - changes whenever a room's triangles do (decalclip.c)
 
 static void clipDbgMark(const f32 *pos, s32 kind)
 {
@@ -129,6 +131,7 @@ static s32 clipLog(void)
 
 	return log;
 }
+
 // Scripted walks (Extraction, The Duel) too: their paths are laid out for
 // the game's collision, and one straying onto a drawn door frame got stuck.
 #define CLIP_PLAYERMODE ((g_ClipForceGame || g_Vars.tickmode == TICKMODE_AUTOWALK) ? CLIPMODE_GAME : g_ClipPlayerMode)
@@ -278,8 +281,8 @@ static s32 clipLadderIgnores(const f32 *p)
 }
 
 // Ragdolls always use the generated collision (the game's tiles alone were
-// found to be no use for them in testing). MOD: combat simulator ragdolls -
-// in the Combat Simulator too (only the players keep the game's collision)
+// found to be no use for them in testing).
+// MOD: combat simulator ragdolls - in the Combat Simulator too (only the players keep the game's collision)
 #define CLIP_RAGDOLLMODE ((g_ClipForceGame && !g_RagdollsEnabled) ? CLIPMODE_GAME : CLIPMODE_GENERATED)
 
 static s32 clipStageHasGameCollision(void)
@@ -287,11 +290,11 @@ static s32 clipStageHasGameCollision(void)
 	return g_TileFileData.u8 != NULL && g_TileRooms != NULL && g_TileNumRooms > 0
 		&& g_TileRooms[g_TileNumRooms] > g_TileRooms[0];
 }
-s32 g_ClipRenderFloors = 1;
-s32 g_ClipRenderCeilings = 1;
-s32 g_ClipRenderWalls = 1;
+static s32 g_ClipRenderFloors = 1;
+static s32 g_ClipRenderCeilings = 1;
+static s32 g_ClipRenderWalls = 1;
 s32 g_ClipDebug = 0; // 0 off, 1 drawn surfaces, 2 the game's collision tiles, 3 both
-f32 g_ClipMaxCatchFall = 600.0f;
+static f32 g_ClipMaxCatchFall = 600.0f;
 
 static u8 g_ClipRoomDone[CLIP_MAXROOMS];
 s32 g_ClipReady = false;
@@ -716,21 +719,18 @@ static void clipAddMissingGameFloors(s32 roomnum, struct clipmesh *floors, struc
 
 	for (i = 0; i < n; i++) {
 		const f32 *t = &tris[i * 9];
-		f32 e1[3], e2[3], ny, len;
+		f32 nrm[3], ny, len;
 		f32 c[3];
 		s32 k, s;
 		bool missing = false;
 		bool gap = false;
 
 		for (k = 0; k < 3; k++) {
-			e1[k] = t[3 + k] - t[k];
-			e2[k] = t[6 + k] - t[k];
 			c[k] = (t[k] + t[3 + k] + t[6 + k]) / 3.0f;
 		}
 
-		ny = e1[2] * e2[0] - e1[0] * e2[2];
-		len = sqrtf((e1[1] * e2[2] - e1[2] * e2[1]) * (e1[1] * e2[2] - e1[2] * e2[1]) + ny * ny
-				+ (e1[0] * e2[1] - e1[1] * e2[0]) * (e1[0] * e2[1] - e1[1] * e2[0]));
+		len = triCross(&t[0], &t[3], &t[6], nrm);
+		ny = nrm[1];
 
 		if (len < 0.01f || fabsf(ny) / len < 0.7f) {
 			continue;
@@ -968,23 +968,15 @@ static void clipLiftLoadTris(struct cliplift *cl)
 {
 	static f32 verts[CLIP_GLASS_MAXVERTS * 3];
 	static s32 indices[CLIP_GLASS_MAXTRIS * 3];
-	s32 nv = 0, nt, q, k = 0, m;
+	s32 nv = 0, nt, q, k = 0;
 
 	nt = ragdollObjModelTris(cl->prop, verts, CLIP_GLASS_MAXVERTS, indices, CLIP_GLASS_MAXTRIS, &nv);
 
 	for (q = 0; q < nt; q++) {
 		f32 *a = &verts[indices[q * 3 + 0] * 3], *b = &verts[indices[q * 3 + 1] * 3], *c = &verts[indices[q * 3 + 2] * 3];
-		f32 e1[3], e2[3], n[3], len;
+		f32 n[3], len;
 
-		for (m = 0; m < 3; m++) {
-			e1[m] = b[m] - a[m];
-			e2[m] = c[m] - a[m];
-		}
-
-		n[0] = e1[1] * e2[2] - e1[2] * e2[1];
-		n[1] = e1[2] * e2[0] - e1[0] * e2[2];
-		n[2] = e1[0] * e2[1] - e1[1] * e2[0];
-		len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+		len = triCross(a, b, c, n);
 
 		if (len >= 1e-6f && n[1] < CLIP_FLOOR_MINUP * len) {
 			memmove(&indices[k * 3], &indices[q * 3], 3 * sizeof(s32));
@@ -1318,9 +1310,16 @@ static void clipAddRoom(s32 roomnum)
 	Vtx *lastvtx = NULL;
 	s32 b, i;
 	s32 solid, tsolid;
+	// MOD: decal clipping - where each mesh's triangles made up here start (not drawn: the
+	// game's floors with nothing drawn there, the thickness given to railings)
+	s32 madeup[9];
 
 	for (i = 0; i < 10; i++) {
 		clipMeshReset(&meshes[i]);
+	}
+
+	for (i = 0; i < 9; i++) {
+		madeup[i] = 0x7fffffff;
 	}
 
 	clipFindWaterVertices(roomnum);
@@ -1379,7 +1378,7 @@ static void clipAddRoom(s32 roomnum)
 
 		for (iter++; iter->dma.cmd != G_VTX && iter->dma.cmd != G_ENDDL; iter++) {
 			s32 tris[4][3];
-			s32 numtris = 0;
+			s32 numtris;
 			s32 t;
 
 			if (iter->bytes[GFX_W0_BYTE(0)] == G_SETTIMG) {
@@ -1388,22 +1387,11 @@ static void clipAddRoom(s32 roomnum)
 				continue;
 			}
 
-			if (iter->dma.cmd == G_TRI1) {
-				tris[0][0] = iter->tri.tri.v[GFX_TRI_VTX(0)] / 10;
-				tris[0][1] = iter->tri.tri.v[GFX_TRI_VTX(1)] / 10;
-				tris[0][2] = iter->tri.tri.v[GFX_TRI_VTX(2)] / 10;
-				numtris = 1;
-			} else if (iter->dma.cmd == G_TRI4) {
-				tris[0][0] = iter->tri4.x1; tris[0][1] = iter->tri4.y1; tris[0][2] = iter->tri4.z1;
-				tris[1][0] = iter->tri4.x2; tris[1][1] = iter->tri4.y2; tris[1][2] = iter->tri4.z2;
-				tris[2][0] = iter->tri4.x3; tris[2][1] = iter->tri4.y3; tris[2][2] = iter->tri4.z3;
-				tris[3][0] = iter->tri4.x4; tris[3][1] = iter->tri4.y4; tris[3][2] = iter->tri4.z4;
-				numtris = 4;
-			}
+			numtris = gdlTris(iter, tris);
 
 			for (t = 0; t < numtris; t++) {
 				f32 *pa, *pb, *pc;
-				f32 e1[3], e2[3], nrm[3];
+				f32 nrm[3];
 				f32 len;
 
 				if (tris[t][0] == 0 && tris[t][1] == 0 && tris[t][2] == 0) {
@@ -1420,15 +1408,7 @@ static void clipAddRoom(s32 roomnum)
 				pb = slots[tris[t][1]];
 				pc = slots[tris[t][2]];
 
-				for (k = 0; k < 3; k++) {
-					e1[k] = pb[k] - pa[k];
-					e2[k] = pc[k] - pa[k];
-				}
-
-				nrm[0] = e1[1] * e2[2] - e1[2] * e2[1];
-				nrm[1] = e1[2] * e2[0] - e1[0] * e2[2];
-				nrm[2] = e1[0] * e2[1] - e1[1] * e2[0];
-				len = sqrtf(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]);
+				len = triCross(pa, pb, pc, nrm);
 
 				if (len < 0.01f) {
 					continue;
@@ -1531,18 +1511,9 @@ static void clipAddRoom(s32 roomnum)
 			f32 *pa = &meshes[5].verts[t * 9];
 			f32 *pb = pa + 3;
 			f32 *pc = pa + 6;
-			f32 e1[3], e2[3], nrm[3], len;
-			s32 k;
+			f32 nrm[3], len;
 
-			for (k = 0; k < 3; k++) {
-				e1[k] = pb[k] - pa[k];
-				e2[k] = pc[k] - pa[k];
-			}
-
-			nrm[0] = e1[1] * e2[2] - e1[2] * e2[1];
-			nrm[1] = e1[2] * e2[0] - e1[0] * e2[2];
-			nrm[2] = e1[0] * e2[1] - e1[1] * e2[0];
-			len = sqrtf(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]);
+			len = triCross(pa, pb, pc, nrm);
 			nrm[0] /= len;
 			nrm[1] /= len;
 			nrm[2] /= len;
@@ -1562,18 +1533,9 @@ static void clipAddRoom(s32 roomnum)
 			f32 *pa = &meshes[9].verts[t * 9];
 			f32 *pb = pa + 3;
 			f32 *pc = pa + 6;
-			f32 e1[3], e2[3], nrm[3], len;
-			s32 k;
+			f32 nrm[3], len;
 
-			for (k = 0; k < 3; k++) {
-				e1[k] = pb[k] - pa[k];
-				e2[k] = pc[k] - pa[k];
-			}
-
-			nrm[0] = e1[1] * e2[2] - e1[2] * e2[1];
-			nrm[1] = e1[2] * e2[0] - e1[0] * e2[2];
-			nrm[2] = e1[0] * e2[1] - e1[1] * e2[0];
-			len = sqrtf(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]);
+			len = triCross(pa, pb, pc, nrm);
 			nrm[0] /= len;
 			nrm[1] /= len;
 			nrm[2] /= len;
@@ -1589,6 +1551,8 @@ static void clipAddRoom(s32 roomnum)
 		// separators in Defection's central shaft above the lobby). The game
 		// has them, so bodies (and the player) land on them as in the
 		// original instead of falling through to the floor below.
+		madeup[0] = meshes[0].numtris;
+		madeup[6] = meshes[6].numtris;
 		clipAddMissingGameFloors(roomnum, &meshes[0], &meshes[6]);
 
 		// Translucent solid walls (railings, grates, fences) are single
@@ -1598,22 +1562,16 @@ static void clipAddRoom(s32 roomnum)
 			s32 n0 = meshes[8].numtris;
 			s32 t;
 
+			madeup[8] = n0;
+
 			for (t = 0; t < n0; t++) {
-				f32 tri[9], e1[3], e2[3], nrm[3], len;
+				f32 tri[9], nrm[3], len;
 				f32 front[9], back[9];
 				s32 k, e;
 
 				memcpy(tri, &meshes[8].verts[t * 9], sizeof(tri));
 
-				for (k = 0; k < 3; k++) {
-					e1[k] = tri[3 + k] - tri[k];
-					e2[k] = tri[6 + k] - tri[k];
-				}
-
-				nrm[0] = e1[1] * e2[2] - e1[2] * e2[1];
-				nrm[1] = e1[2] * e2[0] - e1[0] * e2[2];
-				nrm[2] = e1[0] * e2[1] - e1[1] * e2[0];
-				len = sqrtf(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]);
+				len = triCross(&tri[0], &tri[3], &tri[6], nrm);
 
 				if (len < 0.0001f) {
 					continue;
@@ -1675,6 +1633,7 @@ static void clipAddRoom(s32 roomnum)
 				+ meshes[6].numtris + meshes[7].numtris + meshes[8].numtris;
 		s32 k = 0;
 
+		g_ClipRoomTrisVersion++;
 		rt->verts = malloc(sizeof(f32) * 9 * (total ? total : 1));
 		rt->kinds = malloc(total ? total : 1);
 		rt->numtris = total;
@@ -1688,7 +1647,7 @@ static void clipAddRoom(s32 roomnum)
 
 			for (t = 0; t < meshes[i].numtris; t++, k++) {
 				memcpy(&rt->verts[k * 9], &meshes[i].verts[t * 9], sizeof(f32) * 9);
-				rt->kinds[k] = i >= 6 ? i - 6 : i;
+				rt->kinds[k] = (i >= 6 ? i - 6 : i) | (t >= madeup[i] ? CLIP_KIND_MADEUP : 0);
 			}
 		}
 	}
@@ -1697,6 +1656,8 @@ static void clipAddRoom(s32 roomnum)
 static void clipFreeRoomTris(void)
 {
 	s32 i;
+
+	g_ClipRoomTrisVersion++;
 
 	if (g_ClipRoomTris) {
 		for (i = 0; i < CLIP_MAXROOMS; i++) {
@@ -1724,7 +1685,7 @@ static void clipFreeRoomTris(void)
  *   per room 1..roomcount-1: u32 numtris, numtris * 9 f32, numtris u8 kinds
  */
 #define CLIP_CACHE_MAGIC   0x50444343
-#define CLIP_CACHE_VERSION 1
+#define CLIP_CACHE_VERSION 3 // MOD: clipcheck cache - 2: the key covers the textures' surfaces; 3: made-up triangles marked (CLIP_KIND_MADEUP)
 #define CLIP_CACHE_PARENT  "$S/cache"
 #define CLIP_CACHE_DIR     CLIP_CACHE_PARENT "/collisions"
 #define CLIP_CACHE_BUDGET  3000 // microseconds per tick for adding cached rooms
@@ -1763,7 +1724,60 @@ static u32 clipCacheMakeKey(void)
 		h = clipCacheHash(h, g_Rooms[r].bbmax, sizeof(g_Rooms[r].bbmax));
 	}
 
+	// MOD: clipcheck cache - and the game's collision tiles (the walls the generated surfaces are
+	// checked against): a mod's new version can change only its tiles file (Clocktown's did),
+	// and the cache made with the old one was kept
+	if (clipStageHasGameCollision()) {
+		h = clipCacheHash(h, g_TileFileData.u8 + g_TileRooms[0], (s32) (g_TileRooms[g_TileNumRooms] - g_TileRooms[0]));
+	}
+
+	// MOD: clipcheck cache - and the textures' surfaces (water or not), as set when it's made: a
+	// mod or a layer of the All in One Mod changes them, and a cache made with others kept a
+	// level's water solid or open (bodies no longer floated). The game's textures and the mods'
+	// level textures, not the other game's weapon textures (added as they're seen: below 0x16e9)
+	if (g_Textures) {
+		s32 t;
+
+		for (t = 0; t < NUM_TEXTURES && t <= 0x16e8; t++) {
+			u8 st = g_Textures[t].surfacetype;
+
+			h = clipCacheHash(h, &st, 1);
+		}
+	}
+
 	return h;
+}
+
+// MOD: clipcheck cache - the water surfaces bodies float in (the log says where they are)
+static void clipLogWater(const char *what)
+{
+	s32 r, total = 0, numrooms = 0;
+	char rooms[128];
+	s32 len = 0;
+
+	rooms[0] = '\0';
+
+	for (r = 1; r < g_Vars.roomcount && r < CLIP_MAXROOMS; r++) {
+		struct cliproomtris *rt = &g_ClipRoomTris[r];
+		s32 t, n = 0;
+
+		for (t = 0; t < rt->numtris; t++) {
+			n += (rt->kinds[t] & ~CLIP_KIND_MADEUP) == 3;
+		}
+
+		if (n) {
+			total += n;
+			numrooms++;
+
+			if (len < (s32) sizeof(rooms) - 16) {
+				len += snprintf(rooms + len, sizeof(rooms) - len, " %d", r);
+			}
+		}
+	}
+
+	if (total) {
+		sysLogPrintf(LOG_NOTE, "CLIP: %s: %d water triangles in %d rooms:%s", what, total, numrooms, rooms);
+	}
 }
 
 static const char *clipCachePath(void)
@@ -1771,6 +1785,12 @@ static const char *clipCachePath(void)
 	static char path[FS_MAXPATH + 1];
 	char rel[64];
 
+#ifdef PD_MODS
+	// MOD: mods - a custom level has its own cache (it runs as its base stage)
+	if (modloaderGetActiveStage() >= 0) {
+		snprintf(rel, sizeof(rel), CLIP_CACHE_DIR "/stage_%02x.bin", modloaderGetActiveStage());
+	} else
+#endif
 	snprintf(rel, sizeof(rel), CLIP_CACHE_DIR "/stage_%02x.bin", g_Vars.stagenum);
 	snprintf(path, sizeof(path), "%s", fsFullPath(rel));
 
@@ -1807,6 +1827,7 @@ static s32 clipCacheRead(void)
 			break;
 		}
 
+		g_ClipRoomTrisVersion++;
 		rt->verts = malloc(sizeof(f32) * 9 * (n ? n : 1));
 		rt->kinds = malloc(n ? n : 1);
 		rt->numtris = n;
@@ -1869,6 +1890,39 @@ static void clipCacheWrite(void)
 
 	fclose(f);
 	sysLogPrintf(LOG_NOTE, "CLIP: collision cache written: %s", path);
+	clipLogWater("cache written");
+}
+
+/**
+ * MOD: decal clipping - whether the rooms' drawn triangles are known (clipcheckRoomTrisForDecals)
+ */
+s32 clipcheckDecalsReady(void)
+{
+	return g_ClipReady && g_ClipRoomTris != NULL;
+}
+
+/**
+ * MOD: decal clipping - a room's drawn triangles (world positions, 9 floats each, and their
+ * kinds) for cutting decals to them (decalclip.c); -1 while the room's aren't known
+ */
+s32 clipcheckRoomTrisForDecals(s32 room, const f32 **verts, const u8 **kinds)
+{
+	struct cliproomtris *rt;
+
+	if (!g_ClipReady || g_ClipRoomTris == NULL || room <= 0 || room >= CLIP_MAXROOMS) {
+		return -1;
+	}
+
+	rt = &g_ClipRoomTris[room];
+
+	if (rt->verts == NULL || rt->kinds == NULL || rt->numtris <= 0) {
+		return -1;
+	}
+
+	*verts = rt->verts;
+	*kinds = rt->kinds;
+
+	return rt->numtris;
 }
 
 /**
@@ -1898,24 +1952,15 @@ s32 clipcheckWaterLevel(const RoomNum *rooms, f32 x, f32 z, f32 ylo, f32 yhi, f3
 		for (t = 0; t < rt->numtris; t++) {
 			const f32 *v;
 			f32 d, w0, w1, w2, y;
-			f32 e1[3], e2[3], n[3], len;
-			s32 k;
+			f32 n[3], len;
 
-			if (rt->kinds[t] != 3) {
+			if ((rt->kinds[t] & ~CLIP_KIND_MADEUP) != 3) {
 				continue;
 			}
 
 			v = &rt->verts[t * 9];
 
-			for (k = 0; k < 3; k++) {
-				e1[k] = v[3 + k] - v[k];
-				e2[k] = v[6 + k] - v[k];
-			}
-
-			n[0] = e1[1] * e2[2] - e1[2] * e2[1];
-			n[1] = e1[2] * e2[0] - e1[0] * e2[2];
-			n[2] = e1[0] * e2[1] - e1[1] * e2[0];
-			len = sqrtf(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+			len = triCross(&v[0], &v[3], &v[6], n);
 
 			if (len < 0.01f || fabsf(n[1]) < 0.9f * len) {
 				continue; // only level surfaces
@@ -1947,10 +1992,30 @@ s32 clipcheckWaterLevel(const RoomNum *rooms, f32 x, f32 z, f32 ylo, f32 yhi, f3
 	return found;
 }
 
+// A room's squared distance from the player (0 inside its bounds, or with no player)
+static f32 clipRoomDistSq(s32 r, struct player *player)
+{
+	f32 dist = 0.0f;
+	s32 k;
+
+	if (player && player->prop) {
+		for (k = 0; k < 3; k++) {
+			f32 p = player->prop->pos.f[k];
+			f32 d = p < g_Rooms[r].bbmin[k] ? g_Rooms[r].bbmin[k] - p : p > g_Rooms[r].bbmax[k] ? p - g_Rooms[r].bbmax[k] : 0.0f;
+
+			dist += d * d;
+		}
+	}
+
+	return dist;
+}
+
 /**
  * A room from the cache: its solid surfaces into the physics groups (as
  * clipAddRoom does), and its glass panes.
  */
+static bool g_ClipPrewarmed = false; // MOD: data folder mods
+
 static void clipAddRoomFromCache(s32 roomnum)
 {
 	struct cliproomtris *rt = &g_ClipRoomTris[roomnum];
@@ -1961,7 +2026,7 @@ static void clipAddRoomFromCache(s32 roomnum)
 		s32 *indices;
 
 		for (t = 0; t < rt->numtris; t++) {
-			if (rt->kinds[t] == kind) {
+			if ((rt->kinds[t] & ~CLIP_KIND_MADEUP) == kind) {
 				n++;
 			}
 		}
@@ -1977,7 +2042,7 @@ static void clipAddRoomFromCache(s32 roomnum)
 			indices = malloc(sizeof(s32) * 3 * n);
 
 			for (t = 0; t < rt->numtris; t++) {
-				if (rt->kinds[t] == kind) {
+				if ((rt->kinds[t] & ~CLIP_KIND_MADEUP) == kind) {
 					memcpy(&verts[k * 9], &rt->verts[t * 9], sizeof(f32) * 9);
 
 					for (i = 0; i < 3; i++) {
@@ -2011,6 +2076,7 @@ void clipcheckStageLoad(void)
 	clipFreeLifts();
 	g_ClipPreloaded = 0;
 	g_ClipCacheState = 0; // looked at in the first tick (the room count isn't this stage's yet here)
+	g_ClipPrewarmed = false;
 	clipFreeRoomTris();
 	free(g_ClipDeathTris);
 	g_ClipDeathTris = NULL;
@@ -2022,6 +2088,76 @@ void clipcheckStageLoad(void)
 	g_ClipDbgBudget = g_ClipDebug ? 6000 : 300;
 	g_ClipReady = pdphysIsReady() && g_Vars.stagenum < STAGE_TITLE;
 }
+
+#ifdef PD_MODS
+/**
+ * MOD: data folder mods - everything a drop-in map's rooms need, done in the
+ * stage's first tick instead of bit by bit while it's played: every room
+ * loaded once (its textures with it), its collision surfaces generated (or
+ * added from the cache) and its surfaces for bodies. A longer load, then
+ * nothing left to do in the first minutes of the match.
+ */
+static void clipPrewarm(void)
+{
+	extern s32 g_BgUnloadingUndrawn;
+	extern void ragdollUpdateCeilings(void);
+	extern void ragdollCeilingsBatch(s32 begin);
+	u64 start = sysGetMicroseconds();
+	s32 numloaded = 0;
+	s32 r;
+
+	if (g_ClipCacheState == 1) {
+		for (r = 1; r < g_Vars.roomcount && r < CLIP_MAXROOMS; r++) {
+			if (g_ClipRoomDone[r] == 2) {
+				g_ClipRoomDone[r] = 1;
+				clipAddRoomFromCache(r);
+			}
+		}
+
+		g_ClipCacheState = 3;
+	}
+
+	ragdollCeilingsBatch(true);
+
+	for (r = 1; r < g_Vars.roomcount && r < CLIP_MAXROOMS; r++) {
+		bool wasloaded = g_Rooms[r].loaded240 != 0;
+
+		if (!wasloaded) {
+			bgLoadRoom(r);
+		}
+
+		if (g_Rooms[r].loaded240 && g_Rooms[r].gfxdata && g_Rooms[r].vtxbatches) {
+			if (!g_ClipRoomDone[r]) {
+				g_ClipRoomDone[r] = 1;
+				clipAddRoom(r);
+				g_ClipPreloaded++;
+			}
+
+			ragdollUpdateCeilings();
+		} else if (!g_ClipRoomDone[r]) {
+			g_ClipRoomDone[r] = 1; // nothing drawn in it
+		}
+
+		if (!wasloaded && g_Rooms[r].loaded240) {
+			g_BgUnloadingUndrawn = true; // (MOD: render thread - not drawn, so not waited for)
+			bgUnloadRoom(r);
+			g_BgUnloadingUndrawn = false;
+			numloaded++;
+		}
+	}
+
+	ragdollCeilingsBatch(false);
+
+	// The time it took isn't game time: the match starts from here (the intro's
+	// camera sweep wasn't to be skipped catching up)
+	g_Vars.thisframestartt = osGetCount();
+	g_Vars.lostframetime60t = 0;
+	g_Vars.lostframetime240t = 0;
+
+	sysLogPrintf(LOG_NOTE, "CLIP: drop-in map prepared before play: %d rooms (%d loaded for it) in %d ms",
+			g_Vars.roomcount - 1, numloaded, (s32) ((sysGetMicroseconds() - start) / 1000));
+}
+#endif
 
 void clipcheckTick(void)
 {
@@ -2055,11 +2191,23 @@ void clipcheckTick(void)
 			}
 
 			sysLogPrintf(LOG_NOTE, "CLIP: collision cache read: %s", clipCachePath());
+			clipLogWater("cache read");
 		} else {
 			g_ClipCacheState = 2;
 			sysLogPrintf(LOG_NOTE, "CLIP: no collision cache for stage 0x%02x yet: generating it", g_Vars.stagenum);
 		}
 	}
+
+#ifdef PD_MODS
+	// MOD: data folder mods - a drop-in map: all of it now, not during play
+	if (!g_ClipPrewarmed) {
+		g_ClipPrewarmed = true;
+
+		if (modloaderWantsPrewarm()) {
+			clipPrewarm();
+		}
+	}
+#endif
 
 	// Cached rooms into the physics world: nearest the player first, a few
 	// milliseconds' worth per tick (rooms not added yet use the game's tiles)
@@ -2073,21 +2221,13 @@ void clipcheckTick(void)
 			f32 bestdist = 1e30f;
 
 			for (r = 1; r < g_Vars.roomcount && r < CLIP_MAXROOMS; r++) {
-				f32 dist = 0.0f;
-				s32 k;
+				f32 dist;
 
 				if (g_ClipRoomDone[r] != 2) {
 					continue;
 				}
 
-				if (player && player->prop) {
-					for (k = 0; k < 3; k++) {
-						f32 p = player->prop->pos.f[k];
-						f32 d = p < g_Rooms[r].bbmin[k] ? g_Rooms[r].bbmin[k] - p : p > g_Rooms[r].bbmax[k] ? p - g_Rooms[r].bbmax[k] : 0.0f;
-
-						dist += d * d;
-					}
-				}
+				dist = clipRoomDistSq(r, player);
 
 				if (dist < bestdist) {
 					bestdist = dist;
@@ -2138,21 +2278,13 @@ void clipcheckTick(void)
 		f32 bestdist = 1e30f;
 
 		for (r = 1; r < g_Vars.roomcount && r < CLIP_MAXROOMS; r++) {
-			f32 dist = 0.0f;
-			s32 k;
+			f32 dist;
 
 			if (g_ClipRoomDone[r] || g_Rooms[r].loaded240) {
 				continue;
 			}
 
-			if (player && player->prop) {
-				for (k = 0; k < 3; k++) {
-					f32 p = player->prop->pos.f[k];
-					f32 d = p < g_Rooms[r].bbmin[k] ? g_Rooms[r].bbmin[k] - p : p > g_Rooms[r].bbmax[k] ? p - g_Rooms[r].bbmax[k] : 0.0f;
-
-					dist += d * d;
-				}
-			}
+			dist = clipRoomDistSq(r, player);
 
 			if (dist < bestdist) {
 				bestdist = dist;
@@ -2170,7 +2302,11 @@ void clipcheckTick(void)
 			}
 
 			if (g_Rooms[best].loaded240) {
+				extern s32 g_BgUnloadingUndrawn;
+
+				g_BgUnloadingUndrawn = true; // (MOD: render thread - not drawn, so not waited for)
 				bgUnloadRoom(best);
+				g_BgUnloadingUndrawn = false;
 			}
 
 			if (clipLog() || (g_ClipDebug && g_ClipPreloaded % 25 == 1)) {
@@ -2192,11 +2328,6 @@ void clipcheckTick(void)
 	if (done && clipLog()) {
 		sysLogPrintf(LOG_NOTE, "CLIP: render surfaces so far: %d floor, %d ceiling, %d wall tris", g_ClipStats[0], g_ClipStats[1], g_ClipStats[2]);
 	}
-}
-
-s32 clipcheckIsReady(void)
-{
-	return g_ClipReady;
 }
 
 /**
@@ -2335,108 +2466,45 @@ static void clipSamplePoint(s32 i, f32 x, f32 z, f32 radius, f32 *outx, f32 *out
 	*outz = z + offsets[i][1] * radius;
 }
 
-s32 clipcheckFindFloor(f32 x, f32 z, f32 radius, f32 fromy, f32 toy, f32 *outy)
-{
-	s32 found = false;
-	f32 best = 0.0f;
-	s32 i;
-
-	if (!g_ClipReady || fromy <= toy) {
-		return false;
-	}
-
-	for (i = 0; i < (radius > 0.0f ? 5 : 1); i++) {
-		f32 from[3], to[3], hit[3], nrm[3];
-
-		clipSamplePoint(i, x, z, radius, &from[0], &from[2]);
-		from[1] = fromy;
-		to[0] = from[0];
-		to[1] = toy;
-		to[2] = from[2];
-
-		if (pdphysRaycastLevelGroups(from, to, 1u << CLIPCHECK_GROUP_FLOORS, hit, nrm)
-				&& nrm[1] >= CLIP_FLOOR_WALKABLE
-				&& (!found || hit[1] > best)) {
-			best = hit[1];
-			found = true;
-		}
-	}
-
-	if (found) {
-		*outy = best;
-	}
-
-	return found;
-}
-
-s32 clipcheckFindCeiling(f32 x, f32 z, f32 radius, f32 fromy, f32 toy, f32 *outy)
-{
-	s32 found = false;
-	f32 best = 0.0f;
-	s32 i;
-
-	if (!g_ClipReady || toy <= fromy) {
-		return false;
-	}
-
-	for (i = 0; i < (radius > 0.0f ? 5 : 1); i++) {
-		f32 from[3], to[3], hit[3], nrm[3];
-
-		clipSamplePoint(i, x, z, radius, &from[0], &from[2]);
-		from[1] = fromy;
-		to[0] = from[0];
-		to[1] = toy;
-		to[2] = from[2];
-
-		if (pdphysRaycastLevelGroups(from, to, 1u << CLIPCHECK_GROUP_CEILINGS, hit, nrm)
-				&& nrm[1] <= -0.3f
-				&& (!found || hit[1] < best)) {
-			best = hit[1];
-			found = true;
-		}
-	}
-
-	if (found) {
-		*outy = best;
-	}
-
-	return found;
-}
-
-s32 clipcheckSegment(const struct coord *a, const struct coord *b, u32 groupmask, struct coord *hit, struct coord *normal)
-{
-	f32 from[3] = { a->x, a->y, a->z };
-	f32 to[3] = { b->x, b->y, b->z };
-	f32 h[3], n[3];
-
-	if (!g_ClipReady) {
-		return false;
-	}
-
-	if (groupmask == 0) {
-		groupmask = (1u << CLIPCHECK_GROUP_FLOORS) | (1u << CLIPCHECK_GROUP_CEILINGS) | CLIP_WALL_GROUPS;
-	}
-
-	if (!pdphysRaycastLevelGroups(from, to, groupmask, h, n)) {
-		return false;
-	}
-
-	if (hit) {
-		hit->x = h[0]; hit->y = h[1]; hit->z = h[2];
-	}
-
-	if (normal) {
-		normal->x = n[0]; normal->y = n[1]; normal->z = n[2];
-	}
-
-	return true;
-}
-
 /**
- * bwalkUpdateVertical, right after the game has worked out the ground under
- * the player: a drawn surface above the game's ground (that the player can
- * step onto) becomes the ground.
+ * The highest walkable floor (normal.y >= CLIP_FLOOR_WALKABLE) between fromy (above) and toy
+ * (below), or the lowest ceiling (normal.y <= -0.3) between fromy (below) and toy (above): a
+ * vertical ray at x/z, and four more around it at 'radius' (0: just the one)
  */
+static s32 clipFindSurfaceY(f32 x, f32 z, f32 radius, f32 fromy, f32 toy, bool ceiling, f32 *outy)
+{
+	s32 found = false;
+	f32 best = 0.0f;
+	s32 i;
+
+	if (!g_ClipReady || (ceiling ? toy <= fromy : fromy <= toy)) {
+		return false;
+	}
+
+	for (i = 0; i < (radius > 0.0f ? 5 : 1); i++) {
+		f32 from[3], to[3], hit[3], nrm[3];
+
+		clipSamplePoint(i, x, z, radius, &from[0], &from[2]);
+		from[1] = fromy;
+		to[0] = from[0];
+		to[1] = toy;
+		to[2] = from[2];
+
+		if (pdphysRaycastLevelGroups(from, to, 1u << (ceiling ? CLIPCHECK_GROUP_CEILINGS : CLIPCHECK_GROUP_FLOORS), hit, nrm)
+				&& (ceiling ? nrm[1] <= -0.3f : nrm[1] >= CLIP_FLOOR_WALKABLE)
+				&& (!found || (ceiling ? hit[1] < best : hit[1] > best))) {
+			best = hit[1];
+			found = true;
+		}
+	}
+
+	if (found) {
+		*outy = best;
+	}
+
+	return found;
+}
+
 /**
  * The ground under a body (generated collision only): a sphere of the given
  * radius dropped from 'from' (the highest the feet may step up to) down to
@@ -2700,7 +2768,7 @@ static void clipDbgLogGround(struct player *player, f32 ground, s32 found, f32 y
  * The highest a walkable surface may be for the feet to get onto it: a step
  * above the step base, plus how far a slope can rise during the move.
  */
-static f32 clipPlayerWalkTop(struct player *player, f32 base, f32 move)
+static f32 clipPlayerWalkTop(f32 base, f32 move)
 {
 	return base + CLIP_STEP_WALKABLE + move;
 }
@@ -2742,14 +2810,14 @@ static f32 clipPlayerGroundInner(f32 ground, s32 inlift)
 	lowest = !generated && ground > -30000.0f ? ground : feet - 4000.0f;
 
 	clipQueryPlayerRooms(player->bond2.radius + 8.0f, player->bond2.radius + 20.0f, lowest - 10.0f,
-			clipPlayerWalkTop(player, base, move) + 10.0f);
+			clipPlayerWalkTop(base, move) + 10.0f);
 
 	if (generated) {
 		f32 sweeptop;
 
 		// From as high as the feet can have stepped up to since the last
 		// check (a fast run up a slope rises more per frame)
-		walktop = clipPlayerWalkTop(player, base, move);
+		walktop = clipPlayerWalkTop(base, move);
 		sweeptop = walktop;
 
 		// Falling: from where the feet were last time, so a surface the
@@ -2770,8 +2838,8 @@ static f32 clipPlayerGroundInner(f32 ground, s32 inlift)
 		g_ClipLandTop = -1e9f;
 		g_ClipGameFloorTop = -1e9f;
 	} else {
-		found = clipcheckFindFloor(player->prop->pos.x, player->prop->pos.z, player->bond2.radius * 0.7f,
-				feet + CLIP_STEP, lowest, &y);
+		found = clipFindSurfaceY(player->prop->pos.x, player->prop->pos.z, player->bond2.radius * 0.7f,
+				feet + CLIP_STEP, lowest, false, &y);
 	}
 
 	clipQueryAllRooms();
@@ -2789,7 +2857,7 @@ static f32 clipPlayerGroundInner(f32 ground, s32 inlift)
 				GEOFLAG_FLOOR1 | GEOFLAG_FLOOR2, CHECKVERTICAL_NO, 0, 0, collisions, 20);
 		objground = cdFindGroundFromList(collisions, &testpos, &col, player->bond2.radius);
 
-		if (col && objground > -30000.0f && objground <= clipPlayerWalkTop(player, base, move)) {
+		if (col && objground > -30000.0f && objground <= clipPlayerWalkTop(base, move)) {
 			objground += player->bondonground;
 
 			if (!found || objground > y + player->bondonground) {
@@ -2895,6 +2963,11 @@ static f32 clipObjectTopUnder(struct player *player, f32 maxtop)
 	return best;
 }
 
+/**
+ * bwalkUpdateVertical, right after the game has worked out the ground under
+ * the player: a drawn surface above the game's ground (that the player can
+ * step onto) becomes the ground.
+ */
 f32 clipcheckPlayerGround(f32 ground, s32 inlift)
 {
 	struct player *player = g_Vars.currentplayer;
@@ -2943,11 +3016,6 @@ f32 clipcheckPlayerGround(f32 ground, s32 inlift)
 	return result;
 }
 
-/**
- * bwalkTryMoveUpwards: a drawn ceiling over the head stops the move (the
- * game then treats it like its own ceilings: the climb ends and gravity
- * takes over).
- */
 /**
  * Standing up (bwalkTryMoveUpwards / bwalkCanMoveUpwards with amount 0, the
  * bbox already at the new height): the body must fit where it is. Crouched
@@ -3010,6 +3078,11 @@ static s32 clipPlayerBodyFits(void)
 	return fits;
 }
 
+/**
+ * bwalkTryMoveUpwards: a drawn ceiling over the head stops the move (the
+ * game then treats it like its own ceilings: the climb ends and gravity
+ * takes over).
+ */
 s32 clipcheckPlayerCeilingBlocks(f32 amount)
 {
 	struct player *player = g_Vars.currentplayer;
@@ -3042,8 +3115,8 @@ s32 clipcheckPlayerCeilingBlocks(f32 amount)
 
 	clipQueryPlayerRooms(radius + 8.0f, radius + 20.0f, ymin - 10.0f, ymax + amount + 20.0f);
 
-	if (!clipcheckFindCeiling(player->prop->pos.x, player->prop->pos.z, radius * 0.6f,
-				ymax - CLIP_HEAD_SINK, ymax + amount + 1.0f, &y)) {
+	if (!clipFindSurfaceY(player->prop->pos.x, player->prop->pos.z, radius * 0.6f,
+				ymax - CLIP_HEAD_SINK, ymax + amount + 1.0f, true, &y)) {
 		clipQueryAllRooms();
 		return false;
 	}
@@ -3066,53 +3139,14 @@ s32 clipcheckPlayerCeilingBlocks(f32 amount)
 	return true;
 }
 
-/**
- * How far along from -> to (0..1) a body's centre can go at height y before
- * coming within CLIP_WALL_MARGIN of a drawn wall (steep slopes and overhangs
- * count too). 1 if nothing is in the way. Fills the wall's horizontal normal.
- */
-f32 clipcheckWallFraction(const struct coord *from, const struct coord *to, f32 y, f32 *outnx, f32 *outnz)
+// Something facing down right above x/z between y0 and y1
+static s32 clipCeilingAbove(f32 x, f32 z, f32 y0, f32 y1)
 {
-	f32 dx = to->x - from->x;
-	f32 dz = to->z - from->z;
-	f32 len = sqrtf(dx * dx + dz * dz);
-	f32 a[3], b[3], hit[3], nrm[3];
-	f32 dist, frac;
+	f32 a[3] = { x, y0, z };
+	f32 b[3] = { x, y1, z };
+	f32 hit[3], hitn[3];
 
-	if (!g_ClipReady || len < 0.001f) {
-		return 1.0f;
-	}
-
-	a[0] = from->x;
-	a[1] = y;
-	a[2] = from->z;
-	b[0] = to->x + dx / len * CLIP_WALL_MARGIN;
-	b[1] = y;
-	b[2] = to->z + dz / len * CLIP_WALL_MARGIN;
-
-	if (!pdphysRaycastLevelGroups(a, b, CLIP_WALL_GROUPS | (1u << CLIPCHECK_GROUP_FLOORS) | (1u << CLIPCHECK_GROUP_CEILINGS), hit, nrm)) {
-		return 1.0f;
-	}
-
-	// A walkable floor or a flat-ish ceiling isn't a wall
-	if (nrm[1] >= CLIP_WALL_STEEP || nrm[1] <= CLIP_WALL_OVERHANG) {
-		return 1.0f;
-	}
-
-	dist = sqrtf((hit[0] - a[0]) * (hit[0] - a[0]) + (hit[2] - a[2]) * (hit[2] - a[2]));
-	frac = (dist - CLIP_WALL_MARGIN) / len;
-
-	if (frac < 0.0f) frac = 0.0f;
-	if (frac > 1.0f) frac = 1.0f;
-
-	{
-		f32 nl = sqrtf(nrm[0] * nrm[0] + nrm[2] * nrm[2]);
-
-		*outnx = nl > 0.001f ? nrm[0] / nl : -dx / len;
-		*outnz = nl > 0.001f ? nrm[2] / nl : -dz / len;
-	}
-
-	return frac;
+	return y1 > y0 && pdphysRaycastLevelGroups(a, b, 1u << CLIPCHECK_GROUP_CEILINGS, hit, hitn);
 }
 
 /**
@@ -3125,17 +3159,7 @@ f32 clipcheckWallFraction(const struct coord *from, const struct coord *to, f32 
  * only the parts of the map without clipping are filled in. Fills the wall's
  * horizontal normal.
  */
-// Something facing down right above x/z between y0 and y1
-static s32 clipCeilingAbove(f32 x, f32 z, f32 y0, f32 y1)
-{
-	f32 a[3] = { x, y0, z };
-	f32 b[3] = { x, y1, z };
-	f32 hit[3], hitn[3];
-
-	return y1 > y0 && pdphysRaycastLevelGroups(a, b, 1u << CLIPCHECK_GROUP_CEILINGS, hit, hitn);
-}
-
-f32 clipcheckBodyFraction(const struct coord *from, const struct coord *to, f32 low, f32 top, f32 radius, f32 *outnx, f32 *outnz)
+static f32 clipBodyFraction(const struct coord *from, const struct coord *to, f32 low, f32 top, f32 radius, f32 *outnx, f32 *outnz)
 {
 	static pdphysContact contacts[CLIP_MAXCONTACTS];
 	f32 dx = to->x - from->x;
@@ -3290,16 +3314,6 @@ f32 clipcheckBodyFraction(const struct coord *from, const struct coord *to, f32 
 }
 
 /**
- * bwalkCalculateNewPosition, after the game found nothing in the way: a
- * drawn wall without collision tiles (or above the top of the game's wall
- * tiles, e.g. when jumping) stops the move. The body is a capsule from
- * CLIP_WALL_LOW above the feet (lower bumps are stepped over) to the top of
- * the head, so slopes, rock faces and corners stop it where they're drawn.
- * The wall is reported to the game as its own obstacle edge (with how much
- * of the move was possible), so the game's usual sliding along walls takes
- * over.
- */
-/**
  * Whether a body standing on the ground at x/z (the same sphere drop as the
  * ground check) would be inside something facing down: from above step
  * height to just under the top of the head, a little inside its sides.
@@ -3398,6 +3412,16 @@ static s32 clipBodyInsideWall(f32 x, f32 z, f32 feet, f32 height, f32 radius)
 	return false;
 }
 
+/**
+ * bwalkCalculateNewPosition, after the game found nothing in the way: a
+ * drawn wall without collision tiles (or above the top of the game's wall
+ * tiles, e.g. when jumping) stops the move. The body is a capsule from
+ * CLIP_WALL_LOW above the feet (lower bumps are stepped over) to the top of
+ * the head, so slopes, rock faces and corners stop it where they're drawn.
+ * The wall is reported to the game as its own obstacle edge (with how much
+ * of the move was possible), so the game's usual sliding along walls takes
+ * over.
+ */
 s32 clipcheckPlayerMoveBlocked(struct coord *from, struct coord *to, f32 ymax)
 {
 	struct player *player = g_Vars.currentplayer;
@@ -3449,7 +3473,7 @@ s32 clipcheckPlayerMoveBlocked(struct coord *from, struct coord *to, f32 ymax)
 		f32 move = sqrtf(dx * dx + dz * dz);
 
 		clipQueryPlayerRooms(move + player->bond2.radius + 8.0f, move + player->bond2.radius + 60.0f, feet - 60.0f, ymax + 60.0f);
-		best = clipcheckBodyFraction(from, to, low, top, radius, &nx, &nz);
+		best = clipBodyFraction(from, to, low, top, radius, &nx, &nz);
 
 		// Generated only: walking up a ramp or slope that runs under
 		// something (a deck, a sloping underside), the ground lifts the body
@@ -3459,7 +3483,7 @@ s32 clipcheckPlayerMoveBlocked(struct coord *from, struct coord *to, f32 ymax)
 		// fine, so it can always get out), or the move goes down.
 		if (best >= 1.0f && CLIP_PLAYERMODE == CLIPMODE_GENERATED && move > 0.01f) {
 			f32 height = ymax - player->vv_manground;
-			f32 wt = clipPlayerWalkTop(player, feet, move);
+			f32 wt = clipPlayerWalkTop(feet, move);
 			f32 gyto = 0.0f, gyhere = 0.0f;
 
 			if (clipBodyUnderside(player, to->x, to->z, feet, height, wt, &gyto)
@@ -3477,7 +3501,7 @@ s32 clipcheckPlayerMoveBlocked(struct coord *from, struct coord *to, f32 ymax)
 		// is fine so it can always get out.
 		if (best >= 1.0f && CLIP_PLAYERMODE == CLIPMODE_GENERATED && move > 0.01f) {
 			f32 height = ymax - player->vv_manground;
-			f32 wt = clipPlayerWalkTop(player, feet, move);
+			f32 wt = clipPlayerWalkTop(feet, move);
 			f32 tofeet = feet, gy;
 
 			// Where the body will stand there: up a slope beside a wall
@@ -3558,4 +3582,4 @@ PD_CONSTRUCTOR static void clipcheckConfigInit(void)
 	configRegisterFloat("Game.ClipMaxCatchFall", &g_ClipMaxCatchFall, 0.0f, 100000.0f);
 }
 
-#endif // PD_CLIPCHECK
+#endif // PD_PHYSICS

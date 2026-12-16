@@ -12,6 +12,9 @@ void bgunRumble(s32 handnum, s32 weaponnum);
 s32 bgunGetUnequippedReloadIndex(s32 weaponnum);
 void bgunTickUnequippedReload(void);
 bool bgunTestGunVisCommand(struct gunviscmd *cmd, struct hand *hand);
+#ifndef PLATFORM_N64
+bool bgunPlayerIsLeftHanded(s32 playernum); // MOD: left-handed
+#endif
 void bgunSetPartVisible(s16 partnum, bool visible, struct hand *hand, struct modeldef *modeldef);
 void bgunExecuteGunVisCommands(struct hand *hand, struct modeldef *arg1, struct gunviscmd *command);
 void bgun0f098030(struct hand *hand, struct modeldef *arg1);

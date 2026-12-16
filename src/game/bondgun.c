@@ -38,30 +38,61 @@
 #include "game/mplayer/mplayer.h"
 #include "game/pak.h"
 #include "game/options.h"
+#ifndef PLATFORM_N64
+#include "modlang.h" // MOD: languages (it defines MODLANG)
+#endif
 #include "game/propobj.h"
 #include "game/objectives.h"
 #include "bss.h"
 #include "lib/collision.h"
 #include "lib/vi.h"
+#ifndef PLATFORM_N64
+#include "namebanner.h" // MOD: name banner
+#endif
 #include "lib/joy.h"
 #include "lib/main.h"
 #include "lib/model.h"
+#ifndef PLATFORM_N64
+#include <string.h> // MOD: mods - memcmp (the hands' position log)
+#endif
 #include "lib/snd.h"
 #include "lib/rng.h"
 #include "lib/mtx.h"
 #include "lib/anim.h"
 #include "lib/lib_317f0.h"
 #include "data.h"
+#ifndef PLATFORM_N64
+static bool bgunIsLeftHanded(void); // MOD: left-handed
+#endif
 #include "types.h"
+#ifndef PLATFORM_N64
+#include "mppresets.h" // MOD: custom weapon presets
+#endif
 #ifndef PLATFORM_N64
 #include "game/artifact.h" // MOD: gun blocks glares - by joshuarwood (perfect_dark PR #714)
 #include "game/stagetable.h"
 #include "video.h"
 #include "platform.h"
+#include "system.h"
 #include "bodyview.h" // MOD: body awareness
-#ifdef PD_GRAVITY
+#ifdef PD_MODS
+#include "modweapons.h" // MOD: mods - another game's weapons
+#endif
+#ifdef PD_PHYSICS
 #include "gravity.h" // MOD: gravity
 #endif
+#endif
+#ifndef PLATFORM_N64
+#include "sndlimiter.h"
+// MOD: sound limiter - the player's own gun is always heard (its hits aren't: those are limited)
+#define SNDSTART_PLAYER sndStartPlayer
+#else
+#define SNDSTART_PLAYER sndStart
+#endif
+#ifdef PD_MODS
+#define MINE_EQUIP_SFX(weaponnum) modweaponsEquipSound(weaponnum, SFX_PICKUP_MINE) // MOD: mods - another game's mines' own beep
+#else
+#define MINE_EQUIP_SFX(weaponnum) SFX_PICKUP_MINE
 #endif
 
 // MOD: body awareness - the solo body holds the gun in hand, as the Combat
@@ -144,7 +175,7 @@ static bool bgunFireVisHeld(s32 stamp)
 struct sndstate *g_CasingAudioHandles[2];
 s32 var8009d0d8;
 u32 fill2;
-struct sndstate *g_BgunAudioHandles[MAX_PLAYERS];
+struct sndstate *g_BgunAudioHandles[BGUN_NUMHITHANDLES];
 s32 var8009d0dc;
 u32 fill2_2;
 s32 var8009d0f0[3];
@@ -174,7 +205,7 @@ struct fireslot g_Fireslots[20];
 struct sndstate *g_CasingAudioHandles[2];
 s32 var8009d0d8;
 s32 var8009d0dc;
-struct sndstate *g_BgunAudioHandles[MAX_PLAYERS];
+struct sndstate *g_BgunAudioHandles[BGUN_NUMHITHANDLES];
 s32 var8009d0f0[3];
 u32 var8009d0fc;
 u32 var8009d100;
@@ -225,7 +256,7 @@ s32 var8009d148;
 u32 var8009d14c;
 struct sndstate *g_CasingAudioHandles[2];
 s32 var8009d0d8;
-struct sndstate *g_BgunAudioHandles[MAX_PLAYERS];
+struct sndstate *g_BgunAudioHandles[BGUN_NUMHITHANDLES];
 struct fireslot g_Fireslots[20];
 u32 fill2[1];
 #endif
@@ -263,7 +294,7 @@ char var800700bc[][10] = {
 };
 
 #ifndef PLATFORM_N64
-s32 g_BgunGeMuzzleFlashes = false;
+s32 g_BgunGeMuzzleFlashes = 1; // MOD: video menu - GoldenEye's guns by default
 #endif
 
 #if !MATCHING || VERSION >= VERSION_NTSC_1_0
@@ -695,6 +726,22 @@ f32 bgun0f09815c(struct hand *hand)
 	return 0;
 }
 
+#ifdef PD_MODS
+// MOD: mods - the cartridges a reload drops (the magnum's, another game's revolver's), counted by
+// its script until the gun is next drawn: the count of the tick alone was gone by then when the
+// gun ticks more often than it's drawn (another game's revolver dropped none)
+static u8 g_BgunPendingCartridges[MAX_PLAYERS][2];
+
+static void bgunAddPendingCartridge(struct hand *hand)
+{
+	const s32 handnum = hand == &g_Vars.currentplayer->hands[HAND_LEFT] ? HAND_LEFT : HAND_RIGHT;
+
+	if (g_BgunPendingCartridges[g_Vars.currentplayernum][handnum] < 12) {
+		g_BgunPendingCartridges[g_Vars.currentplayernum][handnum]++;
+	}
+}
+#endif
+
 void bgun0f0981e8(struct hand *hand, struct modeldef *modeldef)
 {
 #ifdef GUNANIM_FREAL
@@ -923,7 +970,7 @@ void bgun0f0981e8(struct hand *hand, struct modeldef *modeldef)
 									snd00010718(0, 0, AL_VOL_FULL, AL_PAN_CENTER, cmd->unk04, 1.0f, 1, -1, 1);
 								}
 #else
-								audiohandle = sndStart(var80095200, cmd->unk04, NULL, -1, -1, -1, -1, -1);
+								audiohandle = SNDSTART_PLAYER(var80095200, cmd->unk04, NULL, -1, -1, -1, -1, -1);
 
 								if (hasspeed && audiohandle) {
 									hasspeed = false;
@@ -937,6 +984,9 @@ void bgun0f0981e8(struct hand *hand, struct modeldef *modeldef)
 								break;
 							case GUNCMD_POPOUTSACKOFPILLS:
 								hand->unk0cc8_04++;
+#ifdef PD_MODS
+								bgunAddPendingCartridge(hand); // MOD: mods - (kept until drawn: bgunUpdateMagnum)
+#endif
 								break;
 							}
 						}
@@ -1291,6 +1341,104 @@ bool bgun0f099188(struct hand *hand, s32 gunfunc)
 	return bgun0f0990b0(func, weapon);
 }
 
+#ifdef PD_MODS
+// MOD: mods - another game's weapons keep their functions in modweapons.c
+#define SETFUNCPRI() do { if (modweaponOwnFuncs(g_Vars.currentplayer->gunctrl.weaponnum)) { modweaponSetFuncSec(g_Vars.currentplayerstats->mpindex, g_Vars.currentplayer->gunctrl.weaponnum, false); } else { g_PlayerConfigsArray[g_Vars.currentplayerstats->mpindex].gunfuncs[(g_Vars.currentplayer->gunctrl.weaponnum - 1) >> 3] &= ~(1 << ((g_Vars.currentplayer->gunctrl.weaponnum - 1) & 7)); } } while (0)
+#define SETFUNCSEC() do { if (modweaponOwnFuncs(g_Vars.currentplayer->gunctrl.weaponnum)) { modweaponSetFuncSec(g_Vars.currentplayerstats->mpindex, g_Vars.currentplayer->gunctrl.weaponnum, true); } else { g_PlayerConfigsArray[g_Vars.currentplayerstats->mpindex].gunfuncs[(g_Vars.currentplayer->gunctrl.weaponnum - 1) >> 3] |= 1 << ((g_Vars.currentplayer->gunctrl.weaponnum - 1) & 7); } } while (0)
+#else
+#define SETFUNCPRI() g_PlayerConfigsArray[g_Vars.currentplayerstats->mpindex].gunfuncs[(g_Vars.currentplayer->gunctrl.weaponnum - 1) >> 3] &= ~(1 << ((g_Vars.currentplayer->gunctrl.weaponnum - 1) & 7))
+#define SETFUNCSEC() g_PlayerConfigsArray[g_Vars.currentplayerstats->mpindex].gunfuncs[(g_Vars.currentplayer->gunctrl.weaponnum - 1) >> 3] |= 1 << ((g_Vars.currentplayer->gunctrl.weaponnum - 1) & 7)
+#endif
+
+#ifndef PLATFORM_N64
+/**
+ * MOD: dual wielded functions - a weapon whose second function is only ever used for the time
+ * being (held B: the remote mine's detonator, the Laptop Gun's and Dragon's deploy): its chosen function is never changed for it (a dual Laptop
+ * Gun's chosen one was set to its deploy: B no longer needed, and kept in the profile)
+ */
+static bool bgunHasTempFunc(s32 weaponnum)
+{
+	switch (WEAPONKIND(weaponnum)) {
+	case WEAPON_REMOTEMINE:
+	case WEAPON_LAPTOPGUN:
+	case WEAPON_DRAGON:
+		return true;
+	}
+
+	return false;
+}
+
+/**
+ * MOD: dual wielded functions - two guns whose function has ammo of its own (dual
+ * SuperDragons' grenades, with Classic Weapons) share it: is any of it left, loaded in
+ * either hand or held?
+ */
+static bool bgunDualFuncHasAmmo(s32 funcnum)
+{
+	struct player *player = g_Vars.currentplayer;
+	s32 h;
+
+	for (h = 0; h < 2; h++) {
+		struct hand *hand = &player->hands[h];
+		struct weaponfunc *func;
+
+		if (!hand->inuse || (func = weaponGetFunction(&hand->gset, funcnum)) == NULL) {
+			continue;
+		}
+
+		if (func->ammoindex < 0 || player->gunctrl.ammotypes[func->ammoindex] < 0) {
+			return true;
+		}
+
+		if (hand->loadedammo[func->ammoindex] > 0 || player->ammoheldarr[player->gunctrl.ammotypes[func->ammoindex]] > 0) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * Both hands have left the chosen function for the other, its ammo all gone (the last
+ * grenade lobbed by either gun): the other one becomes the chosen one, so both guns stay
+ * with it and B switches from it as from any other (it kept wanting the empty one: one
+ * gun flicking back and forth, and B not switching back). Picking up more doesn't
+ * switch back by itself, as it does with one gun.
+ */
+static void bgunDualSyncWantedFunc(void)
+{
+	struct player *player = g_Vars.currentplayer;
+	s32 want;
+
+	if (!player->gunctrl.dualwielding || !player->hands[HAND_LEFT].inuse || !player->hands[HAND_RIGHT].inuse || !VALIDWEAPON()) {
+		return;
+	}
+
+	// (not a remote mine: its other hand holds the detonator, not a second mine; out of
+	// mines it detonates for the time being, and throws again once it has more)
+	if (bgunHasTempFunc(player->gunctrl.weaponnum)) {
+		return;
+	}
+
+	want = FUNCISSEC() ? FUNC_SECONDARY : FUNC_PRIMARY;
+
+	if (player->hands[HAND_RIGHT].gset.weaponfunc == want || player->hands[HAND_LEFT].gset.weaponfunc == want
+			|| player->hands[HAND_RIGHT].state == HANDSTATE_CHANGEFUNC || player->hands[HAND_LEFT].state == HANDSTATE_CHANGEFUNC
+			|| bgunDualFuncHasAmmo(want) || !bgunDualFuncHasAmmo(1 - want)) {
+		return;
+	}
+
+	if (want == FUNC_SECONDARY) {
+		SETFUNCPRI();
+	} else {
+		SETFUNCSEC();
+	}
+
+	sysLogPrintf(LOG_NOTE, "GUN: dual weapon %d: its %s function's ammo is gone in both hands: %s chosen", player->gunctrl.weaponnum,
+			want == FUNC_SECONDARY ? "secondary" : "primary", want == FUNC_SECONDARY ? "primary" : "secondary");
+}
+#endif
+
 s32 bgunTickIncIdle(struct handweaponinfo *info, s32 handnum, struct hand *hand, s32 lvupdate)
 {
 	bool usesec;
@@ -1331,7 +1479,7 @@ s32 bgunTickIncIdle(struct handweaponinfo *info, s32 handnum, struct hand *hand,
 				changefunc = false;
 			}
 
-			if (changefunc && info->weaponnum == WEAPON_COMBATKNIFE) {
+			if (changefunc && WEAPONKIND(info->weaponnum) == WEAPON_COMBATKNIFE) {
 				if (sp34 == 0) {
 					hand->count60 = 0;
 					hand->count = 0;
@@ -1361,10 +1509,46 @@ s32 bgunTickIncIdle(struct handweaponinfo *info, s32 handnum, struct hand *hand,
 
 			// Consider switching to another weapon
 			if (weaponHasFlag(info->weaponnum, WEAPONFLAG_THROWABLE)
-					&& (info->weaponnum != WEAPON_REMOTEMINE || handnum != HAND_LEFT)
+					&& (WEAPONKIND(info->weaponnum) != WEAPON_REMOTEMINE || handnum != HAND_LEFT)
 					&& bgunSetState(handnum, HANDSTATE_AUTOSWITCH)) {
 				return lvupdate;
 			}
+
+#ifndef PLATFORM_N64
+			// MOD: dual wielded functions - one function for both guns, never one each (dual
+			// SuperDragons low on bullets and grenades flicked between them): a gun out of its
+			// function's ammo waits while the other still has some; once neither has, both
+			// change to the other function together (the chosen one)
+			if (g_Vars.currentplayer->gunctrl.dualwielding
+					&& g_Vars.currentplayer->hands[HAND_LEFT].inuse && g_Vars.currentplayer->hands[HAND_RIGHT].inuse
+					&& !bgunHasTempFunc(info->weaponnum) && VALIDWEAPON()) {
+				if (bgunDualFuncHasAmmo(hand->gset.weaponfunc)) {
+					return 0;
+				}
+
+				if (bgunDualFuncHasAmmo(1 - hand->gset.weaponfunc) && gunfunc == hand->gset.weaponfunc) {
+					if (hand->gset.weaponfunc == FUNC_SECONDARY) {
+						SETFUNCPRI();
+					} else {
+						SETFUNCSEC();
+					}
+
+					{
+						// (once while it lasts: with the other function held (B+Z) it's every frame)
+						static s32 lastframe = -2;
+
+						if (g_Vars.lvframenum > lastframe + 1) {
+							sysLogPrintf(LOG_NOTE, "GUN: dual weapon %d: neither gun has %s function ammo: both to the %s%s", info->weaponnum,
+									hand->gset.weaponfunc == FUNC_SECONDARY ? "secondary" : "primary", hand->gset.weaponfunc == FUNC_SECONDARY ? "primary" : "secondary",
+									g_Vars.currentplayer->gunctrl.invertgunfunc ? " (once the other function's let go)" : "");
+						}
+
+						lastframe = g_Vars.lvframenum;
+					}
+					return 0;
+				}
+			}
+#endif
 
 			// Consider switching to other gun function
 			usesec = FUNCISSEC();
@@ -1454,6 +1638,10 @@ s32 bgunTickIncIdle(struct handweaponinfo *info, s32 handnum, struct hand *hand,
 	}
 
 	if (handnum == HAND_RIGHT) {
+#ifndef PLATFORM_N64
+		bgunDualSyncWantedFunc(); // MOD: dual wielded functions
+#endif
+
 		if (info->gunctrl->wantammo) {
 			bgunAutoSwitchWeapon();
 		} else {
@@ -1491,6 +1679,15 @@ void bgunSetArmPitch(struct hand *hand, f32 angle)
 	hand->posrotmtx.m[3][1] = (1.0f - cosf(angle)) * -80.0f;
 	hand->posrotmtx.m[3][2] = sinf(angle) * 15.0f;
 }
+
+#ifndef PLATFORM_N64
+// MOD: mods - whether a weapon has that function (another game's: some have one only; a
+// function of no type is one: the game's mines' threat detector)
+static bool bgunHasFunction(struct gset *gset, s32 funcnum)
+{
+	return weaponGetFunction(gset, funcnum) != NULL;
+}
+#endif
 
 s32 bgunTickIncAutoSwitch(struct handweaponinfo *info, s32 handnum, struct hand *hand, s32 lvupdate)
 {
@@ -1539,11 +1736,15 @@ s32 bgunTickIncAutoSwitch(struct handweaponinfo *info, s32 handnum, struct hand 
 		if (hand->inuse) {
 			someval = bgun0f098ca0(gunfunc, info, hand);
 
-			if (info->weaponnum == WEAPON_TIMEDMINE || info->weaponnum == WEAPON_PROXIMITYMINE) {
+			if (WEAPONKIND(info->weaponnum) == WEAPON_TIMEDMINE || WEAPONKIND(info->weaponnum) == WEAPON_PROXIMITYMINE) {
+#ifndef PLATFORM_N64
+				// MOD: mods - not to a function the mine doesn't have (GoldenEye X's: one each)
+				if (bgunHasFunction(&hand->gset, gunfunc))
+#endif
 				hand->gset.weaponfunc = gunfunc;
 			}
 
-			if (info->weaponnum == WEAPON_REMOTEMINE
+			if (WEAPONKIND(info->weaponnum) == WEAPON_REMOTEMINE
 					&& gunfunc != hand->gset.weaponfunc
 					&& bgunSetState(handnum, HANDSTATE_CHANGEFUNC)) {
 				return lvupdate;
@@ -1585,7 +1786,7 @@ s32 bgunTickIncAutoSwitch(struct handweaponinfo *info, s32 handnum, struct hand 
 					hand->count = 0;
 
 					if (bgunSetState(handnum, HANDSTATE_RELOAD)) {
-						if (info->weaponnum == WEAPON_COMBATKNIFE) {
+						if (WEAPONKIND(info->weaponnum) == WEAPON_COMBATKNIFE) {
 							hand->mode = HANDMODE_11;
 							hand->pausetime60 = TICKS(17);
 							hand->count60 = 0;
@@ -1663,7 +1864,7 @@ s32 bgunTickIncReload(struct handweaponinfo *info, s32 handnum, struct hand *han
 		if (hand->statecycles == 0) {
 			if (func && (func->ammoindex == 0 || func->ammoindex == 1)) {
 				if (info->definition->ammos[func->ammoindex]->reload_animation
-						&& info->weaponnum != WEAPON_COMBATKNIFE) {
+						&& WEAPONKIND(info->weaponnum) != WEAPON_COMBATKNIFE) {
 					bgunStartAnimation(info->definition->ammos[func->ammoindex]->reload_animation, handnum, hand);
 
 					hand->unk0d0e_07 = true;
@@ -1672,11 +1873,18 @@ s32 bgunTickIncReload(struct handweaponinfo *info, s32 handnum, struct hand *han
 						hand->incrementalreloading = true;
 					}
 
-					if (info->weaponnum == WEAPON_GRENADE || info->weaponnum == WEAPON_NBOMB) {
+					if (WEAPONKIND(info->weaponnum) == WEAPON_GRENADE || info->weaponnum == WEAPON_NBOMB) {
 						hand->ejectstate = EJECTSTATE_INACTIVE;
 					}
 				} else {
 					hand->stateminor++; // to HANDSTATEMINOR_RELOAD_LOWER
+#ifndef PLATFORM_N64
+					// MOD: dual reload - the lowering is timed from here: a gun that waited for
+					// the other hand's reload (dual wielded, no reload animation) had already
+					// counted past it and was off screen at once, then popped back in
+					hand->count60 = 0;
+					hand->count = 0;
+#endif
 				}
 			} else {
 				if (bgunSetState(handnum, HANDSTATE_IDLE)) {
@@ -1747,7 +1955,7 @@ s32 bgunTickIncReload(struct handweaponinfo *info, s32 handnum, struct hand *han
 
 	if (hand->stateminor == HANDSTATEMINOR_RELOAD_SOUND) {
 		if (hand->count == 0) {
-			if (info->weaponnum == WEAPON_COMBATKNIFE
+			if (WEAPONKIND(info->weaponnum) == WEAPON_COMBATKNIFE
 					&& func->ammoindex >= 0
 					&& info->definition->ammos[func->ammoindex]->reload_animation) {
 				bgunStartAnimation(info->definition->ammos[func->ammoindex]->reload_animation, handnum, hand);
@@ -1763,7 +1971,7 @@ s32 bgunTickIncReload(struct handweaponinfo *info, s32 handnum, struct hand *han
 					&& bgunIsLoaded()
 					&& !g_PlayerInvincible
 					&& !g_Vars.currentplayer->isdead) {
-				switch (info->weaponnum) {
+				switch (WEAPONKIND(info->weaponnum)) {
 				case WEAPON_NONE:
 				case WEAPON_UNARMED:
 				case WEAPON_COMBATKNIFE:
@@ -1780,7 +1988,7 @@ s32 bgunTickIncReload(struct handweaponinfo *info, s32 handnum, struct hand *han
 					// No reload sound
 					break;
 				default:
-					sndStart(var80095200, SFX_RELOAD_DEFAULT, 0, -1, -1, -1, -1, -1);
+					SNDSTART_PLAYER(var80095200, SFX_RELOAD_DEFAULT, 0, -1, -1, -1, -1, -1);
 					break;
 				}
 			}
@@ -1797,7 +2005,7 @@ s32 bgunTickIncReload(struct handweaponinfo *info, s32 handnum, struct hand *han
 	}
 
 	if (hand->stateminor == HANDSTATEMINOR_RELOAD_RAISE) {
-		if (info->weaponnum == WEAPON_COMBATKNIFE) {
+		if (WEAPONKIND(info->weaponnum) == WEAPON_COMBATKNIFE) {
 			hand->animmode = HANDANIMMODE_IDLE;
 		}
 
@@ -1921,7 +2129,7 @@ s32 bgun0f09a3f8(struct hand *hand, struct weaponfunc *func)
 			if (hand->burstbullets > 0) {
 				s32 delay = 3;
 
-				if (hand->gset.weaponnum == WEAPON_SHOTGUN) {
+				if (WEAPONKIND(hand->gset.weaponnum) == WEAPON_SHOTGUN) {
 					delay = TICKS(13);
 				}
 
@@ -2009,7 +2217,7 @@ void bgun0f09a6f8(struct handweaponinfo *info, s32 handnum, struct hand *hand, s
 	} else {
 		hand->shotstotake = 1;
 
-		if (hand->gset.weaponnum == WEAPON_LASER) {
+		if (WEAPONKIND(hand->gset.weaponnum) == WEAPON_LASER) {
 			usesammo = false;
 		}
 	}
@@ -2022,7 +2230,12 @@ void bgun0f09a6f8(struct handweaponinfo *info, s32 handnum, struct hand *hand, s
 #ifdef PLATFORM_N64
 		hand->flashon = true;
 #else
-		if (g_BgunGeMuzzleFlashes) {
+		// MOD: muzzle flash flicker - GoldenEye's: a flash on every other shot of an
+		// automatic. 1: only GoldenEye's guns (the classic ones and GoldenEye X's), 2: all
+		if (g_BgunGeMuzzleFlashes == 2
+				|| (g_BgunGeMuzzleFlashes == 1
+					&& ((hand->gset.weaponnum >= WEAPON_PP9I && hand->gset.weaponnum <= WEAPON_RCP45)
+						|| modweaponIsFromGame(hand->gset.weaponnum)))) {
 			if (func->type == INVENTORYFUNCTYPE_SHOOT_SINGLE || (hand->shotstotake & 1)) {
 				hand->flashon = true;
 			}
@@ -2097,9 +2310,9 @@ void bgun0f09a6f8(struct handweaponinfo *info, s32 handnum, struct hand *hand, s
 				struct sndstate *handle = NULL;
 
 				if (hand->audiohandle2 == NULL) {
-					handle = sndStart(var80095200, gsetGetSingleShootSound(&hand->gset), &hand->audiohandle2, -1, -1, -1, -1, -1);
+					handle = SNDSTART_PLAYER(var80095200, gsetGetSingleShootSound(&hand->gset), &hand->audiohandle2, -1, -1, -1, -1, -1);
 				} else if (hand->audiohandle3 == NULL) {
-					handle = sndStart(var80095200, gsetGetSingleShootSound(&hand->gset), &hand->audiohandle3, -1, -1, -1, -1, -1);
+					handle = SNDSTART_PLAYER(var80095200, gsetGetSingleShootSound(&hand->gset), &hand->audiohandle3, -1, -1, -1, -1, -1);
 				}
 
 				hand->lastshootframe60 = g_Vars.lvframe60;
@@ -2393,7 +2606,8 @@ bool bgunTickIncAttackingShoot(struct handweaponinfo *info, s32 handnum, struct 
 			sp68 = true;
 		}
 
-		if (hand->gset.weaponnum == WEAPON_SHOTGUN && hand->animmode == HANDANIMMODE_BUSY) {
+		// MOD: mods - and another game's shotguns (GoldenEye X's code waits for both of its own)
+		if (WEAPONLIKE(hand->gset.weaponnum, WEAPON_SHOTGUN) && hand->animmode == HANDANIMMODE_BUSY) {
 			sp68 = false;
 		}
 
@@ -2413,6 +2627,50 @@ bool bgunTickIncAttackingShoot(struct handweaponinfo *info, s32 handnum, struct 
 	return false;
 }
 
+#ifndef PLATFORM_N64
+/**
+ * MOD: dual wielded deploys - both hands hold the same Dragon or Laptop Gun (Classic Weapons All)
+ * with its deploying function (the gun itself thrown): only one is deployed at a time
+ */
+static s16 g_BgunDualDeployHold[MAX_PLAYERS]; // a deploy done (its weapon): the other one not until the trigger's let go
+
+static bool bgunDualDeploy(void)
+{
+	struct player *player = g_Vars.currentplayer;
+	struct weaponfunc *func;
+
+	if (!player->gunctrl.dualwielding || !player->hands[HAND_LEFT].inuse || !player->hands[HAND_RIGHT].inuse) {
+		return false;
+	}
+
+	// (the function chosen: a hand's own can still be changing to it)
+	{
+		struct weapon *weapon = weaponFindById(player->gunctrl.weaponnum);
+		func = weapon ? weapon->functions[bgunIsUsingSecondaryFunction() ? FUNC_SECONDARY : FUNC_PRIMARY] : NULL;
+	}
+
+	if (func && (func->type & 0xff) == INVENTORYFUNCTYPE_THROW && (func->flags & FUNCFLAG_DISCARDWEAPON)) {
+		return true;
+	}
+
+	// (or a hand's own function: without Extended Controls the B press's temporary function
+	// ends with the press, the hands still changing to it or deploying with it)
+	{
+		s32 h;
+
+		for (h = 0; h < 2; h++) {
+			func = gsetGetWeaponFunction(&player->hands[h].gset);
+
+			if (func && (func->type & 0xff) == INVENTORYFUNCTYPE_THROW && (func->flags & FUNCFLAG_DISCARDWEAPON)) {
+				return true;
+			}
+		}
+	}
+
+	return false;
+}
+#endif
+
 bool bgunTickIncAttackingThrow(s32 handnum, struct hand *hand)
 {
 	struct weaponfunc_throw *func = (struct weaponfunc_throw *) gsetGetWeaponFunction(&hand->gset);
@@ -2424,6 +2682,34 @@ bool bgunTickIncAttackingThrow(s32 handnum, struct hand *hand)
 	if (hand->stateminor == HANDSTATEMINOR_ATTACK_THROW_0) {
 		if (hand->statecycles == 0) {
 			if (func->base.flags & FUNCFLAG_DISCARDWEAPON) {
+#ifndef PLATFORM_N64
+				// MOD: dual wielded deploys (Classic Weapons All: two Dragons or Laptop Guns) - the
+				// left one is deployed, the right one kept: the pair goes, the gun stays single
+				if (bgunDualDeploy() && handnum == HAND_LEFT) {
+					extern void invRemoveDoubleWeapon(s32 weaponnum);
+					invRemoveDoubleWeapon(hand->gset.weaponnum);
+					invGiveSingleWeapon(hand->gset.weaponnum);
+					g_Vars.currentplayer->gunctrl.throwing = true;
+					bgunEquipWeapon2(HAND_LEFT, WEAPON_NONE);
+					hand->primetimer60 = 0;
+					g_BgunDualDeployHold[g_Vars.currentplayernum] = hand->gset.weaponnum;
+					sysLogPrintf(LOG_NOTE, "BGUN: dual wielded weapon %d: the left one deployed, the right one kept", hand->gset.weaponnum);
+					return true;
+				}
+
+				// (the right one already on its way to firing as both were, the function changed
+				// under it: deploy pressed while firing both, or right after: not deployed with
+				// the left one, which goes as above; the right one waits for the next press)
+				// (nor either one again in the same press: the left hand, firing when the deploy
+				// came, got here a second time once the pair was single - and deployed the right
+				// one through the single path, the gun gone)
+				if ((handnum == HAND_RIGHT && bgunDualDeploy())
+						|| g_BgunDualDeployHold[g_Vars.currentplayernum] == hand->gset.weaponnum) {
+					sysLogPrintf(LOG_NOTE, "BGUN: dual wielded weapon %d: the %s one not deployed in the same press", hand->gset.weaponnum,
+							handnum == HAND_LEFT ? "left" : "right");
+					return true;
+				}
+#endif
 				invRemoveItemByNum(hand->gset.weaponnum);
 				g_Vars.currentplayer->gunctrl.throwing = true;
 #if VERSION >= VERSION_NTSC_1_0
@@ -2468,7 +2754,7 @@ bool bgunTickIncAttackingThrow(s32 handnum, struct hand *hand)
 			return true;
 		}
 
-		if (hand->gset.weaponnum == WEAPON_REMOTEMINE
+		if (WEAPONKIND(hand->gset.weaponnum) == WEAPON_REMOTEMINE
 				&& bgunIsUsingSecondaryFunction() == true
 				&& hand->triggerreleased
 				&& hand->triggeron) {
@@ -2494,7 +2780,7 @@ bool bgunTickIncAttackingThrow(s32 handnum, struct hand *hand)
 	hand->primetimer60 = hand->stateframes;
 
 	// If held a grenade too long, force throw it and enter the wait state
-	if (hand->gset.weaponnum == WEAPON_GRENADE
+	if (WEAPONKIND(hand->gset.weaponnum) == WEAPON_GRENADE
 			&& hand->gset.weaponfunc == FUNC_PRIMARY
 			&& hand->primetimer60 > TICKS(func->activatetime60)) {
 		hand->firing = true;
@@ -2673,7 +2959,7 @@ s32 bgunTickIncAttackEmpty(struct handweaponinfo *info, s32 handnum, struct hand
 	u32 stack;
 	bool playsound = false;
 
-	switch (info->weaponnum) {
+	switch (WEAPONKIND(info->weaponnum)) {
 	case WEAPON_FALCON2:
 	case WEAPON_FALCON2_SILENCER:
 	case WEAPON_FALCON2_SCOPE:
@@ -2742,7 +3028,7 @@ s32 bgunTickIncAttackEmpty(struct handweaponinfo *info, s32 handnum, struct hand
 	if (playsound && (hand->stateflags & HANDSTATEFLAG_00000010) == 0) {
 		hand->stateflags |= HANDSTATEFLAG_00000010;
 
-		switch (info->weaponnum) {
+		switch (WEAPONKIND(info->weaponnum)) {
 		case WEAPON_PHOENIX:
 		case WEAPON_CALLISTO:
 		case WEAPON_FARSIGHT:
@@ -2758,7 +3044,7 @@ s32 bgunTickIncAttackEmpty(struct handweaponinfo *info, s32 handnum, struct hand
 				struct sndstate *handle;
 #endif
 
-				handle = sndStart(var80095200, SFX_HIT_WATER, NULL, -1, -1, -1, -1, -1);
+				handle = SNDSTART_PLAYER(var80095200, SFX_HIT_WATER, NULL, -1, -1, -1, -1, -1);
 
 				if (handle) {
 					audioPostEvent(handle, AL_SNDP_PITCH_EVT, *(s32 *)&speed);
@@ -2784,7 +3070,7 @@ s32 bgunTickIncAttackEmpty(struct handweaponinfo *info, s32 handnum, struct hand
 				struct sndstate *handle;
 #endif
 
-				handle = sndStart(var80095200, SFX_FIREEMPTY, NULL, -1, -1, -1, -1, -1);
+				handle = SNDSTART_PLAYER(var80095200, SFX_FIREEMPTY, NULL, -1, -1, -1, -1, -1);
 
 				if (handle) {
 					audioPostEvent(handle, AL_SNDP_PITCH_EVT, *(s32 *)&speed);
@@ -2807,7 +3093,7 @@ s32 bgunTickIncAttackEmpty(struct handweaponinfo *info, s32 handnum, struct hand
 			break;
 		default:
 			// Default click sound effect
-			sndStart(var80095200, SFX_FIREEMPTY, NULL, -1, -1, -1, -1, -1);
+			SNDSTART_PLAYER(var80095200, SFX_FIREEMPTY, NULL, -1, -1, -1, -1, -1);
 			break;
 		}
 	}
@@ -2984,7 +3270,7 @@ s32 bgunTickIncChangeGun(struct handweaponinfo *info, s32 handnum, struct hand *
 		bool skipanim = false;
 
 		if (weaponHasFlag(info->weaponnum, WEAPONFLAG_THROWABLE)
-				&& !(info->weaponnum == WEAPON_REMOTEMINE && handnum == HAND_LEFT)
+				&& !(WEAPONKIND(info->weaponnum) == WEAPON_REMOTEMINE && handnum == HAND_LEFT)
 				&& bgun0f098ca0(0, info, hand) < 0) {
 			skipanim = true;
 		}
@@ -3127,7 +3413,7 @@ s32 bgunTickIncChangeGun(struct handweaponinfo *info, s32 handnum, struct hand *
 			bgun0f098f8c(info, hand);
 
 			if (weaponHasFlag(info->weaponnum, WEAPONFLAG_THROWABLE)
-					&& (info->weaponnum != WEAPON_REMOTEMINE || handnum != HAND_LEFT)
+					&& (WEAPONKIND(info->weaponnum) != WEAPON_REMOTEMINE || handnum != HAND_LEFT)
 					&& bgun0f098ca0(0, info, hand) < 0
 					&& bgunSetState(handnum, HANDSTATE_AUTOSWITCH)) {
 				hand->stateminor = HANDSTATEMINOR_AUTOSWITCH_DELETE;
@@ -3160,7 +3446,7 @@ s32 bgunTickIncChangeGun(struct handweaponinfo *info, s32 handnum, struct hand *
 				f32 speed3;
 #endif
 
-				switch (info->weaponnum) {
+				switch (WEAPONKIND(info->weaponnum)) {
 				case WEAPON_HORIZONSCANNER:
 					speed1 = 3.5f;
 
@@ -3168,7 +3454,7 @@ s32 bgunTickIncChangeGun(struct handweaponinfo *info, s32 handnum, struct hand *
 					prevpri1 = osGetThreadPri(0);
 					osSetThreadPri(0, osGetThreadPri(&g_AudioManager.thread) + 1);
 #endif
-					handle1 = sndStart(var80095200, SFX_EQUIP_HORIZONSCANNER, 0, -1, -1, -1, -1, -1);
+					handle1 = SNDSTART_PLAYER(var80095200, SFX_EQUIP_HORIZONSCANNER, 0, -1, -1, -1, -1, -1);
 
 					if (handle1) {
 						audioPostEvent(handle1, AL_SNDP_PITCH_EVT, *(s32 *)&speed1);
@@ -3179,14 +3465,14 @@ s32 bgunTickIncChangeGun(struct handweaponinfo *info, s32 handnum, struct hand *
 #endif
 					break;
 				case WEAPON_LASER:
-					sndStart(var80095200, SFX_PICKUP_LASER, 0, -1, -1, -1, -1, -1);
+					SNDSTART_PLAYER(var80095200, SFX_PICKUP_LASER, 0, -1, -1, -1, -1, -1);
 					break;
 				case WEAPON_COMBATKNIFE:
-					sndStart(var80095200, SFX_PICKUP_KNIFE, 0, -1, -1, -1, -1, -1);
+					SNDSTART_PLAYER(var80095200, SFX_PICKUP_KNIFE, 0, -1, -1, -1, -1, -1);
 					break;
 				case WEAPON_REMOTEMINE:
 					if (handnum == HAND_RIGHT) {
-						sndStart(var80095200, SFX_PICKUP_MINE, 0, -1, -1, -1, -1, -1);
+						SNDSTART_PLAYER(var80095200, MINE_EQUIP_SFX(info->weaponnum), 0, -1, -1, -1, -1, -1);
 					}
 					break;
 				case WEAPON_TIMEDMINE:
@@ -3200,7 +3486,7 @@ s32 bgunTickIncChangeGun(struct handweaponinfo *info, s32 handnum, struct hand *
 				case WEAPON_COMMSRIDER:
 				case WEAPON_TRACERBUG:
 				case WEAPON_TARGETAMPLIFIER:
-					sndStart(var80095200, SFX_PICKUP_MINE, 0, -1, -1, -1, -1, -1);
+					SNDSTART_PLAYER(var80095200, MINE_EQUIP_SFX(info->weaponnum), 0, -1, -1, -1, -1, -1);
 					break;
 				case WEAPON_TRANQUILIZER:
 				case WEAPON_PSYCHOSISGUN:
@@ -3211,7 +3497,7 @@ s32 bgunTickIncChangeGun(struct handweaponinfo *info, s32 handnum, struct hand *
 					osSetThreadPri(0, osGetThreadPri(&g_AudioManager.thread) + 1);
 #endif
 
-					handle2 = sndStart(var80095200, SFX_PICKUP_GUN, 0, -1, -1, -1, -1, -1);
+					handle2 = SNDSTART_PLAYER(var80095200, SFX_PICKUP_GUN, 0, -1, -1, -1, -1, -1);
 
 					if (handle2) {
 						audioPostEvent(handle2, AL_SNDP_PITCH_EVT, *(s32 *)&speed2);
@@ -3229,7 +3515,7 @@ s32 bgunTickIncChangeGun(struct handweaponinfo *info, s32 handnum, struct hand *
 					osSetThreadPri(0, osGetThreadPri(&g_AudioManager.thread) + 1);
 #endif
 
-					handle3 = sndStart(var80095200, SFX_PICKUP_GUN, 0, -1, -1, -1, -1, -1);
+					handle3 = SNDSTART_PLAYER(var80095200, SFX_PICKUP_GUN, 0, -1, -1, -1, -1, -1);
 
 					if (handle3) {
 						audioPostEvent(handle3, AL_SNDP_PITCH_EVT, *(s32 *)&speed3);
@@ -3269,7 +3555,7 @@ s32 bgunTickIncChangeGun(struct handweaponinfo *info, s32 handnum, struct hand *
 					// No equip sound
 					break;
 				default:
-					sndStart(var80095200, SFX_PICKUP_GUN, 0, -1, -1, -1, -1, -1);
+					SNDSTART_PLAYER(var80095200, SFX_PICKUP_GUN, 0, -1, -1, -1, -1, -1);
 					break;
 				}
 			}
@@ -3387,6 +3673,13 @@ bool bgunSetState(s32 handnum, s32 state)
 		valid = false;
 	}
 
+#ifndef PLATFORM_N64
+	// MOD: custom weapon presets - by murkantor (Perfect Dark Kai): nor to one its alt fires switch off
+	if (state == HANDSTATE_CHANGEFUNC && mppresetsFuncDisabled(hand->gset.weaponnum, 1 - hand->gset.weaponfunc)) {
+		valid = false;
+	}
+#endif
+
 	if (valid) {
 		hand->state = state;
 		hand->stateframes = 0;
@@ -3413,6 +3706,16 @@ void bgunTickHand(s32 handnum)
 
 #if VERSION >= VERSION_PAL_BETA
 	if (handnum);
+#endif
+
+#ifndef PLATFORM_N64
+	// MOD: custom weapon presets - a function its alt fires switch off (it was equipped
+	// with it): the other, at once
+	if (hand->state != HANDSTATE_ATTACK && hand->state != HANDSTATE_CHANGEFUNC
+			&& mppresetsFuncDisabled(hand->gset.weaponnum, hand->gset.weaponfunc)
+			&& weaponGetFunction(&hand->gset, 1 - hand->gset.weaponfunc)) {
+		hand->gset.weaponfunc = 1 - hand->gset.weaponfunc;
+	}
 #endif
 
 	bgunGetWeaponInfo(&info, handnum);
@@ -3892,6 +4195,20 @@ bool bgunChangeGunMem(s32 newowner)
 				unlock = true;
 				playerRemoveChrBody();
 			}
+
+#ifndef PLATFORM_N64
+			// MOD: body awareness - the body kept for the first person view
+			// doesn't hold the gun's memory. One loaded on its own frees it at
+			// once; one left in it (a level with no intro cutscene) is dropped
+			// and loaded again on its own. Without this the gun never loaded.
+			if (player->haschrbody && bodyViewWantSoloBody()) {
+				if (!bodyViewOwnsBody()) {
+					playerRemoveChrBody();
+				}
+
+				unlock = true;
+			}
+#endif
 			break;
 		case GUNMEMOWNER_3:
 			unlock = true;
@@ -3930,6 +4247,12 @@ bool bgunChangeGunMem(s32 newowner)
  * Although the name contains "Gun", it's used for more than just the gun model.
  * It's used for the hand model, the gun model and the cartridge model.
  */
+#ifndef PLATFORM_N64
+// MOD: weapon switch hitch - where the gun being loaded starts (its textures freed from the
+// renderer's cache from there to their end, once loaded)
+static uintptr_t g_GunLoadStart[MAX_PLAYERS];
+#endif
+
 void bgunTickGunLoad(void)
 {
 	s32 i;
@@ -3977,6 +4300,21 @@ void bgunTickGunLoad(void)
 
 		// Load the model file to ptr
 		g_LoadType = LOADTYPE_GUN;
+
+#ifndef PLATFORM_N64
+		// MOD: render thread - the gun memory used again: the renderer done with the frame
+		// that may still draw the gun, hands or cartridges that were there
+		videoRenderSync();
+
+		// MOD: texture cache - and the textures the renderer kept of what was there let go: a
+		// texture's kept by where it is, and the next gun's textures go to the same places.
+		// One the same size there showed the last gun's (another game's Gold PP7 red, as its
+		// Rudolph, the same model in another colour)
+		// (MOD: weapon switch hitch - only where this gun's model and textures go, once they're
+		// there: GUNLOADSTATE_DLS. Letting go of the whole rest of the gun memory each time had
+		// some 200-300 textures loaded again on the next frame, a hitch of 15-20 ms)
+		g_GunLoadStart[g_Vars.currentplayernum] = ptr;
+#endif
 
 		osSyncPrintf("BriGun:  obLoadto at 0x%08x, size %d\n", ptr, loadsize);
 
@@ -4036,7 +4374,13 @@ void bgunTickGunLoad(void)
 
 			if (modeldef->texconfigs[i].texturenum < NUM_TEXTURES) {
 				osSyncPrintf("BriGun:  Uncompress %d of %d\n", i, modeldef->numtexconfigs);
+#ifdef PD_MODS
+				modweaponsBeginModel(player->gunctrl.loadfilenum); // MOD: mods - (its textures: the gun's, as its model's)
+#endif
 				texLoad(&modeldef->texconfigs[i].texturenum, &player->gunctrl.texpool, true);
+#ifdef PD_MODS
+				modweaponsEndModel();
+#endif
 				modeldef->texconfigs[i].unk0b = 1;
 			}
 
@@ -4080,6 +4424,14 @@ void bgunTickGunLoad(void)
 		osSyncPrintf("Increase GUNSAVESIZE to %d!!!\n");
 
 		newvalue = ALIGN64(texGetPoolLeftPos(&player->gunctrl.texpool));
+
+#ifndef PLATFORM_N64
+		// MOD: texture cache - the textures the renderer kept of what was where this gun is now
+		// let go (model and textures: from where it was loaded to its textures' end), before it's
+		// drawn. The renderer is done with the old gun (videoRenderSync at the load's start)
+		videoFreeCachedTextures((const void *) g_GunLoadStart[g_Vars.currentplayernum], (const void *) newvalue);
+#endif
+
 		remaining = *player->gunctrl.loadmemremaining;
 		remaining -= (intptr_t)(newvalue - *player->gunctrl.loadmemptr);
 
@@ -4115,6 +4467,7 @@ void bgunTickGunLoad(void)
 #endif
 	}
 }
+
 
 const char var7f1abcd8[] = "need a new gun loading (lock %d gunmemnew %d)\n";
 const char var7f1abd08[] = "loading gun file: %d type: %d\n";
@@ -4297,6 +4650,14 @@ void bgunTickMasterLoad(void)
 									if (casingindex >= 0) {
 										if (player->gunctrl.cartmodeldef == NULL) {
 											filenum = g_CartFileNums[casingindex];
+#ifdef PD_MODS
+											// MOD: mods - another game's revolver (GoldenEye X's Cougar Magnum): its own
+											// cartridges, its game's silver ones; its other guns keep the brass ones
+											if (modweaponIsFromGame(player->gunctrl.weaponnum)
+													&& modweaponsIsRevolver(player->gunctrl.weaponnum)) {
+												filenum = modweaponsCartFile(filenum);
+											}
+#endif
 											player->gunctrl.loadfilenum = filenum;
 											player->gunctrl.gunloadstate = GUNLOADSTATE_MODEL;
 											player->gunctrl.loadtomodeldef = &player->gunctrl.cartmodeldef;
@@ -4479,7 +4840,7 @@ void bgun0f09ebcc(struct defaultobj *obj, struct coord *coord, RoomNum *rooms, M
 
 		if (obj->hidden & OBJHFLAG_PROJECTILE) {
 			obj->projectile->flags |= PROJECTILEFLAG_AIRBORNE;
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 			obj->projectile->flags |= PROJECTILEFLAG_LAUNCHED; // MOD: gravity - thrown or fired: original gravity
 #endif
 			obj->projectile->ownerprop = prop;
@@ -4545,7 +4906,19 @@ struct defaultobj *bgunCreateThrownProjectile2(struct chrdata *chr, struct gset 
 		return false;
 	}
 
-	if (gset->weaponnum == WEAPON_COMBATKNIFE) {
+#ifdef PD_MODS
+	// MOD: mods - another game's knife or mine: thrown as the game's (its timers, triggers,
+	// detonation and pickup go by the thrown object's weapon number), with its own model
+	struct gset kindgset;
+
+	if (modweaponIsExtra(gset->weaponnum)) {
+		kindgset = *gset;
+		kindgset.weaponnum = WEAPONKIND(gset->weaponnum);
+		gset = &kindgset;
+	}
+#endif
+
+	if (WEAPONKIND(gset->weaponnum) == WEAPON_COMBATKNIFE) {
 		guRotateF(mtx.m, 90.0f / (RANDOMFRAC() + 12.1f),
 				arg4->m[1][0], arg4->m[1][1], arg4->m[1][2]);
 	} else {
@@ -4578,7 +4951,15 @@ struct defaultobj *bgunCreateThrownProjectile2(struct chrdata *chr, struct gset 
 			if (func->projectilemodelnum == MODEL_CHRREMOTEMINE
 					|| func->projectilemodelnum == MODEL_CHRTIMEDMINE
 					|| func->projectilemodelnum == MODEL_CHRPROXIMITYMINE
-					|| func->projectilemodelnum == MODEL_CHRECMMINE) {
+					|| func->projectilemodelnum == MODEL_CHRECMMINE
+#ifdef PD_MODS
+					// MOD: mods - another game's mine (its own model)
+					|| (func->projectilemodelnum >= NUM_GAMEMODELS
+						&& (weaponobj->weaponnum == WEAPON_REMOTEMINE
+							|| weaponobj->weaponnum == WEAPON_TIMEDMINE
+							|| weaponobj->weaponnum == WEAPON_PROXIMITYMINE))
+#endif
+					) {
 				weaponobj->base.flags3 |= OBJFLAG3_00000008;
 			}
 		}
@@ -4596,13 +4977,14 @@ struct defaultobj *bgunCreateThrownProjectile2(struct chrdata *chr, struct gset 
 		}
 
 		obj->hidden |= playernum << 28;
+		OBJSETOWNERHI(obj, playernum); // MOD: 32 simulants - the owner's high bits
 
 		if (obj->hidden & OBJHFLAG_PROJECTILE) {
 			obj->projectile->flags |= PROJECTILEFLAG_00000002;
 			obj->projectile->unk08c = 0.1f;
 			obj->projectile->pickuptimer240 = TICKS(240);
 
-			psCreate(NULL, obj->prop, SFX_THROW, -1,
+			psCreate(NULL, obj->prop, THROWNSOUND(obj->prop, SFX_THROW), -1, // MOD: mods - another game's: its sound
 					-1, 0, 0, PSTYPE_NONE, NULL, -1, NULL, -1, -1, -1, -1);
 		}
 	}
@@ -4661,7 +5043,7 @@ void bgunCreateThrownProjectile(s32 handnum, struct gset *gset)
 
 	mtx4LoadIdentity(&sp1f4);
 
-	if (gset->weaponnum == WEAPON_COMBATKNIFE) {
+	if (WEAPONKIND(gset->weaponnum) == WEAPON_COMBATKNIFE) {
 		mtx4LoadZRotation(4.711639f, &sp1f4);
 		mtx4LoadXRotation(3.1410925f, &sp190);
 		mtx4MultMtx4InPlace(&sp190, &sp1f4);
@@ -4753,7 +5135,7 @@ void bgunCreateThrownProjectile(s32 handnum, struct gset *gset)
 		velocity.y = gundir.y * 16.666666f;
 		velocity.z = gundir.z * 16.666666f;
 
-		if (gset->weaponnum == WEAPON_GRENADE || gset->weaponnum == WEAPON_NBOMB) {
+		if (WEAPONKIND(gset->weaponnum) == WEAPON_GRENADE || gset->weaponnum == WEAPON_NBOMB) {
 			velocity.y += 1.6666666f;
 		} else {
 			velocity.y += 5.0f;
@@ -4777,7 +5159,7 @@ void bgunCreateThrownProjectile(s32 handnum, struct gset *gset)
 		if (obj->type == OBJTYPE_WEAPON) {
 			weapon = (struct weaponobj *)obj;
 
-			if (gset->weaponnum == WEAPON_GRENADE && gset->weaponfunc == FUNC_PRIMARY) {
+			if (WEAPONKIND(gset->weaponnum) == WEAPON_GRENADE && gset->weaponfunc == FUNC_PRIMARY) {
 				if (weapon->timer240 < hand->primetimer60 * 4) {
 					weapon->timer240 = 0;
 				} else {
@@ -4800,11 +5182,11 @@ void bgunCreateThrownProjectile(s32 handnum, struct gset *gset)
 			obj->projectile->nextsteppos.y = muzzlepos.y;
 			obj->projectile->nextsteppos.z = muzzlepos.z;
 
-			if (gset->weaponnum == WEAPON_GRENADE && gset->weaponfunc == FUNC_SECONDARY) {
+			if (WEAPONKIND(gset->weaponnum) == WEAPON_GRENADE && gset->weaponfunc == FUNC_SECONDARY) {
 				obj->projectile->unk08c = 1.0f;
 			}
 
-			if (gset->weaponnum == WEAPON_COMBATKNIFE) {
+			if (WEAPONKIND(gset->weaponnum) == WEAPON_COMBATKNIFE) {
 				// In theory, weapon can be uninitialised here,
 				// but in practice it's always set.
 				weapon->base.projectile->flags |= PROJECTILEFLAG_00000002;
@@ -4836,6 +5218,15 @@ void bgunUpdateHeldRocket(s32 handnum)
 				mtx.m[3][1] = 0;
 				mtx.m[3][2] = 0;
 
+#ifndef PLATFORM_N64
+				// MOD: left-handed - the gun's matrix is mirrored (bgun0f0a5550): the thrown
+				// object takes it unmirrored (its own x flipped, facing unchanged), else it
+				// was drawn inside out
+				if (bgunIsLeftHanded()) {
+					mtx00015e24(-1, &mtx);
+				}
+#endif
+
 				mtx00015f04(obj->model->scale, &mtx);
 				func0f06a580(obj, &hand->muzzlepos, &mtx, playerprop->rooms);
 				propDeregisterRooms(objprop);
@@ -4844,6 +5235,22 @@ void bgunUpdateHeldRocket(s32 handnum)
 			model->matrices = gfxAllocate(model->definition->nummatrices * sizeof(Mtxf));
 
 			mtx4Copy(&hand->muzzlemat, &model->matrices[0]);
+
+#ifdef PD_MODS
+			// MOD: mods - a launcher held mirrored (dual wielded, the other hand): its rocket not
+			// mirrored (it would be drawn inside out)
+			{
+				Mtxf *m = &model->matrices[0];
+				f32 det = m->m[0][0] * (m->m[1][1] * m->m[2][2] - m->m[1][2] * m->m[2][1])
+					- m->m[0][1] * (m->m[1][0] * m->m[2][2] - m->m[1][2] * m->m[2][0])
+					+ m->m[0][2] * (m->m[1][0] * m->m[2][1] - m->m[1][1] * m->m[2][0]);
+
+				if (det < 0) {
+					mtx00015e24(-1, m);
+				}
+			}
+#endif
+
 			modelUpdateRelationsQuick(model, model->definition->rootnode);
 
 			objprop->flags |= PROPFLAG_ONANYSCREENTHISTICK | PROPFLAG_ONTHISSCREENTHISTICK;
@@ -5008,6 +5415,15 @@ void bgunCreateFiredProjectile(s32 handnum)
 			sp210.m[3][1] = 0.0f;
 			sp210.m[3][2] = 0.0f;
 
+#ifndef PLATFORM_N64
+			// MOD: left-handed - the gun's matrix is mirrored (bgun0f0a5550): the fired
+			// projectile (rocket, bolt, grenade) takes it unmirrored (its own x flipped,
+			// its direction unchanged), else it was drawn inside out
+			if (bgunIsLeftHanded()) {
+				mtx00015e24(-1, &sp210);
+			}
+#endif
+
 			if (hand->rocket) {
 				hand->firedrocket = true;
 
@@ -5020,7 +5436,7 @@ void bgunCreateFiredProjectile(s32 handnum)
 				if (funcdef->base.base.flags & FUNCFLAG_HOMINGROCKET) {
 					weapon->weaponnum = WEAPON_HOMINGROCKET;
 				}
-			} else if (hand->gset.weaponnum == WEAPON_ROCKETLAUNCHER || hand->gset.weaponnum == WEAPON_SLAYER) {
+			} else if (WEAPONKIND(hand->gset.weaponnum) == WEAPON_ROCKETLAUNCHER || hand->gset.weaponnum == WEAPON_SLAYER) {
 				u32 stack;
 				s32 weaponnum = WEAPON_ROCKET;
 
@@ -5029,13 +5445,13 @@ void bgunCreateFiredProjectile(s32 handnum)
 				}
 
 				weapon = weaponCreateProjectileFromWeaponNum(funcdef->projectilemodelnum, weaponnum, g_Vars.currentplayer->prop->chr);
-			} else if (hand->gset.weaponnum == WEAPON_CROSSBOW) {
+			} else if (WEAPONKIND(hand->gset.weaponnum) == WEAPON_CROSSBOW) {
 				weapon = weaponCreateProjectileFromWeaponNum(funcdef->projectilemodelnum, WEAPON_BOLT, g_Vars.currentplayer->prop->chr);
 
 				if (weapon) {
 					weapon->gunfunc = hand->gset.weaponfunc;
 				}
-			} else if (hand->gset.weaponnum == WEAPON_DEVASTATOR) {
+			} else if (WEAPONKIND(hand->gset.weaponnum) == WEAPON_DEVASTATOR) {
 				weapon = weaponCreateProjectileFromWeaponNum(funcdef->projectilemodelnum, WEAPON_GRENADEROUND, g_Vars.currentplayer->prop->chr);
 
 				if (weapon) {
@@ -5067,6 +5483,7 @@ void bgunCreateFiredProjectile(s32 handnum)
 
 					weapon->base.hidden &= 0x0fffffff;
 					weapon->base.hidden |= g_Vars.currentplayernum << 28;
+					OBJSETOWNERHI(&weapon->base, g_Vars.currentplayernum); // MOD: 32 simulants - the owner's high bits
 
 					bgun0f09ed2c(&weapon->base, &spawnpos, &sp210, &sp264, &sp270);
 
@@ -5143,6 +5560,7 @@ void bgunCreateFiredProjectile(s32 handnum)
 
 				weapon->base.hidden &= 0x0fffffff;
 				weapon->base.hidden |= g_Vars.currentplayernum << 28;
+				OBJSETOWNERHI(&weapon->base, g_Vars.currentplayernum); // MOD: 32 simulants - the owner's high bits
 
 				bgun0f09ed2c(&weapon->base, &spawnpos, &sp210, &sp264, &sp270);
 
@@ -5231,7 +5649,7 @@ void bgunSwivel(f32 screenx, f32 screeny, f32 crossdamp, f32 aimdamp)
 		}
 	}
 
-	if (player->hands[HAND_LEFT].gset.weaponnum == WEAPON_REMOTEMINE) {
+	if (WEAPONKIND(player->hands[HAND_LEFT].gset.weaponnum) == WEAPON_REMOTEMINE) {
 		x[HAND_LEFT] = g_Vars.currentplayer->speedtheta * 0.3f + g_Vars.currentplayer->gunextraaimx;
 		y[HAND_LEFT] = -g_Vars.currentplayer->speedverta * 0.1f + g_Vars.currentplayer->gunextraaimy;
 		ignore[HAND_LEFT] = true;
@@ -5499,6 +5917,24 @@ void bgunCalculateBotShotSpread(struct coord *arg0, s32 weaponnum, s32 funcnum, 
 		spread *= 1.5f;
 	}
 
+#ifndef PLATFORM_N64
+	// MOD: simulant accuracy - a simulant's spread was worked out on the screen of whoever's view
+	// was being drawn: a wider field of view, or a split screen's smaller view, made every
+	// simulant's shots spread more (a narrower one, less). Now always as on one player's full
+	// screen with the game's 60 degrees, the same for everyone
+	{
+		const f32 halfheight = SCREEN_HEIGHT_LO * 0.5f; // (the N64's one-player view)
+		const f32 scale = sinf(DEG2RAD(30)) / (cosf(DEG2RAD(30)) * halfheight);
+
+		radius = 120.0f * spread / 60.0f;
+		x = (RANDOMFRAC() - 0.5f) * RANDOMFRAC() * radius;
+		y = (RANDOMFRAC() - 0.5f) * RANDOMFRAC() * radius;
+
+		sp48.x = scale * x;
+		sp48.y = scale * y;
+		sp48.z = -1.0f;
+	}
+#else
 	radius = 120.0f * spread / viGetFovY();
 	x = (RANDOMFRAC() - 0.5f) * RANDOMFRAC() * radius;
 	y = (RANDOMFRAC() - 0.5f) * RANDOMFRAC() * radius;
@@ -5506,6 +5942,7 @@ void bgunCalculateBotShotSpread(struct coord *arg0, s32 weaponnum, s32 funcnum, 
 	sp48.x = g_Vars.currentplayer->c_scalex * x;
 	sp48.y = g_Vars.currentplayer->c_scaley * y;
 	sp48.z = -1.0f;
+#endif
 
 	guNormalize(&sp48.x, &sp48.y, &sp48.z);
 	mtx00016b58(&mtx, 0.0f, 0.0f, 0.0f, arg0->x, arg0->y, arg0->z, 0.0f, -1.0f, 0.0f);
@@ -5608,7 +6045,7 @@ void bgunTickSwitch2(void)
 			}
 
 #if (VERSION == VERSION_JPN_FINAL) && defined(PLATFORM_N64)
-			if (ctrl->switchtoweaponnum == WEAPON_COMBATKNIFE) {
+			if (WEAPONKIND(ctrl->switchtoweaponnum) == WEAPON_COMBATKNIFE) {
 				ctrl->switchtoweaponnum = WEAPON_UNARMED;
 			}
 #endif
@@ -5657,7 +6094,7 @@ void bgunTickSwitch2(void)
 				righthand->inuse = true;
 			}
 
-			if (ctrl->weaponnum == WEAPON_REMOTEMINE) {
+			if (WEAPONKIND(ctrl->weaponnum) == WEAPON_REMOTEMINE) {
 				ctrl->dualwielding = true;
 			}
 
@@ -5665,7 +6102,11 @@ void bgunTickSwitch2(void)
 				lefthand->inuse = false;
 			}
 
-			if (weaponnum <= WEAPON_PSYCHOSISGUN && weaponnum >= WEAPON_UNARMED) {
+			if ((weaponnum <= WEAPON_PSYCHOSISGUN && weaponnum >= WEAPON_UNARMED)
+#ifdef PD_MODS
+					|| modweaponIsExtra(weaponnum) // MOD: mods
+#endif
+					) {
 				player->gunctrl.prevweaponnum = weaponnum;
 			}
 
@@ -5715,7 +6156,7 @@ void bgunTickSwitch2(void)
 			if (ctrl->weaponnum == WEAPON_DISGUISE40 || ctrl->weaponnum == WEAPON_DISGUISE41) {
 				struct chrdata *chr = player->prop->chr;
 
-				sndStart(var80095200, SFX_DISGUISE_ON, 0, -1, -1, -1, -1, -1);
+				SNDSTART_PLAYER(var80095200, SFX_DISGUISE_ON, 0, -1, -1, -1, -1, -1);
 
 				g_Vars.currentplayer->disguised = true;
 
@@ -5829,7 +6270,11 @@ void bgunCycleForward(void)
 		weaponnum1 = bgunGetSwitchToWeapon(HAND_RIGHT);
 		weaponnum2 = bgunGetSwitchToWeapon(HAND_LEFT);
 
+#ifdef PD_MODS
+		if ((weaponnum1 > WEAPON_PSYCHOSISGUN && !modweaponIsExtra(weaponnum1)) || (weaponnum2 > WEAPON_PSYCHOSISGUN && !modweaponIsExtra(weaponnum2))) { // MOD: mods
+#else
 		if (weaponnum1 > WEAPON_PSYCHOSISGUN || weaponnum2 > WEAPON_PSYCHOSISGUN) {
+#endif
 			weaponnum1 = player->gunctrl.prevweaponnum;
 			weaponnum2 = player->gunctrl.prevweaponnum * player->gunctrl.prevwasdualwielding;
 		} else {
@@ -5856,11 +6301,15 @@ void bgunCycleBack(void)
 		weaponnum1 = bgunGetSwitchToWeapon(HAND_RIGHT);
 		weaponnum2 = bgunGetSwitchToWeapon(HAND_LEFT);
 
-		if (weaponnum2 == WEAPON_REMOTEMINE) {
+		if (WEAPONKIND(weaponnum2) == WEAPON_REMOTEMINE) {
 			weaponnum2 = WEAPON_NONE;
 		}
 
+#ifdef PD_MODS
+		if ((weaponnum1 > WEAPON_PSYCHOSISGUN && !modweaponIsExtra(weaponnum1)) || (weaponnum2 > WEAPON_PSYCHOSISGUN && !modweaponIsExtra(weaponnum2))) { // MOD: mods
+#else
 		if (weaponnum1 > WEAPON_PSYCHOSISGUN || weaponnum2 > WEAPON_PSYCHOSISGUN) {
+#endif
 			weaponnum1 = player->gunctrl.prevweaponnum;
 			weaponnum2 = player->gunctrl.prevweaponnum * player->gunctrl.prevwasdualwielding;
 		} else {
@@ -6014,6 +6463,43 @@ void bgunAutoSwitchWeapon(void)
 	bool foundcurrent = false;
 	s32 curweaponnum = g_Vars.currentplayer->gunctrl.weaponnum;
 	bool wantammo = false;
+#ifdef PD_MODS
+	// MOD: mods - another game's added weapons in the switch order too, each after the game's
+	// weapon it's nearest (the rest just before unarmed): an empty one switched to unarmed
+	// whatever else had ammo, and theirs were never switched to
+	u8 order[ARRAYCOUNT(g_AutoSwitchWeaponsPrimary) + MODWEAPONS_MAX];
+	bool placed[MODWEAPONS_MAX] = { false };
+	s32 numorder = 0;
+	s32 j;
+
+	for (i = 0; i < ARRAYCOUNT(g_AutoSwitchWeaponsPrimary); i++) {
+		const s32 gameweapon = g_AutoSwitchWeaponsPrimary[i];
+
+		if (gameweapon == WEAPON_UNARMED) {
+			for (j = 0; j < MODWEAPONS_MAX; j++) {
+				if (!placed[j] && modweaponIsExtra(WEAPON_MODFIRST + j)) {
+					order[numorder++] = WEAPON_MODFIRST + j;
+					placed[j] = true;
+				}
+			}
+		}
+
+		order[numorder++] = gameweapon;
+
+		for (j = 0; j < MODWEAPONS_MAX && gameweapon != WEAPON_UNARMED; j++) {
+			if (!placed[j] && modweaponIsExtra(WEAPON_MODFIRST + j)
+					&& modweaponAutoSwitchNear(WEAPON_MODFIRST + j) == gameweapon) {
+				order[numorder++] = WEAPON_MODFIRST + j;
+				placed[j] = true;
+			}
+		}
+	}
+#define AUTOSWITCH_AT(n) order[n]
+#define AUTOSWITCH_COUNT numorder
+#else
+#define AUTOSWITCH_AT(n) g_AutoSwitchWeaponsPrimary[n]
+#define AUTOSWITCH_COUNT ARRAYCOUNT(g_AutoSwitchWeaponsPrimary)
+#endif
 
 	if (g_Vars.tickmode == TICKMODE_CUTSCENE) {
 		return;
@@ -6028,8 +6514,8 @@ void bgunAutoSwitchWeapon(void)
 	do {
 		bool usable = false;
 
-		if (invHasSingleWeaponIncAllGuns(g_AutoSwitchWeaponsPrimary[i])) {
-			weaponnum = g_AutoSwitchWeaponsPrimary[i];
+		if (invHasSingleWeaponIncAllGuns(AUTOSWITCH_AT(i))) {
+			weaponnum = AUTOSWITCH_AT(i);
 			weapon = weaponFindById(weaponnum);
 			func = weaponGetFunctionById(weaponnum, FUNC_PRIMARY);
 
@@ -6058,7 +6544,7 @@ void bgunAutoSwitchWeapon(void)
 			}
 		}
 
-		if (++i >= ARRAYCOUNT(g_AutoSwitchWeaponsPrimary)) {
+		if (++i >= AUTOSWITCH_COUNT) {
 			break;
 		}
 	} while (newweaponnum == -1 || !foundcurrent);
@@ -6105,6 +6591,9 @@ void bgunAutoSwitchWeapon(void)
 		wantammo = true;
 	}
 
+#undef AUTOSWITCH_AT
+#undef AUTOSWITCH_COUNT
+
 	// Switch to newweaponnum
 	if (newweaponnum >= 0 && newweaponnum != curweaponnum) {
 		if (invHasDoubleWeaponIncAllGuns(newweaponnum, newweaponnum)) {
@@ -6130,7 +6619,11 @@ void bgunEquipWeapon2(s32 handnum, s32 weaponnum)
 			g_Vars.currentplayer->gunctrl.dualwielding = true;
 		}
 	} else {
+#ifdef PD_MODS
+		if (weaponnum > WEAPON_SUICIDEPILL && !modweaponIsExtra(weaponnum)) { // MOD: mods - and another game's weapons
+#else
 		if (weaponnum > WEAPON_SUICIDEPILL) {
+#endif
 			weaponnum = WEAPON_UNARMED;
 		}
 
@@ -6173,6 +6666,39 @@ u16 bgunGetNameId(s32 weaponnum)
 char *bgunGetShortName(s32 weaponnum)
 {
 	struct weapon *weapon = g_Weapons[weaponnum];
+
+#ifdef MODLANG
+	// MOD: languages - the PAL and JPN versions' shorter names for these (their own texts,
+	// "デ-タリンカ", "Vue nocturne"; the JPN version's alone for the last four)
+	if (weapon) {
+		s32 ownindex = -1;
+		char *text;
+
+		switch (weapon->shortname) {
+		case L_GUN_024: ownindex = 251; break; // Laptop Gun
+		case L_GUN_025: ownindex = 253; break; // Shotgun
+		case L_GUN_032: ownindex = 254; break; // Sniper Rifle
+		case L_GUN_034: ownindex = 247; break; // Tranquilizer
+		case L_GUN_038: ownindex = 255; break; // Timed Mine
+		case L_GUN_040: ownindex = 252; break; // Remote Mine
+		case L_GUN_043: ownindex = 250; break; // Disguise
+		case L_GUN_059: ownindex = 244; break; // Night Vision
+		case L_GUN_063: ownindex = 245; break; // Door Decoder
+		case L_GUN_072: ownindex = 246; break; // Suicide Pill
+		case L_GUN_075: ownindex = 243; break; // Data Uplink
+		case L_GUN_220: ownindex = 248; break; // AutoSurgeon
+		case L_GUN_227: ownindex = 249; break; // Backup Disk
+		case L_GUN_007: ownindex = g_Jpn ? 257 : -1; break; // Falcon 2
+		case L_GUN_041: ownindex = g_Jpn ? 256 : -1; break; // ECM Mine
+		case L_GUN_067: ownindex = g_Jpn ? 258 : -1; break; // Suitcase
+		case L_GUN_221: ownindex = g_Jpn ? 259 : -1; break; // Skedar Bomb
+		}
+
+		if ((text = modlangGetOwnText(weapon->shortname, ownindex)) != NULL) {
+			return text;
+		}
+	}
+#endif
 
 	if (weapon) {
 		return langGet(weapon->shortname);
@@ -6440,8 +6966,8 @@ void bgunHandlePlayerDead(void)
 #if VERSION >= VERSION_NTSC_1_0
 bool bgunIsMissionCritical(s32 weaponnum)
 {
-	if (weaponnum == WEAPON_TIMEDMINE
-			|| weaponnum == WEAPON_REMOTEMINE
+	if (WEAPONKIND(weaponnum) == WEAPON_TIMEDMINE
+			|| WEAPONKIND(weaponnum) == WEAPON_REMOTEMINE
 			|| weaponnum == WEAPON_ECMMINE
 			|| weaponnum == WEAPON_TRACERBUG) {
 		return true;
@@ -6460,7 +6986,11 @@ void bgunDisarm(struct prop *attackerprop)
 	s32 i;
 	bool drop;
 
+#ifdef PD_MODS
+	if (!weaponHasFlag(weaponnum, WEAPONFLAG_UNDROPPABLE) && (weaponnum <= WEAPON_RCP45 || modweaponIsExtra(weaponnum))) { // MOD: mods
+#else
 	if (!weaponHasFlag(weaponnum, WEAPONFLAG_UNDROPPABLE) && weaponnum <= WEAPON_RCP45) {
+#endif
 #if VERSION >= VERSION_NTSC_1_0
 		// Coop must not allow player to drop a mission critical weapon
 		// because AI lists can fail the mission if the player has zero
@@ -6490,7 +7020,7 @@ void bgunDisarm(struct prop *attackerprop)
 
 		// Grenade and nbomb: if pin is pulled, throw it?
 		// Or drop it at player's feet with the pin pulled maybe...
-		if (weaponnum == WEAPON_GRENADE || weaponnum == WEAPON_NBOMB) {
+		if (WEAPONKIND(weaponnum) == WEAPON_GRENADE || weaponnum == WEAPON_NBOMB) {
 			for (i = 0; i < 2; i++) {
 				struct weaponfunc *func = gsetGetWeaponFunction(&player->hands[i].gset);
 
@@ -6735,9 +7265,20 @@ void bgunStartDetonateAnimation(s32 playernum)
 	s32 prevplayernum = g_Vars.currentplayernum;
 	setCurrentPlayerNum(playernum);
 
+	// (not another game's: its detonator, the watch, has no such animation; the game's moves it down)
 	if (g_Vars.currentplayer->hands[HAND_LEFT].gset.weaponnum == WEAPON_REMOTEMINE) {
 		bgunStartAnimation(var80070200, 1, &g_Vars.currentplayer->hands[HAND_LEFT]);
 	}
+#ifdef PD_MODS
+	else {
+		// MOD: mods - another game's remote mine: its own detonating animation (its watch's)
+		struct guncmd *modscript = modweaponsDetonateScript(g_Vars.currentplayer->hands[HAND_LEFT].gset.weaponnum);
+
+		if (modscript) {
+			bgunStartAnimation(modscript, HAND_LEFT, &g_Vars.currentplayer->hands[HAND_LEFT]);
+		}
+	}
+#endif
 
 	setCurrentPlayerNum(prevplayernum);
 }
@@ -6878,7 +7419,7 @@ void bgunUpdateSmoke(struct hand *hand, s32 handnum, s32 weaponnum, struct weapo
 
 		hand->forcecreatesmoke = false;
 
-		switch (weaponnum) {
+		switch (WEAPONKIND(weaponnum)) {
 		case WEAPON_FALCON2:
 		case WEAPON_FALCON2_SCOPE:
 			if (hand->gunsmokepoint * mult > 0.66f) {
@@ -6939,7 +7480,7 @@ void bgunUpdateSmoke(struct hand *hand, s32 handnum, s32 weaponnum, struct weapo
 		RoomNum smokerooms[2];
 		s32 smoketype = SMOKETYPE_MUZZLE_AUTOMATIC;
 
-		switch (weaponnum) {
+		switch (WEAPONKIND(weaponnum)) {
 		case WEAPON_FALCON2:
 		case WEAPON_FALCON2_SCOPE:
 		case WEAPON_MAGSEC4:
@@ -7124,7 +7665,7 @@ void bgunUpdateReaper(struct hand *hand, struct modeldef *modeldef)
 	var8009d140 = hand->matmot1;
 
 	if (hand->audiohandle == NULL && hand->matmot3 > 0.1f && g_Vars.lvupdate240 != 0) {
-		sndStart(var80095200, SFX_805E, &hand->audiohandle, -1, -1, -1.0f, -1, -1);
+		SNDSTART_PLAYER(var80095200, SFX_805E, &hand->audiohandle, -1, -1, -1.0f, -1, -1);
 	}
 
 	if (hand->audiohandle != NULL) {
@@ -7281,9 +7822,9 @@ void bgunUpdateShotgun(struct hand *hand, u8 *allocation, bool *arg2, struct mod
 
 void bgunUpdateLaser(struct hand *hand)
 {
-	if (hand->firing && hand->gset.weaponfunc == FUNC_SECONDARY) {
+	if (hand->firing && (hand->gset.weaponfunc == FUNC_SECONDARY || MODWEAPONSTREAM(hand->gset.weaponnum))) {
 		if (hand->audiohandle == NULL && g_Vars.lvupdate240 != 0) {
-			sndStart(var80095200, SFX_LASER_STREAM, &hand->audiohandle, -1, -1, -1, -1, -1);
+			SNDSTART_PLAYER(var80095200, SFX_LASER_STREAM, &hand->audiohandle, -1, -1, -1, -1, -1);
 		}
 
 		hand->matmot1 = 1;
@@ -7304,9 +7845,16 @@ void bgunUpdateMagnum(struct hand *hand, s32 handnum, struct modeldef *modeldef,
 {
 	f32 ground = g_Vars.currentplayer->vv_ground;
 	s32 i;
+#ifdef PD_MODS
+	s32 count = g_BgunPendingCartridges[g_Vars.currentplayernum][handnum];
+
+	g_BgunPendingCartridges[g_Vars.currentplayernum][handnum] = 0;
+#else
+	s32 count = hand->unk0cc8_04;
+#endif
 
 	if (modeldef != NULL) {
-		for (i = 0; i < hand->unk0cc8_04; i++) {
+		for (i = 0; i < count; i++) {
 			struct modelnode *node = modelGetPart(modeldef, 0x0a + rngRandom() % 6);
 
 			if (node) {
@@ -7568,17 +8116,63 @@ void bgun0f0a4e44(struct hand *hand, struct weapon *weapondef, struct modeldef *
 			sp60.y = rodata->pos.x * spd8.m[0][1] + rodata->pos.y * spd8.m[1][1] + rodata->pos.z * spd8.m[2][1] + spd8.m[3][1];
 			sp60.z = rodata->pos.x * spd8.m[0][2] + rodata->pos.y * spd8.m[1][2] + rodata->pos.z * spd8.m[2][2] + spd8.m[3][2];
 
+			mtx = (Mtxf *)allocation;
+
+#ifndef PLATFORM_N64
+			{
+				// MOD: left-handed - the gun is mirrored after its rotation (arg9) was made, so the
+				// flare is built where the unmirrored gun is (the flare, the gun and its target
+				// mirrored back) and mirrored with the gun below. Mixing the mirrored places
+				// with the unmirrored rotation turned the flares (CMP150, Cyclone...) aimed off
+				// centre. The target's mirror keeps the hand's own shift.
+				f32 gunx = mtx->m[3][0];
+				f32 aimx = hand->aimpos.x;
+
+				if (bgunIsLeftHanded()) {
+					f32 shift = handGetXShift(hand == &g_Vars.currentplayer->hands[HAND_LEFT] ? HAND_LEFT : HAND_RIGHT);
+
+					sp60.x = -sp60.x;
+					gunx = -gunx;
+					aimx = 2.0f * shift - aimx;
+				}
+
+				mtx4LoadIdentity(&sp70);
+				mtx4Align(sp70.m, RANDOMFRAC() * M_BADTAU, -sp60.x, -sp60.y, -sp60.z);
+				mtx00015f04(0.10000001f * spb4, &sp70);
+
+				mtx00016e98(arg10->m, 0, gunx - aimx, mtx->m[3][1] - hand->aimpos.y, mtx->m[3][2] - hand->aimpos.z);
+			}
+#else
 			mtx4LoadIdentity(&sp70);
 			mtx4Align(sp70.m, RANDOMFRAC() * M_BADTAU, -sp60.x, -sp60.y, -sp60.z);
 			mtx00015f04(0.10000001f * spb4, &sp70);
 
-			mtx = (Mtxf *)allocation;
-
 			mtx00016e98(arg10->m, 0, mtx->m[3][0] - hand->aimpos.x, mtx->m[3][1] - hand->aimpos.y, mtx->m[3][2] - hand->aimpos.z);
+#endif
 			mtx4MultMtx4InPlace(arg10, &sp70);
 			mtx00016710(muzzlez, sp70.m);
 			mtx4MultMtx4InPlace(arg9, &sp70);
 			mtx4SetTranslation(&sp60, &sp70);
+
+#ifdef PD_MODS
+			// MOD: mods - the mirrored left gun (its culling inverted: bgunRender): its flares
+			// mirrored too, else they were culled (the left Laptop Gun had no muzzle flash)
+			if (hand == &g_Vars.currentplayer->hands[HAND_LEFT] && weaponHasFlag(weaponnum, WEAPONFLAG_DUALFLIP)) {
+				mtx00015e24(-1, &sp70);
+			}
+#endif
+
+#ifndef PLATFORM_N64
+			// MOD: left-handed - the flare mirrored with the gun (built unmirrored above): back
+			// where the mirrored gun's muzzle is, and its winding flipped like the gun's, which
+			// the gun's inverted culling turns back (the Laptop Gun's flash culls back faces)
+			if (bgunIsLeftHanded()) {
+				sp70.m[0][0] = -sp70.m[0][0];
+				sp70.m[1][0] = -sp70.m[1][0];
+				sp70.m[2][0] = -sp70.m[2][0];
+				sp70.m[3][0] = -sp70.m[3][0];
+			}
+#endif
 
 			mtx = (Mtxf *)allocation;
 			mtx += mtxindex;
@@ -7602,7 +8196,8 @@ void bgunCreateFx(struct hand *hand, s32 handnum, struct weaponfunc *funcdef, s3
 	if (funcdef) {
 		ground = g_Vars.currentplayer->vv_ground;
 
-		if (modeldef && weaponnum != WEAPON_DY357MAGNUM && weaponnum != WEAPON_DY357LX) {
+		if (modeldef && weaponnum != WEAPON_DY357MAGNUM && weaponnum != WEAPON_DY357LX
+				&& !modweaponsIsRevolver(weaponnum)) { // MOD: mods - another game's revolver: its reload drops them
 			s32 partnum = MODELPART_GUN_CARTEJECTPOS;
 			struct modelnode *node;
 
@@ -7652,8 +8247,23 @@ void bgunCreateFx(struct hand *hand, s32 handnum, struct weaponfunc *funcdef, s3
 		}
 	}
 
+#ifdef PD_MODS
+	// MOD: mods - another game's guns' tracers (their own behaviour table); none for one showing
+	// nothing (the Taser)
+	if (createbeam && modweaponHasBehaviour(weaponnum, MWB_NOBEAM)) {
+		hand->numfires++;
+		return;
+	}
+
+	if (createbeam && modweaponHasBehaviour(weaponnum, MWB_TRACER)) {
+		beamCreateForHand(handnum);
+		hand->numfires++;
+		return;
+	}
+#endif
+
 	if (createbeam) {
-		switch (weaponnum) {
+		switch (WEAPONKIND(weaponnum)) {
 		case WEAPON_FALCON2:
 		case WEAPON_FALCON2_SILENCER:
 		case WEAPON_FALCON2_SCOPE:
@@ -7710,6 +8320,33 @@ static inline f32 bgunGetFovOffsetY(void)
 
 #endif
 
+#ifndef PLATFORM_N64
+// MOD: left-handed - the player's guns mirrored to the left (Extended > Game > Left-Handed)
+bool bgunPlayerIsLeftHanded(s32 playernum)
+{
+	s32 mpindex;
+
+	if (playernum < 0 || playernum >= MAX_PLAYERS || g_Vars.players[playernum] == NULL) {
+		return false;
+	}
+
+	mpindex = g_Vars.playerstats[playernum].mpindex;
+
+	// The Combat Simulator: the player's profile's (Player Options)
+	if (g_Vars.normmplayerisrunning) {
+		return mpindex >= 0 && mpindex < 4
+			&& (g_PlayerConfigsArray[mpindex].base.displayoptions & MPDISPLAYOPTION_LEFTHANDED);
+	}
+
+	return g_PlayerExtCfg[mpindex & 3].lefthanded;
+}
+
+static bool bgunIsLeftHanded(void)
+{
+	return g_Vars.currentplayerstats != NULL && bgunPlayerIsLeftHanded(g_Vars.currentplayernum);
+}
+#endif
+
 void bgun0f0a5550(s32 handnum)
 {
 	u8 *mtxallocation;
@@ -7742,7 +8379,7 @@ void bgun0f0a5550(s32 handnum)
 
 	weapondef = weaponFindById(weaponnum);
 
-	if (handnum == HAND_LEFT && weaponnum == WEAPON_REMOTEMINE) {
+	if (handnum == HAND_LEFT && WEAPONKIND(weaponnum) == WEAPON_REMOTEMINE) {
 		isdetonator = true;
 	}
 
@@ -7844,6 +8481,14 @@ void bgun0f0a5550(s32 handnum)
 	fspare1 = hand->fspare1;
 	fspare2 = hand->fspare2;
 
+#ifndef PLATFORM_N64
+	// MOD: left-handed - the gun is mirrored below: it slides towards the mirror image of the
+	// crosshair, so mirrored it follows the crosshair (manual aim), as a right-handed gun does
+	if (bgunIsLeftHanded()) {
+		fspare1 = -fspare1;
+	}
+#endif
+
 	sp274.f[0] += fspare1;
 	sp274.f[1] -= fspare2;
 
@@ -7858,6 +8503,20 @@ void bgun0f0a5550(s32 handnum)
 			|| bgunGetGunMemType() == 0) {
 		hand->visible = false;
 	}
+
+#ifndef PLATFORM_N64
+	// MOD: gun without a model - a weapon with no model file counts as loaded: it isn't drawn
+	if (hand->visible && player->gunctrl.gunmodeldef == NULL) {
+		static s32 warned = -1;
+
+		if (warned != weaponnum) {
+			warned = weaponnum;
+			sysLogPrintf(LOG_WARNING, "BGUN: weapon %d has no gun model loaded, not drawn", weaponnum);
+		}
+
+		hand->visible = false;
+	}
+#endif
 
 	if (hand->visible) {
 		modeldef = player->gunctrl.gunmodeldef;
@@ -7922,6 +8581,14 @@ void bgun0f0a5550(s32 handnum)
 
 	bgun0f0a24f0(&sp118, handnum);
 
+#ifndef PLATFORM_N64
+	// MOD: left-handed - the gun is mirrored below: aim it at the mirror image of the target, so
+	// mirrored it aims at the target
+	if (bgunIsLeftHanded()) {
+		sp118.x = -sp118.x;
+	}
+#endif
+
 	sp1a4.y = -bgun0f0a2498(sp118.x, sp118.z, sp274.f[0], sp274.f[2]);
 	sp1a4.x = bgun0f0a2498(sp118.y, sp118.z, sp274.f[1], sp274.f[2]);
 
@@ -7933,6 +8600,18 @@ void bgun0f0a5550(s32 handnum)
 	mtx4MultMtx4InPlace(&sp284, &sp234);
 	mtx4Copy(&sp234, &sp2c4);
 	mtx4SetTranslation(&sp274, &sp2c4);
+
+#ifndef PLATFORM_N64
+	// MOD: left-handed - like Counter-Strike's: the gun (and the hand, and the other hand's gun when
+	// dual wielding) mirrored across the view, in camera space, so its muzzle, flashes and casings
+	// are on its side too (bgunRender inverts its culling)
+	if (bgunIsLeftHanded()) {
+		sp2c4.m[0][0] = -sp2c4.m[0][0];
+		sp2c4.m[1][0] = -sp2c4.m[1][0];
+		sp2c4.m[2][0] = -sp2c4.m[2][0];
+		sp2c4.m[3][0] = -sp2c4.m[3][0];
+	}
+#endif
 
 	mtx4Copy(&sp2c4, &hand->cammtx);
 	mtx4Copy(&hand->posmtx, &hand->prevmtx);
@@ -7984,7 +8663,7 @@ void bgun0f0a5550(s32 handnum)
 		var8009d0dc = -1;
 		var8009d0f0[0] = var8009d0f0[1] = var8009d0f0[2] = -1;
 
-		switch (weaponnum) {
+		switch (WEAPONKIND(weaponnum)) {
 		case WEAPON_LASER:
 			bgunUpdateLaser(hand);
 			break;
@@ -8015,7 +8694,7 @@ void bgun0f0a5550(s32 handnum)
 				a0 = false;
 			}
 
-			switch (weaponnum) {
+			switch (WEAPONKIND(weaponnum)) {
 			case WEAPON_REAPER:
 				a0 = false;
 				break;
@@ -8038,7 +8717,15 @@ void bgun0f0a5550(s32 handnum)
 					a0 = false;
 				}
 
-				if (player->hands[handnum].state == HANDSTATE_ATTACK) {
+				if (player->hands[handnum].state == HANDSTATE_ATTACK
+#ifndef PLATFORM_N64
+						// MOD: mods - a remote mine's hand detonating (a special function with no animation of
+						// its own: B+Z) keeps its idle pose; it doesn't move. Not posed by its animation: that's
+						// still the last one it played, the throw's end (the hand out of view), when Classic
+						// Weapons reloads it without the reload animation
+						&& !(funcdef && (funcdef->type & 0xff) == INVENTORYFUNCTYPE_SPECIAL && hand->animmode == HANDANIMMODE_IDLE)
+#endif
+						) {
 					a0 = false;
 				}
 				break;
@@ -8085,6 +8772,31 @@ void bgun0f0a5550(s32 handnum)
 #endif
 
 			if (a0) {
+#ifndef PLATFORM_N64
+				// MOD: dual wielded functions - the idle pose the two hands share is only used
+				// by a hand in the function it was worked out in, for a gun held differently in
+				// each (an animation between them). It's worked out by whichever hand is idle
+				// first after a function change, so a hand still in the other one then (dual
+				// SuperDragons, one lobbing its last grenade as the other went back to Rapid
+				// Fire) gave both hands its pose, and kept it once it changed too: the gun
+				// stayed sideways, as in Grenade Launcher mode. Otherwise it's worked out again,
+				// for this hand (not for a function that's only held for a moment, a remote
+				// mine's detonator: its hand keeps its pose)
+				static s8 posefunc[MAX_PLAYERS];
+				const s32 pnum = g_Vars.currentplayernum;
+
+				if (player->hands[HAND_RIGHT].unk0dd4 != -1
+						&& posefunc[pnum] != hand->gset.weaponfunc
+						&& !bgunHasTempFunc(weaponnum)
+						&& (gsetGetPriToSecAnim(&hand->gset) != NULL || gsetGetSecToPriAnim(&hand->gset) != NULL)) {
+					player->hands[HAND_RIGHT].unk0dd4 = -1;
+				}
+
+				if (player->hands[HAND_RIGHT].unk0dd4 == -1) {
+					posefunc[pnum] = hand->gset.weaponfunc;
+				}
+#endif
+
 				if (player->hands[HAND_RIGHT].unk0dd4 == -1) {
 					mtx4LoadIdentity(&sp84);
 
@@ -8229,10 +8941,10 @@ void bgun0f0a5550(s32 handnum)
 #endif
 					bgun0f0a4e44(hand, weapondef, modeldef, funcdef, sp1e0, mtxallocation, weaponnum, sp1e4, sp6c, &sp234, &sp1f4);
 				}
-			} else if (weaponnum == WEAPON_GRENADE
-					|| weaponnum == WEAPON_TIMEDMINE
-					|| weaponnum == WEAPON_REMOTEMINE
-					|| weaponnum == WEAPON_PROXIMITYMINE
+			} else if (WEAPONKIND(weaponnum) == WEAPON_GRENADE
+					|| WEAPONKIND(weaponnum) == WEAPON_TIMEDMINE
+					|| WEAPONKIND(weaponnum) == WEAPON_REMOTEMINE
+					|| WEAPONKIND(weaponnum) == WEAPON_PROXIMITYMINE
 					|| weaponnum == WEAPON_NBOMB) {
 				sp6c = modelFindNodeMtxIndex(modelGetPart(modeldef, MODELPART_GUN_HOLDPOS), 0);
 
@@ -8267,16 +8979,32 @@ void bgun0f0a5550(s32 handnum)
 		hand->muzzlez = -hand->cammtx.m[3][2];
 	}
 
-	switch (weaponnum) {
+	switch (WEAPONKIND(weaponnum) == WEAPON_ROCKETLAUNCHER ? WEAPON_ROCKETLAUNCHER : weaponnum) {
 	case WEAPON_ROCKETLAUNCHER:
 		bgunUpdateRocketLauncher(hand, handnum, (struct weaponfunc_shootprojectile *)funcdef);
 		break;
 	case WEAPON_DY357MAGNUM:
 	case WEAPON_DY357LX:
+#ifdef PD_MODS
+		if (g_BgunPendingCartridges[g_Vars.currentplayernum][handnum] > 0) { // MOD: mods - (as counted since last drawn)
+#else
 		if (hand->unk0cc8_04 > 0) {
+#endif
 			bgunUpdateMagnum(hand, handnum, modeldef, (Mtxf *)mtxallocation);
 		}
 		break;
+#ifdef PD_MODS
+	default:
+		// MOD: mods - another game's revolver (its Cougar Magnum): its reload drops its cartridges
+		if (g_BgunPendingCartridges[g_Vars.currentplayernum][handnum] > 0) {
+			if (modweaponsIsRevolver(weaponnum)) {
+				bgunUpdateMagnum(hand, handnum, modeldef, (Mtxf *)mtxallocation);
+			} else {
+				g_BgunPendingCartridges[g_Vars.currentplayernum][handnum] = 0;
+			}
+		}
+		break;
+#endif
 	}
 
 	if (hand->firing && g_Vars.lvupdate240 != 0) {
@@ -8366,7 +9094,7 @@ void bgunTickMaulerCharge(void)
 					&& hand->matmot1 > 0.1f
 					&& charging
 					&& g_Vars.lvupdate240 != 0) {
-				sndStart(var80095200, SFX_MAULER_CHARGE, &hand->audiohandle, -1, -1, -1, -1, -1);
+				SNDSTART_PLAYER(var80095200, SFX_MAULER_CHARGE, &hand->audiohandle, -1, -1, -1, -1, -1);
 			}
 
 			if (hand->audiohandle) {
@@ -11329,9 +12057,30 @@ void bgunRender(Gfx **gdlptr)
 				if (i == HAND_RIGHT) {
 					renderdata.cullmode = CULLMODE_BACK;
 				} else {
+#ifdef PD_MODS
+					// MOD: mods - the mirrored left gun: its culling inverted, so its own display
+					// lists' culling (two-handed guns' set G_CULL_BACK themselves: dual wielded by
+					// Classic Weapons, they were invisible or missing polygons) is right too
+					renderdata.cullmode = CULLMODE_BACK;
+					gSPSetExtraGeometryModeEXT(renderdata.gdl++, G_INVERT_CULLING_EXT);
+#else
 					renderdata.cullmode = CULLMODE_FRONT;
+#endif
 				}
 			}
+
+#ifndef PLATFORM_N64
+			// MOD: left-handed - every gun mirrored once more (bgun0f0a5550): its culling the
+			// other way, so a mirrored left gun's is back to normal
+			if (bgunIsLeftHanded()) {
+				if (weaponHasFlag(weaponnum, WEAPONFLAG_DUALFLIP) && i != HAND_RIGHT) {
+					renderdata.cullmode = CULLMODE_BACK;
+					gSPClearExtraGeometryModeEXT(renderdata.gdl++, G_INVERT_CULLING_EXT);
+				} else {
+					gSPSetExtraGeometryModeEXT(renderdata.gdl++, G_INVERT_CULLING_EXT);
+				}
+			}
+#endif
 
 			// Slide the laser's liquid texture
 			if (PLAYERCOUNT() == 1) {
@@ -11383,7 +12132,16 @@ void bgunRender(Gfx **gdlptr)
 
 			if (weaponHasFlag(weaponnum, WEAPONFLAG_DUALFLIP)) {
 				gSPClearGeometryMode(gdl++, G_CULL_BOTH);
+#ifdef PD_MODS
+				gSPClearExtraGeometryModeEXT(gdl++, G_INVERT_CULLING_EXT); // MOD: mods (as above)
+#endif
 			}
+
+#ifndef PLATFORM_N64
+			if (bgunIsLeftHanded()) {
+				gSPClearExtraGeometryModeEXT(gdl++, G_INVERT_CULLING_EXT); // MOD: left-handed (as above)
+			}
+#endif
 
 			mtxF2LBulk(hand->gunmodel.matrices, hand->gunmodel.definition->nummatrices);
 			mtx00016784();
@@ -11437,14 +12195,14 @@ void bgunPlayPropHitSound(struct gset *gset, struct prop *prop, s32 texturenum)
 		return;
 	}
 
-	if (gset->weaponnum == WEAPON_REMOTEMINE
-			|| gset->weaponnum == WEAPON_PROXIMITYMINE
-			|| gset->weaponnum == WEAPON_TIMEDMINE
+	if (WEAPONKIND(gset->weaponnum) == WEAPON_REMOTEMINE
+			|| WEAPONKIND(gset->weaponnum) == WEAPON_PROXIMITYMINE
+			|| WEAPONKIND(gset->weaponnum) == WEAPON_TIMEDMINE
 			|| gset->weaponnum == WEAPON_COMMSRIDER
 			|| gset->weaponnum == WEAPON_TRACERBUG
 			|| gset->weaponnum == WEAPON_TARGETAMPLIFIER
 			|| gset->weaponnum == WEAPON_ECMMINE) {
-		psCreate(NULL, prop, SFX_80AA, -1, -1, 0, 0, PSTYPE_NONE, NULL, -1, NULL, -1, -1, -1, -1);
+		psCreate(NULL, prop, THROWNSOUND(modweaponsGetLandingProp(), SFX_80AA), -1, -1, 0, 0, PSTYPE_NONE, NULL, -1, NULL, -1, -1, -1, -1); // MOD: mods - another game's mine: its sound
 		return;
 	}
 
@@ -11458,10 +12216,10 @@ void bgunPlayPropHitSound(struct gset *gset, struct prop *prop, s32 texturenum)
 			s32 vol;
 			s32 pan;
 
-			if (chrGetShield(chr) > 0) {
+			if (chrGetShield(chr) > 0 && !CHRARMOUR(chr)) { // MOD: mods - (another game's armour: flesh)
 				soundnum = SFX_SHIELD_DAMAGE;
-			} else if (gset->weaponnum == WEAPON_COMBATKNIFE
-					|| gset->weaponnum == WEAPON_COMBATKNIFE // duplicate
+			} else if (WEAPONKIND(gset->weaponnum) == WEAPON_COMBATKNIFE
+					|| WEAPONKIND(gset->weaponnum) == WEAPON_COMBATKNIFE // duplicate
 					|| gset->weaponnum == WEAPON_BOLT) {
 				soundnum = SFX_05F6;
 				overridden = true;
@@ -11503,7 +12261,7 @@ void bgunPlayPropHitSound(struct gset *gset, struct prop *prop, s32 texturenum)
 
 			if (texturenum == 10000) {
 				soundnum = SFX_SHIELD_DAMAGE;
-			} else if (gset->weaponnum == WEAPON_LASER) {
+			} else if (WEAPONKIND(gset->weaponnum) == WEAPON_LASER) {
 				if (gset->weaponfunc == FUNC_PRIMARY || ((gset->unk063a % 4) == 0 && (rngRandom() % 2))) {
 					if ((rngRandom() % 2) == 0) {
 						soundnum = SFX_CLOAK_ON;
@@ -11514,7 +12272,7 @@ void bgunPlayPropHitSound(struct gset *gset, struct prop *prop, s32 texturenum)
 
 				overridden = true;
 			} else {
-				if (gset->weaponnum == WEAPON_COMBATKNIFE || gset->weaponnum == WEAPON_BOLT) {
+				if (WEAPONKIND(gset->weaponnum) == WEAPON_COMBATKNIFE || gset->weaponnum == WEAPON_BOLT) {
 					soundnum = SFX_HIT_METAL_8079;
 					overridden = true;
 				} else {
@@ -11582,14 +12340,14 @@ void bgunPlayPropHitSound(struct gset *gset, struct prop *prop, s32 texturenum)
 		return;
 	}
 
-	if (gset->weaponnum == WEAPON_REMOTEMINE
-			|| gset->weaponnum == WEAPON_PROXIMITYMINE
-			|| gset->weaponnum == WEAPON_TIMEDMINE
+	if (WEAPONKIND(gset->weaponnum) == WEAPON_REMOTEMINE
+			|| WEAPONKIND(gset->weaponnum) == WEAPON_PROXIMITYMINE
+			|| WEAPONKIND(gset->weaponnum) == WEAPON_TIMEDMINE
 			|| gset->weaponnum == WEAPON_COMMSRIDER
 			|| gset->weaponnum == WEAPON_TRACERBUG
 			|| gset->weaponnum == WEAPON_TARGETAMPLIFIER
 			|| gset->weaponnum == WEAPON_ECMMINE) {
-		psCreate(NULL, prop, SFX_80AA, -1, -1, 0, 0, PSTYPE_NONE, NULL, -1, NULL, -1, -1, -1, -1);
+		psCreate(NULL, prop, THROWNSOUND(modweaponsGetLandingProp(), SFX_80AA), -1, -1, 0, 0, PSTYPE_NONE, NULL, -1, NULL, -1, -1, -1, -1); // MOD: mods - another game's mine: its sound
 		return;
 	}
 
@@ -11601,11 +12359,11 @@ void bgunPlayPropHitSound(struct gset *gset, struct prop *prop, s32 texturenum)
 			s16 soundnum;
 			bool overridden = false;
 
-			if (chrGetShield(chr) > 0) {
+			if (chrGetShield(chr) > 0 && !CHRARMOUR(chr)) { // MOD: mods - (armour: no shield sound)
 				sndStart(var80095200, SFX_SHIELD_DAMAGE, handle, -1, -1, -1, -1, -1);
 				soundnum = SFX_SHIELD_DAMAGE;
-			} else if (gset->weaponnum == WEAPON_COMBATKNIFE
-					|| gset->weaponnum == WEAPON_COMBATKNIFE // duplicate
+			} else if (WEAPONKIND(gset->weaponnum) == WEAPON_COMBATKNIFE
+					|| WEAPONKIND(gset->weaponnum) == WEAPON_COMBATKNIFE // duplicate
 					|| gset->weaponnum == WEAPON_BOLT) {
 				sndStart(var80095200, SFX_05F6, handle, -1, -1, -1, -1, -1);
 				soundnum = SFX_05F6;
@@ -11641,7 +12399,7 @@ void bgunPlayPropHitSound(struct gset *gset, struct prop *prop, s32 texturenum)
 			if (texturenum == 10000) {
 				sndStart(var80095200, SFX_SHIELD_DAMAGE, handle, -1, -1, -1, -1, -1);
 				soundnum = SFX_SHIELD_DAMAGE;
-			} else if (gset->weaponnum == WEAPON_LASER) {
+			} else if (WEAPONKIND(gset->weaponnum) == WEAPON_LASER) {
 				if (gset->weaponfunc == FUNC_PRIMARY || (gset->unk063a % 8) == 0) {
 					if ((rngRandom() % 2) == 0) {
 						soundnum = SFX_CLOAK_ON;
@@ -11653,7 +12411,7 @@ void bgunPlayPropHitSound(struct gset *gset, struct prop *prop, s32 texturenum)
 					overridden = true;
 				}
 			} else {
-				if (gset->weaponnum == WEAPON_COMBATKNIFE || gset->weaponnum == WEAPON_BOLT) {
+				if (WEAPONKIND(gset->weaponnum) == WEAPON_COMBATKNIFE || gset->weaponnum == WEAPON_BOLT) {
 					soundnum = SFX_HIT_METAL_8079;
 					sndStart(var80095200, soundnum, handle, -1, -1, -1, -1, -1);
 					overridden = true;
@@ -11742,7 +12500,7 @@ void bgunPlayBgHitSound(struct gset *gset, struct coord *hitpos, s32 texturenum,
 		soundnum = -1;
 		overridden = false;
 
-		if (gset->weaponnum == WEAPON_LASER) {
+		if (WEAPONKIND(gset->weaponnum) == WEAPON_LASER) {
 			playdefault = false;
 
 			if (gset->weaponfunc == FUNC_PRIMARY || ((gset->unk063a % 4) == 0 && (rngRandom() % 2))) {
@@ -11752,20 +12510,20 @@ void bgunPlayBgHitSound(struct gset *gset, struct coord *hitpos, s32 texturenum,
 				sndStart(var80095200, soundnum, handle, -1, -1, -1, -1, -1);
 				overridden = true;
 			}
-		} else if (gset->weaponnum == WEAPON_COMBATKNIFE || gset->weaponnum == WEAPON_BOLT) {
+		} else if (WEAPONKIND(gset->weaponnum) == WEAPON_COMBATKNIFE || gset->weaponnum == WEAPON_BOLT) {
 			// Knives and bolts make a metal sound
 			soundnum = SFX_HIT_METAL_8079;
 			sndStart(var80095200, soundnum, handle, -1, -1, -1, -1, -1);
 			overridden = true;
-		} else if (gset->weaponnum == WEAPON_REMOTEMINE
-				|| gset->weaponnum == WEAPON_PROXIMITYMINE
-				|| gset->weaponnum == WEAPON_TIMEDMINE
+		} else if (WEAPONKIND(gset->weaponnum) == WEAPON_REMOTEMINE
+				|| WEAPONKIND(gset->weaponnum) == WEAPON_PROXIMITYMINE
+				|| WEAPONKIND(gset->weaponnum) == WEAPON_TIMEDMINE
 				|| gset->weaponnum == WEAPON_COMMSRIDER
 				|| gset->weaponnum == WEAPON_TRACERBUG
 				|| gset->weaponnum == WEAPON_TARGETAMPLIFIER
 				|| gset->weaponnum == WEAPON_ECMMINE) {
 			// Mine landing/activation sound
-			soundnum = SFX_80AA;
+			soundnum = THROWNSOUND(modweaponsGetLandingProp(), SFX_80AA); // MOD: mods - another game's mine: its sound
 			sndStart(var80095200, soundnum, handle, -1, -1, -1, -1, -1);
 			overridden = true;
 		} else {
@@ -11838,7 +12596,7 @@ void bgunPlayBgHitSound(struct gset *gset, struct coord *hitpos, s32 texturenum,
 	if (handle) {
 		overridden = false;
 
-		if (gset->weaponnum == WEAPON_LASER) {
+		if (WEAPONKIND(gset->weaponnum) == WEAPON_LASER) {
 			if (gset->weaponfunc == FUNC_PRIMARY || (gset->unk063a % 8) == 0) {
 				// Laser sounds
 				s16 sounds[] = {SFX_CLOAK_ON, SFX_CLOAK_OFF};
@@ -11846,20 +12604,20 @@ void bgunPlayBgHitSound(struct gset *gset, struct coord *hitpos, s32 texturenum,
 				sndStart(var80095200, soundnum, handle, -1, -1, -1, -1, -1);
 				overridden = true;
 			}
-		} else if (gset->weaponnum == WEAPON_COMBATKNIFE || gset->weaponnum == WEAPON_BOLT) {
+		} else if (WEAPONKIND(gset->weaponnum) == WEAPON_COMBATKNIFE || gset->weaponnum == WEAPON_BOLT) {
 			// Knives and bolts make a metal sound
 			soundnum = SFX_HIT_METAL_8079;
 			sndStart(var80095200, soundnum, handle, -1, -1, -1, -1, -1);
 			overridden = true;
-		} else if (gset->weaponnum == WEAPON_REMOTEMINE
-				|| gset->weaponnum == WEAPON_PROXIMITYMINE
-				|| gset->weaponnum == WEAPON_TIMEDMINE
+		} else if (WEAPONKIND(gset->weaponnum) == WEAPON_REMOTEMINE
+				|| WEAPONKIND(gset->weaponnum) == WEAPON_PROXIMITYMINE
+				|| WEAPONKIND(gset->weaponnum) == WEAPON_TIMEDMINE
 				|| gset->weaponnum == WEAPON_COMMSRIDER
 				|| gset->weaponnum == WEAPON_TRACERBUG
 				|| gset->weaponnum == WEAPON_TARGETAMPLIFIER
 				|| gset->weaponnum == WEAPON_ECMMINE) {
 			// Mine landing/activation sound
-			sndStart(var80095200, SFX_80AA, handle, -1, -1, -1, -1, -1);
+			sndStart(var80095200, THROWNSOUND(modweaponsGetLandingProp(), SFX_80AA), handle, -1, -1, -1, -1, -1); // MOD: mods - another game's mine: its sound
 			overridden = true;
 		} else {
 			// Ricochet sounds
@@ -11925,9 +12683,6 @@ void bgunSetTriggerOn(s32 handnum, bool on)
 	}
 }
 
-#define SETFUNCPRI() g_PlayerConfigsArray[g_Vars.currentplayerstats->mpindex].gunfuncs[(g_Vars.currentplayer->gunctrl.weaponnum - 1) >> 3] &= ~(1 << ((g_Vars.currentplayer->gunctrl.weaponnum - 1) & 7))
-#define SETFUNCSEC() g_PlayerConfigsArray[g_Vars.currentplayerstats->mpindex].gunfuncs[(g_Vars.currentplayer->gunctrl.weaponnum - 1) >> 3] |= 1 << ((g_Vars.currentplayer->gunctrl.weaponnum - 1) & 7)
-
 /**
  * This is called once B has been held for 25 ticks, or earlier if pressing B+Z.
  *
@@ -11942,10 +12697,37 @@ void bgunSetTriggerOn(s32 handnum, bool on)
 s32 bgunConsiderToggleGunFunction(s32 usedowntime, bool trigpressed, bool fromactivemenu, bool fromdedicatedbutton)
 {
 #ifndef PLATFORM_N64
-	const bool extcontrols = PLAYER_EXTCFG().extcontrols;
+	const bool extcontrols = PLAYER_EXTCFG().extcontrols || optionsKeyboardInUse(g_Vars.currentplayerstats->mpindex); // (MOD: auto ext controls)
 	bool docontinue;
 #endif
-	switch (bgunGetWeaponNum(HAND_RIGHT)) {
+#ifndef PLATFORM_N64
+	// MOD: mods - a weapon with one function (GoldenEye X's mines and others): B doesn't
+	// switch to a second one it hasn't got (out of mines it showed as chosen)
+	{
+		struct gset onegset = g_Vars.currentplayer->hands[HAND_RIGHT].gset;
+
+		onegset.weaponnum = bgunGetWeaponNum(HAND_RIGHT);
+
+		if (VALIDWEAPON() && !bgunHasFunction(&onegset, FUNC_SECONDARY)) {
+			static s32 logged = -1;
+
+			if (FUNCISSEC()) {
+				SETFUNCPRI();
+			}
+
+			g_Vars.currentplayer->gunctrl.invertgunfunc = false;
+
+			if (logged != onegset.weaponnum) {
+				logged = onegset.weaponnum;
+				sysLogPrintf(LOG_NOTE, "GUN: weapon %d has no second function: B left it on its first", onegset.weaponnum);
+			}
+
+			return USETIMER_STOP;
+		}
+	}
+#endif
+
+	switch (WEAPONKIND(bgunGetWeaponNum(HAND_RIGHT))) {
 	case WEAPON_SNIPERRIFLE:
 		if (extcontrols && usedowntime < 0) {
 			return USETIMER_CONTINUE;
@@ -12037,9 +12819,19 @@ s32 bgunConsiderToggleGunFunction(s32 usedowntime, bool trigpressed, bool fromac
 
 		return USETIMER_CONTINUE;
 	default:
+
 		if (trigpressed) {
 			g_Vars.currentplayer->gunctrl.invertgunfunc = true;
 		} else {
+#ifndef PLATFORM_N64
+			// MOD: dual wielded functions - not to one whose ammo is all gone in both hands
+			if (VALIDWEAPON() && g_Vars.currentplayer->gunctrl.dualwielding
+					&& !bgunDualFuncHasAmmo(FUNCISSEC() ? FUNC_PRIMARY : FUNC_SECONDARY)
+					&& bgunDualFuncHasAmmo(FUNCISSEC() ? FUNC_SECONDARY : FUNC_PRIMARY)) {
+				return USETIMER_STOP;
+			}
+#endif
+
 			if (VALIDWEAPON()) {
 				if (!FUNCISSEC()) {
 					SETFUNCSEC();
@@ -12056,12 +12848,12 @@ s32 bgunConsiderToggleGunFunction(s32 usedowntime, bool trigpressed, bool fromac
 void bgun0f0a8c50(void)
 {
 #ifndef PLATFORM_N64
-	switch (bgunGetWeaponNum(HAND_RIGHT)) {
+	switch (WEAPONKIND(bgunGetWeaponNum(HAND_RIGHT))) { // MOD: mods - and another game's
 	case WEAPON_RCP120:
 	case WEAPON_LAPTOPGUN:
 	case WEAPON_DRAGON:
 	case WEAPON_REMOTEMINE:
-		if (PLAYER_EXTCFG().extcontrols) {
+		if (PLAYER_EXTCFG().extcontrols || optionsKeyboardInUse(g_Vars.currentplayerstats->mpindex)) { // (MOD: auto ext controls)
 			return;
 		}
 		break;
@@ -12072,10 +12864,56 @@ void bgun0f0a8c50(void)
 	}
 }
 
+#ifndef PLATFORM_N64
+// MOD: combat simulator extras - a function switched off (No Disarm's fist disarm, the alt fires)
+// is never the one used, chosen (B) or held for the moment (B and Z): the other
+static bool bgunIsUsingSecondaryFunctionChosen(void);
+
+bool bgunIsUsingSecondaryFunction(void)
+{
+	const s32 weaponnum = g_Vars.currentplayer->gunctrl.weaponnum;
+	const bool sec = bgunIsUsingSecondaryFunctionChosen();
+
+	if (sec && mppresetsFuncDisabled(weaponnum, FUNC_SECONDARY)) {
+		return false;
+	}
+
+	if (!sec && mppresetsFuncDisabled(weaponnum, FUNC_PRIMARY) && !mppresetsFuncDisabled(weaponnum, FUNC_SECONDARY)) {
+		return true;
+	}
+
+	return sec;
+}
+
+#define bgunIsUsingSecondaryFunction bgunIsUsingSecondaryFunctionChosen
+#endif
 bool bgunIsUsingSecondaryFunction(void)
 {
 	struct player *player = g_Vars.currentplayer;
 	s32 weaponnum = player->gunctrl.weaponnum;
+
+#ifdef PD_MODS
+	if (modweaponOwnFuncs(weaponnum)) {
+		// MOD: mods - its chosen function, and the temporary one (a remote mine's detonator)
+		const s32 sec = modweaponGetFuncSec(g_Vars.currentplayerstats->mpindex, weaponnum);
+		return player->gunctrl.invertgunfunc == true ? !sec : sec;
+	}
+#endif
+
+#ifndef PLATFORM_N64
+	// MOD: dual wielded functions - the remote mine's detonator is only ever a temporary
+	// function (B), never the chosen one: the chosen one a build saved as Detonate (its
+	// mines all thrown, taken for a gun dual wielded) is cleared
+	if (weaponnum == WEAPON_REMOTEMINE) {
+		g_PlayerConfigsArray[g_Vars.currentplayerstats->mpindex].gunfuncs[(WEAPON_REMOTEMINE - 1) >> 3] &= ~(1 << ((WEAPON_REMOTEMINE - 1) & 7));
+	}
+
+	// (the same for the Laptop Gun's and Dragon's deploy: a profile saved with it chosen (dual
+	// wielded, an earlier build) deployed on the trigger)
+	if (weaponnum == WEAPON_LAPTOPGUN || weaponnum == WEAPON_DRAGON) {
+		g_PlayerConfigsArray[g_Vars.currentplayerstats->mpindex].gunfuncs[(weaponnum - 1) >> 3] &= ~(1 << ((weaponnum - 1) & 7));
+	}
+#endif
 
 	if (weaponnum >= WEAPON_UNARMED && weaponnum <= WEAPON_COMBATBOOST) {
 		s32 index = (weaponnum - 1) >> 3;
@@ -12096,6 +12934,9 @@ bool bgunIsUsingSecondaryFunction(void)
 
 	return false;
 }
+#ifndef PLATFORM_N64
+#undef bgunIsUsingSecondaryFunction
+#endif
 
 /**
  * Tick gun-related things during first-person gameplay.
@@ -12138,7 +12979,7 @@ void bgunTickGameplay(bool triggeron)
 		s32 weaponnum = invGetWeaponNumByIndex(i);
 		s32 equippedweaponnum;
 
-		switch (weaponnum) {
+		switch (WEAPONKIND(weaponnum)) {
 		case WEAPON_COMBATKNIFE:
 		case WEAPON_GRENADE:
 		case WEAPON_NBOMB:
@@ -12184,7 +13025,7 @@ void bgunTickGameplay(bool triggeron)
 
 		if (player->hands[HAND_LEFT].inuse
 				&& player->hands[HAND_RIGHT].inuse
-				&& player->gunctrl.weaponnum != WEAPON_REMOTEMINE) {
+				&& WEAPONKIND(player->gunctrl.weaponnum) != WEAPON_REMOTEMINE) {
 			if (player->playertrigtime240 > TICKS(80)) {
 				gunsfiring[player->curguntofire] = 1;
 
@@ -12207,7 +13048,7 @@ void bgunTickGameplay(bool triggeron)
 				player->curguntofire = 1 - player->curguntofire;
 			}
 
-			if (player->gunctrl.weaponnum == WEAPON_REMOTEMINE) {
+			if (WEAPONKIND(player->gunctrl.weaponnum) == WEAPON_REMOTEMINE) {
 				player->curguntofire = 0;
 			}
 
@@ -12217,6 +13058,32 @@ void bgunTickGameplay(bool triggeron)
 	} else {
 		player->playertrigtime240 = 0;
 	}
+
+#ifndef PLATFORM_N64
+	// MOD: dual wielded deploys - the left one only (the right one kept, deployed once it's alone,
+	// with the trigger pressed again)
+	// (and not while the left one's still on its way out)
+	// (and only for that weapon: switched to another one (dual SuperDragons once the Dragons
+	// were gone), it's free at once: they were left unable to fire)
+	if ((!player->playertriggeron && !player->gunctrl.throwing && !player->hands[HAND_LEFT].inuse)
+			|| (player->gunctrl.weaponnum != g_BgunDualDeployHold[g_Vars.currentplayernum] && !player->gunctrl.throwing)) {
+		g_BgunDualDeployHold[g_Vars.currentplayernum] = 0;
+	}
+
+	if (g_BgunDualDeployHold[g_Vars.currentplayernum]) {
+		gunsfiring[HAND_LEFT] = false;
+		gunsfiring[HAND_RIGHT] = false;
+		player->hands[HAND_RIGHT].activatesecondary = false;
+	} else if (bgunDualDeploy()) {
+		gunsfiring[HAND_LEFT] = gunsfiring[HAND_LEFT] || gunsfiring[HAND_RIGHT];
+		gunsfiring[HAND_RIGHT] = false;
+
+		if (player->hands[HAND_RIGHT].activatesecondary) {
+			player->hands[HAND_RIGHT].activatesecondary = false;
+			player->hands[HAND_LEFT].activatesecondary = true;
+		}
+	}
+#endif
 
 	bgunSetTriggerOn(HAND_RIGHT, gunsfiring[0]);
 	bgunSetTriggerOn(HAND_LEFT, gunsfiring[1]);
@@ -12250,6 +13117,10 @@ void bgunTickGameplay(bool triggeron)
 
 	bgunDecreaseNoiseRadius();
 
+#ifndef PLATFORM_N64
+	g_PropShadeOwnGun = true; // MOD: split-screen night vision - the gun's own shade
+#endif
+
 	if (player->resetshadecol) {
 		propCalculateShadeColour(g_Vars.currentplayer->prop, player->gunshadecol, player->floorcol);
 		player->resetshadecol = 0;
@@ -12258,6 +13129,10 @@ void bgunTickGameplay(bool triggeron)
 		propCalculateShadeColour(g_Vars.currentplayer->prop, shadecol, player->floorcol);
 		colourTween(player->gunshadecol, shadecol);
 	}
+
+#ifndef PLATFORM_N64
+	g_PropShadeOwnGun = false;
+#endif
 
 	invIncrementHeldTime(bgunGetWeaponNum(HAND_RIGHT), bgunGetWeaponNum(HAND_LEFT));
 }
@@ -12401,6 +13276,14 @@ void bgunSetAmmoQuantity(s32 ammotype, s32 quantity)
 	if (funcnum != -1 && weaponHasAmmoFlag(weaponnum, funcnum, AMMOFLAG_NORESERVE)) {
 		// For cloak and combat boost, ammo cannot be held outside of the weapon.
 		// So just add it to the loaded clip.
+#ifdef PD_MODS
+		// MOD: mods - another game's ammo held only in its weapon (the watch laser's batteries):
+		// the quantity is the new total (bgunGetReservedAmmoCount counts what's loaded), not more
+		// of it, which doubled what was loaded at each pickup (a full watch laser in a few crates)
+		if (modweaponsAmmoIsMod(ammotype)) {
+			player->hands[0].loadedammo[funcnum] = quantity;
+		} else
+#endif
 		player->hands[0].loadedammo[funcnum] += quantity;
 
 		if (player->hands[0].loadedammo[funcnum] > player->hands[0].clipsizes[funcnum]) {
@@ -12472,6 +13355,12 @@ s32 bgunGetCapacityByAmmotype(s32 ammotype)
 
 bool bgunAmmotypeAllowsUnlimitedAmmo(u32 ammotype)
 {
+#ifdef PD_MODS
+	if (modweaponsAmmoIsMod(ammotype)) {
+		return true; // MOD: mods - another game's ammo type of its own
+	}
+#endif
+
 	switch (ammotype) {
 	case AMMOTYPE_REMOTE_MINE:
 		if (g_Vars.stagenum == STAGE_CHICAGO) {
@@ -12586,6 +13475,10 @@ Gfx *bgunDrawHudString(Gfx *gdl, char *text, s32 x, bool halign, s32 y, s32 vali
 
 #if VERSION >= VERSION_JPN_FINAL
 	textMeasure(&textheight, &textwidth, text, g_CharsNumeric, g_FontNumeric, -1);
+#elif defined(JPNLAYOUT)
+	// MOD: languages - Japanese: the JPN version's (its text code's line height 0 is 13 rows,
+	// a line too many for the number's "\n": the ammo counters went a line up)
+	textMeasure(&textheight, &textwidth, text, g_CharsNumeric, g_FontNumeric, JPNSEL(-1, 0));
 #else
 	textMeasure(&textheight, &textwidth, text, g_CharsNumeric, g_FontNumeric, 0);
 #endif
@@ -13019,6 +13912,8 @@ Gfx *bgunDrawHud(Gfx *gdl)
 #ifndef PLATFORM_N64
 	if (playercount < 2 || (playercount == 2 && optionsGetScreenSplit() == SCREENSPLIT_HORIZONTAL)) {
 		gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, g_HudAlignModeR);
+	} else {
+		gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, hudAlignModeForView(true)); // MOD: split-screen hud aspect
 	}
 #endif
 
@@ -13028,13 +13923,13 @@ Gfx *bgunDrawHud(Gfx *gdl)
 		clipheight = 47;
 
 		if (playercount == 2) {
-			if (IS4MB() || (optionsGetScreenSplit() != SCREENSPLIT_VERTICAL && playernum == 0)) {
+			if (IS4MB() || HUD_SPLIT_INNER || (optionsGetScreenSplit() != SCREENSPLIT_VERTICAL && playernum == 0)) { // (MOD: split-screen hud aspect)
 				bottom += 10;
 			} else {
 				bottom += 2;
 			}
 		} else if (playercount >= 3) {
-			if (playernum < 2) {
+			if (playernum < 2 || HUD_SPLIT_INNER) { // (MOD: split-screen hud aspect)
 				bottom += 10;
 			} else {
 				bottom += 2;
@@ -13059,9 +13954,9 @@ Gfx *bgunDrawHud(Gfx *gdl)
 
 	xpos = (viGetViewLeft() + viGetViewWidth()) / g_ScaleX - barwidth - 24;
 
-	if (playercount == 2 && (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL || IS4MB()) && playernum == 0) {
+	if (playercount == 2 && (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL || IS4MB()) && (playernum == 0 || HUD_SPLIT_INNER)) { // (MOD: split-screen hud aspect)
 		xpos += 15;
-	} else if (playercount >= 3 && (playernum % 2) == 0) {
+	} else if (playercount >= 3 && ((playernum % 2) == 0 || HUD_SPLIT_INNER)) {
 		xpos += 15;
 	}
 
@@ -13138,7 +14033,7 @@ Gfx *bgunDrawHud(Gfx *gdl)
 #if VERSION == VERSION_JPN_FINAL
 			y = bottom - textheight - 10;
 #else
-			y = bottom - textheight - 15;
+			y = bottom - textheight - JPNSEL(10, 15); // MOD: languages - Japanese: the JPN version's
 #endif
 
 			if (ctrl->guntypetimer > 192) {
@@ -13213,7 +14108,7 @@ Gfx *bgunDrawHud(Gfx *gdl)
 #if VERSION == VERSION_JPN_FINAL
 				y = bottom - textheight + 3;
 #else
-				y = bottom - textheight - 1;
+				y = bottom - textheight + JPNSEL(3, -1); // MOD: languages - Japanese: the JPN version's
 #endif
 
 				if (ctrl->fnstrtimer > 192) {
@@ -13268,28 +14163,39 @@ Gfx *bgunDrawHud(Gfx *gdl)
 	// Left hand - mag
 	if (lefthand->inuse
 			&& weapon->ammos[ammoindex] != NULL
-			&& lefthand->gset.weaponnum != WEAPON_REMOTEMINE) {
+			&& WEAPONKIND(lefthand->gset.weaponnum) != WEAPON_REMOTEMINE) {
 		xpos = viGetViewLeft() / g_ScaleX + 24;
 
-		if (playercount == 2 && (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL || IS4MB()) && playernum == 1) {
+		if (playercount == 2 && (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL || IS4MB()) && (playernum == 1 || HUD_SPLIT_INNER)) { // (MOD: split-screen hud aspect)
 			xpos -= 14;
-		} else if (playercount >= 3 && (playernum & 1) == 1) {
+		} else if (playercount >= 3 && ((playernum & 1) == 1 || HUD_SPLIT_INNER)) {
 			xpos -= 14;
 		}
 
 #ifndef PLATFORM_N64
 		if (playercount < 2 || (playercount == 2 && optionsGetScreenSplit() == SCREENSPLIT_HORIZONTAL)) {
 			gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, g_HudAlignModeL);
+		} else {
+			gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, hudAlignModeForView(false)); // MOD: split-screen hud aspect
 		}
 #endif
 
 		if (lefthand->clipsizes[ammoindex] > 0 && (weapon->ammos[ammoindex]->flags & AMMOFLAG_EQUIPPEDISRESERVE) == 0) {
+			s32 lbottom = bottom;
+
+#ifndef PLATFORM_N64
+			// MOD: name banner - above the banner's box
+			if (lbottom - reserveheight - 3 > nameBannerLeftAmmoLimit()) {
+				lbottom = nameBannerLeftAmmoLimit() + reserveheight + 3;
+			}
+#endif
+
 			gdl = bgunDrawHudGauge(gdl,
-					xpos, bottom - reserveheight - clipheight - 3, xpos + barwidth, bottom - reserveheight - 3,
+					xpos, lbottom - reserveheight - clipheight - 3, xpos + barwidth, lbottom - reserveheight - 3,
 					&lefthand->abmag, lefthand->loadedammo[ammoindex], lefthand->clipsizes[ammoindex],
 					0x00300080, 0x00ff0040, false);
 			gdl = bgunDrawHudInteger(gdl, lefthand->loadedammo[ammoindex], xpos + barwidth + 2, true,
-					bottom - reserveheight - 8, 0, 0x00ff00a0);
+					lbottom - reserveheight - 8, 0, 0x00ff00a0);
 		}
 	}
 
@@ -13311,15 +14217,17 @@ Gfx *bgunDrawHud(Gfx *gdl)
 		xpos = viGetViewLeft() + viGetViewWidth() / g_ScaleX - barwidth - 24;
 #endif
 
-		if (playercount == 2 && (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL || IS4MB()) && playernum == 0) {
+		if (playercount == 2 && (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL || IS4MB()) && (playernum == 0 || HUD_SPLIT_INNER)) { // (MOD: split-screen hud aspect)
 			xpos += 15;
-		} else if (playercount >= 3 && (playernum % 2) == 0) {
+		} else if (playercount >= 3 && ((playernum % 2) == 0 || HUD_SPLIT_INNER)) {
 			xpos += 15;
 		}
 
 #ifndef PLATFORM_N64
 		if (playercount < 2 || (playercount == 2 && optionsGetScreenSplit() == SCREENSPLIT_HORIZONTAL)) {
 			gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, g_HudAlignModeR);
+		} else {
+			gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, hudAlignModeForView(true)); // MOD: split-screen hud aspect
 		}
 #endif
 
@@ -13502,7 +14410,7 @@ void bgun0f0abd30(s32 handnum)
 
 			hand->clipsizes[i] = weapon->ammos[i]->clipsize;
 
-			if (handnum == HAND_LEFT && hand->gset.weaponnum == WEAPON_REMOTEMINE) {
+			if (handnum == HAND_LEFT && WEAPONKIND(hand->gset.weaponnum) == WEAPON_REMOTEMINE) {
 				hand->clipsizes[i] = 0;
 			}
 

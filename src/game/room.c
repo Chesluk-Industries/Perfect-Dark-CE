@@ -5,6 +5,12 @@
 #include "lib/mtx.h"
 #include "data.h"
 #include "types.h"
+#ifndef PLATFORM_N64
+#include "system.h" // MOD: room matrices - the log
+#endif
+#ifdef PD_MODS
+#include "modaio.h" // MOD: All in One
+#endif
 
 /**
  * Room matrices
@@ -92,6 +98,20 @@ s32 roomAllocateMtx(void)
 		}
 	}
 
+#ifndef PLATFORM_N64
+	{
+		// MOD: room matrices - none free (there's one for every room in view, so this
+		// shouldn't happen): the first slot is taken, as the original did, from whatever
+		// room has it (drawn in the wrong place this frame)
+		static s32 logged = 0;
+
+		if (logged < 5) {
+			logged++;
+			sysLogPrintf(LOG_WARNING, "ROOMS: out of room matrices (%d): one taken from a room in use", g_RoomMtxNumSlots);
+		}
+	}
+#endif
+
 	return 0;
 }
 
@@ -117,6 +137,9 @@ void roomPopulateMtx(Mtxf *mtx, s32 roomnum)
 			|| ((stagenum == g_Stages[STAGEINDEX_DEFECTION].id
 					|| stagenum == g_Stages[STAGEINDEX_EXTRACTION].id
 					|| stagenum == g_Stages[STAGEINDEX_MBR].id) && roomnum == 0x01)
+#ifdef PD_MODS
+			|| (modaioIsSuburb(stagenum) && roomnum == 0x01) // MOD: All in One - Suburb's sky
+#endif
 			|| (stagenum == g_Stages[STAGEINDEX_ATTACKSHIP].id && roomnum == 0x71)) {
 		mtx->m[3][0] = g_BgRooms[roomnum].pos.x;
 		mtx->m[3][1] = g_BgRooms[roomnum].pos.y;

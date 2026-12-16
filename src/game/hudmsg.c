@@ -6,6 +6,7 @@
 #include "game/player.h"
 #include "game/savebuffer.h"
 #include "game/hudmsg.h"
+#include "video.h" // MOD: split-screen hud aspect
 #include "game/menugfx.h"
 #include "game/playermgr.h"
 #include "game/game_1531a0.h"
@@ -22,6 +23,9 @@
 #include "lib/vi.h"
 #include "data.h"
 #include "types.h"
+#ifndef PLATFORM_N64
+#include "mpextras.h" // MOD: combat simulator extras
+#endif
 #include "string.h"
 
 u32 g_NextHudMessageId;
@@ -154,13 +158,13 @@ Gfx *hudmsgRenderMissionTimer(Gfx *gdl, u32 alpha)
 	}
 
 	if (playercount == 2) {
-		if (IS4MB() || (optionsGetScreenSplit() != SCREENSPLIT_VERTICAL && playernum == 0)) {
+		if (IS4MB() || HUD_SPLIT_INNER || (optionsGetScreenSplit() != SCREENSPLIT_VERTICAL && playernum == 0)) { // (MOD: split-screen hud aspect)
 			timery += 10;
 		} else {
 			timery += 2;
 		}
 	} else if (playercount >= 3) {
-		if (playernum < 2) {
+		if (playernum < 2 || HUD_SPLIT_INNER) { // (MOD: split-screen hud aspect)
 			timery += 10;
 		} else {
 			timery += 2;
@@ -174,9 +178,9 @@ Gfx *hudmsgRenderMissionTimer(Gfx *gdl, u32 alpha)
 	// If this is a second player with their viewport on the right side of the
 	// screen, move the timer left a bit as the safe zone doesn't need to be
 	// considered.
-	if (playercount == 2 && (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL || IS4MB()) && playernum == 1) {
+	if (playercount == 2 && (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL || IS4MB()) && (playernum == 1 || HUD_SPLIT_INNER)) { // (MOD: split-screen hud aspect)
 		viewleft -= 14;
-	} else if (playercount >= 3 && (playernum & 1) == 1) {
+	} else if (playercount >= 3 && ((playernum & 1) == 1 || HUD_SPLIT_INNER)) {
 		viewleft -= 14;
 	}
 
@@ -192,6 +196,8 @@ Gfx *hudmsgRenderMissionTimer(Gfx *gdl, u32 alpha)
 #ifndef PLATFORM_N64
 	if (playercount < 2 || (playercount == 2 && optionsGetScreenSplit() == SCREENSPLIT_HORIZONTAL)) {
 		gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, g_HudAlignModeL);
+	} else {
+		gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, hudAlignModeForView(false)); // MOD: split-screen hud aspect
 	}
 #endif
 
@@ -243,13 +249,13 @@ Gfx *hudmsgRenderZoomRange(Gfx *gdl, u32 alpha)
 	}
 
 	if (playercount == 2) {
-		if (IS4MB() || (optionsGetScreenSplit() != SCREENSPLIT_VERTICAL && g_Vars.currentplayernum == 0)) {
+		if (IS4MB() || HUD_SPLIT_INNER || (optionsGetScreenSplit() != SCREENSPLIT_VERTICAL && g_Vars.currentplayernum == 0)) { // (MOD: split-screen hud aspect)
 			texty += 10;
 		} else {
 			texty += 2;
 		}
 	} else if (playercount >= 3) {
-		if (g_Vars.currentplayernum < 2) {
+		if (g_Vars.currentplayernum < 2 || HUD_SPLIT_INNER) {
 			texty += 10;
 		} else {
 			texty += 2;
@@ -263,7 +269,7 @@ Gfx *hudmsgRenderZoomRange(Gfx *gdl, u32 alpha)
 	zoominfovy = g_Vars.currentplayer->zoominfovy;
 
 	if (zoomfov == 0.0f || zoomfov == 60.0f) {
-		if (weaponnum == WEAPON_SNIPERRIFLE) {
+		if (WEAPONKIND(weaponnum) == WEAPON_SNIPERRIFLE) {
 			curzoom = 1.0f;
 		} else {
 			return gdl;
@@ -392,6 +398,9 @@ s32 hudmsg0f0ddb1c(s32 *arg0, s32 arg1)
 		result -= 16;
 
 #if VERSION < VERSION_JPN_FINAL
+#ifdef JPNLAYOUT
+		if (!g_Jpn) // MOD: languages - Japanese: the JPN version's
+#endif
 		if (g_ViRes == VIRES_HI) {
 			result -= 16;
 		}
@@ -574,6 +583,23 @@ void hudmsgCreateWithDuration(char *text, s32 type, struct hudmsgtype *config, s
  * Each hudmsg is assigned a duration according to its character length relative
  * to the entire string and the audio duration.
  */
+#ifdef JPNLAYOUT
+/**
+ * MOD: languages - whether a text is in Japanese (the JPN version's two-byte
+ * characters): a text that stayed English is split as in the other versions.
+ */
+static bool hudmsgIsJapanese(char *text)
+{
+	for (; *text != '\0'; text++) {
+		if ((u8) *text >= 0x80) {
+			return true;
+		}
+	}
+
+	return false;
+}
+#endif
+
 void hudmsgCreateAsSubtitle(char *srctext, s32 type, u8 colourindex, s32 audiochannelnum)
 {
 	s32 audioduration60;
@@ -631,6 +657,42 @@ void hudmsgCreateAsSubtitle(char *srctext, s32 type, u8 colourindex, s32 audioch
 			}
 		}
 #else
+#ifdef JPNLAYOUT
+		if (g_Jpn && hudmsgIsJapanese(srctext)) { // MOD: languages - Japanese: the JPN version's (its subtitles are split at their P marks)
+			u16 totallen = strlen(srctext);
+			bool alldone = false;
+			f32 time60perchar = audioduration60 / (f32) totallen;
+			char buffer[300];
+			char *ptr = srctext;
+
+			while (!alldone) {
+				u8 len = 0;
+				bool paragraphdone = false;
+
+				while (!paragraphdone) {
+					if (*ptr == '\0') {
+						alldone = true;
+						paragraphdone = true;
+					} else {
+						if (*ptr == 'P' || *ptr == 'p') {
+							paragraphdone = true;
+						} else {
+							buffer[len] = *ptr;
+							len++;
+						}
+
+						ptr++;
+					}
+				}
+
+				buffer[len] = '\0';
+
+				if (len != 0) {
+					hudmsgCreateWithDuration(buffer, type, config, len * time60perchar);
+				}
+			}
+		} else {
+#endif
 		char puncchars[] = { '.', ';', '!', '?', ',' };
 		u16 srclen;
 		s32 sp4a8;
@@ -819,6 +881,9 @@ void hudmsgCreateAsSubtitle(char *srctext, s32 type, u8 colourindex, s32 audioch
 
 			hudmsgCreateWithDuration(accum, type, config, accumlen * time60perchar);
 		}
+#ifdef JPNLAYOUT
+		}
+#endif
 #endif
 	} else {
 		hudmsgCreateFromArgs(srctext, type, config->unk00, config->unk01, config->unk02,
@@ -857,7 +922,7 @@ void hudmsgCalculatePosition(struct hudmessage *msg)
 #if VERSION >= VERSION_NTSC_1_0
 	s32 offset = (msg->alignh == HUDMSGALIGN_XMIDDLE) ? 10 : 0;
 
-	if (PLAYERCOUNT() >= 3) {
+	if (PLAYERCOUNT() >= 3 && !HUD_SPLIT_INNER) { // (MOD: split-screen hud aspect)
 		viewwidth -= offset;
 
 		if (g_Vars.currentplayernum == 0 || g_Vars.currentplayernum == 2) {
@@ -865,7 +930,7 @@ void hudmsgCalculatePosition(struct hudmessage *msg)
 		}
 	}
 
-	if (PLAYERCOUNT() == 2 && (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL || IS4MB())) {
+	if (PLAYERCOUNT() == 2 && (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL || IS4MB()) && !HUD_SPLIT_INNER) { // (MOD: split-screen hud aspect)
 #if VERSION >= VERSION_PAL_FINAL
 		if (!g_InCutscene || g_MainIsEndscreen)
 #endif
@@ -892,20 +957,20 @@ void hudmsgCalculatePosition(struct hudmessage *msg)
 				&& (optionsGetScreenSplit() == SCREENSPLIT_VERTICAL || IS4MB())
 				&& (!g_InCutscene || g_MainIsEndscreen)) {
 			if (IS4MB()) {
-				if (msg->playernum == 0) {
+				if (msg->playernum == 0 && !HUD_SPLIT_INNER) { // (MOD: split-screen hud aspect)
 					x--;
-				} else if (msg->playernum == 1) {
+				} else if (msg->playernum <= 1) {
 					x -= 16;
 				}
 			} else {
-				if (msg->playernum == 0) {
+				if (msg->playernum == 0 && !HUD_SPLIT_INNER) { // (MOD: split-screen hud aspect)
 					x += 15;
-				} else if (msg->playernum == 1) {
+				} else if (msg->playernum <= 1) {
 					x += 4;
 				}
 			}
 		} else if (PLAYERCOUNT() >= 3) {
-			if ((msg->playernum % 2) == 0) {
+			if ((msg->playernum % 2) == 0 && !HUD_SPLIT_INNER) { // (MOD: split-screen hud aspect)
 				x--;
 			} else {
 				x -= 16;
@@ -934,13 +999,13 @@ void hudmsgCalculatePosition(struct hudmessage *msg)
 		y = viewtop + viewheight - msg->height - msg->ymargin - 14;
 
 		if (PLAYERCOUNT() == 2 && (g_InCutscene == 0 || g_MainIsEndscreen)) {
-			if (IS4MB() || (optionsGetScreenSplit() != SCREENSPLIT_VERTICAL && msg->playernum == 0)) {
+			if (IS4MB() || HUD_SPLIT_INNER || (optionsGetScreenSplit() != SCREENSPLIT_VERTICAL && msg->playernum == 0)) { // (MOD: split-screen hud aspect)
 				y += 8;
 			} else {
 				y += 3;
 			}
 		} else if (PLAYERCOUNT() >= 3) {
-			if (msg->playernum <= 1) {
+			if (msg->playernum <= 1 || HUD_SPLIT_INNER) { // (MOD: split-screen hud aspect)
 				y += 8;
 			} else {
 				y += 3;
@@ -955,7 +1020,22 @@ void hudmsgCalculatePosition(struct hudmessage *msg)
 		y = (viewheight - msg->height) / 2 + viewtop + msg->ymargin;
 		break;
 	case HUDMSGALIGN_BELOWVIEWPORT:
+#ifndef PLATFORM_N64
+		{
+			// MOD: cutscene subtitles - the picture isn't moved up for them any more
+			// (playerGetViewportTop): they're raised just enough to be wholly over its
+			// bottom, not half over it and half over the black bar below
+			extern s32 g_CutsceneSubtitleBar;
+
+			if (g_CutsceneSubtitleBar) {
+				y = viewtop + viewheight - (msg->height / 2) + 18; // the game's
+			} else {
+				y = viewtop + viewheight - msg->height - 4;
+			}
+		}
+#else
 		y = viewtop + viewheight - (msg->height / 2) + 18;
+#endif
 		break;
 	default:
 		y = msg->ymargin;
@@ -1054,7 +1134,11 @@ void hudmsgCreateFromArgs(char *text, s32 type, s32 conf00, s32 conf01, s32 conf
 #if VERSION >= VERSION_JPN_FINAL
 			if (textwidth > wrapwidth && (flags & HUDMSGFLAG_NOWRAP) == 0)
 #else
-			if (textwidth > wrapwidth)
+			if (textwidth > wrapwidth
+#ifdef JPNLAYOUT
+					&& !(g_Jpn && (flags & HUDMSGFLAG_NOWRAP)) // MOD: languages - Japanese: the JPN version's
+#endif
+					)
 #endif
 			{
 				i = 0;
@@ -1114,6 +1198,58 @@ void hudmsgCreateFromArgs(char *text, s32 type, s32 conf00, s32 conf01, s32 conf
 		g_ScaleX = 1;
 	}
 }
+
+#ifndef PLATFORM_N64
+#include "system.h"
+#endif
+
+#ifndef PLATFORM_N64
+// MOD: fast messages - the player's Fast Messages on (Extended's player settings, or in the
+// Combat Simulator the profile's Player Options): a message with others waiting behind it for
+// the same player (pickups, kills...) goes much sooner and fades quicker, so they don't pile up
+// and keep coming long after (subtitles keep their time: they follow the voice)
+s32 g_HudmsgFast[4] = { 0, 0, 0, 0 };
+
+static s32 hudmsgFastFor(s32 playernum)
+{
+	s32 mpindex;
+
+	if (playernum < 0 || playernum >= MAX_PLAYERS || g_Vars.players[playernum] == NULL) {
+		return false;
+	}
+
+	mpindex = g_Vars.playerstats[playernum].mpindex;
+
+	if (g_Vars.normmplayerisrunning) {
+		return mpindex >= 0 && mpindex < 4
+			&& (g_PlayerConfigsArray[mpindex].base.displayoptions & MPDISPLAYOPTION_FASTMESSAGES);
+	}
+
+	return g_HudmsgFast[mpindex & 3];
+}
+
+// how many are waiting behind it (0 too with Fast Messages on), -1 with it off (or a subtitle)
+static s32 hudmsgFastBacklog(struct hudmessage *msg)
+{
+	s32 n = 0;
+
+	if (msg->channelnum >= 0
+			|| msg->type == HUDMSGTYPE_CUTSCENESUBTITLE || msg->type == HUDMSGTYPE_INGAMESUBTITLE
+			|| !hudmsgFastFor(msg->playernum)) {
+		return -1;
+	}
+
+	for (s32 i = 0; i < g_NumHudMessages; i++) {
+		if (&g_HudMessages[i] != msg
+				&& g_HudMessages[i].state == HUDMSGSTATE_QUEUED
+				&& g_HudMessages[i].playernum == msg->playernum) {
+			n++;
+		}
+	}
+
+	return n;
+}
+#endif
 
 void hudmsgsTick(void)
 {
@@ -1289,6 +1425,9 @@ void hudmsgsTick(void)
 						&& msg->type != HUDMSGTYPE_CUTSCENESUBTITLE
 						&& msg->type != HUDMSGTYPE_INGAMESUBTITLE
 #endif
+#ifndef PLATFORM_N64
+						&& hudmsgFastBacklog(msg) < 0 // MOD: fast messages - no swish (as in split screen)
+#endif
 						&& PLAYERCOUNT() == 1) {
 #if VERSION >= VERSION_NTSC_1_0
 					sndStart(var80095200, SFX_HUDMSG, NULL, -1, -1, -1, -1, -1);
@@ -1300,6 +1439,16 @@ void hudmsgsTick(void)
 				fadeintime = (sqrtf(msg->width * msg->width + msg->height * msg->height) + 132) / PALUPF(7.0f);
 
 				msg->timer += g_Vars.lvupdate60;
+#ifndef PLATFORM_N64
+				{
+					// MOD: fast messages - fading in 3 times as fast (6 with others waiting)
+					const s32 backlog = hudmsgFastBacklog(msg);
+
+					if (backlog >= 0) {
+						msg->timer += g_Vars.lvupdate60 * (backlog ? 5 : 2);
+					}
+				}
+#endif
 
 				if (msg->timer >= (s32)fadeintime || msg->type == HUDMSGTYPE_CUTSCENESUBTITLE) {
 					msg->state = HUDMSGSTATE_ONSCREEN;
@@ -1323,6 +1472,18 @@ void hudmsgsTick(void)
 			} else if (msg->timer >= msg->showduration && msg->showduration != -1) {
 				hide = true;
 			}
+#ifndef PLATFORM_N64
+			// MOD: fast messages - half a second on screen (stacked or not: the fades are
+			// quicker when they stack)
+			else if (msg->showduration != -1) {
+				const s32 backlog = hudmsgFastBacklog(msg);
+				const s32 limit = TICKS(30);
+
+				if (backlog >= 0 && msg->timer >= limit) {
+					hide = true;
+				}
+			}
+#endif
 
 			if (hide) {
 				if (msg->boxed) {
@@ -1338,6 +1499,16 @@ void hudmsgsTick(void)
 			fadeouttime = (sqrtf(msg->width * msg->width + msg->height * msg->height) + 92) / PALUPF(7.0f);
 
 			msg->timer += g_Vars.lvupdate60;
+#ifndef PLATFORM_N64
+			{
+				// MOD: fast messages - fading out 3 times as fast (6 with others waiting)
+				const s32 backlog = hudmsgFastBacklog(msg);
+
+				if (backlog >= 0) {
+					msg->timer += g_Vars.lvupdate60 * (backlog ? 5 : 2);
+				}
+			}
+#endif
 
 			if (msg->timer >= (s32)fadeouttime) {
 				msg->state = HUDMSGSTATE_FREE;
@@ -1386,6 +1557,8 @@ Gfx *hudmsgsRender(Gfx *gdl)
 	s32 x;
 	s32 y;
 	s32 timerthing = 255;
+#ifndef PLATFORM_N64
+#endif
 	s32 spdc = true;
 #ifndef PLATFORM_N64
 	const s32 playercount = PLAYERCOUNT();
@@ -1464,6 +1637,13 @@ Gfx *hudmsgsRender(Gfx *gdl)
 			} else {
 				gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, G_ASPECT_CENTER_EXT);
 			}
+		} else if (msg->state >= HUDMSGSTATE_FADINGIN && hudSideSplit() && (!g_InCutscene || g_MainIsEndscreen)) {
+			// MOD: split-screen hud aspect - side by side windows: against their window's edge
+			if (msg->alignh == HUDMSGALIGN_LEFT) {
+				gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, hudAlignModeForPlayer(msg->playernum, false));
+			} else if (msg->alignh == HUDMSGALIGN_RIGHT) {
+				gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, hudAlignModeForPlayer(msg->playernum, true));
+			}
 		}
 #endif
 
@@ -1518,7 +1698,7 @@ Gfx *hudmsgsRender(Gfx *gdl)
 #if VERSION >= VERSION_JPN_FINAL
 					gdl = hudmsgRenderBox(gdl, x - 3, y - 3, x + msg->width + 2, y + msg->height - 1, 1.0f, bordercolour, spc0);
 #else
-					gdl = hudmsgRenderBox(gdl, x - 3, y - 3, x + msg->width + 2, y + msg->height + 2, 1.0f, bordercolour, spc0);
+					gdl = hudmsgRenderBox(gdl, x - 3, y - 3, x + msg->width + 2, y + msg->height + JPNSEL(-1, 2), 1.0f, bordercolour, spc0); // (JPNSEL: MOD: languages)
 #endif
 
 					if (spc0 > 0) {
@@ -1530,6 +1710,11 @@ Gfx *hudmsgsRender(Gfx *gdl)
 #if VERSION >= VERSION_JPN_FINAL
 					gdl = func0f1574d0jf(gdl, &x, &y, msg->text, msg->font1, msg->font2, textcolour, glowcolour, viGetWidth(), viGetHeight(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+					if (g_Jpn) { // MOD: languages - Japanese: the JPN version's (func0f1574d0jf)
+						gdl = textRenderProjected(gdl, &x, &y, msg->text, msg->font1, msg->font2, textcolour, viGetWidth(), viGetHeight(), 0, 0);
+					} else
+#endif
 					gdl = textRender(gdl, &x, &y, msg->text, msg->font1, msg->font2, textcolour, glowcolour, viGetWidth(), viGetHeight(), 0, 0);
 #endif
 				}
@@ -1553,7 +1738,7 @@ Gfx *hudmsgsRender(Gfx *gdl)
 #if VERSION >= VERSION_JPN_FINAL
 				gdl = hudmsgRenderBox(gdl, x - 3, y - 3, x + msg->width + 2, y + msg->height - 1, 1.0f, bordercolour, 1.0f);
 #else
-				gdl = hudmsgRenderBox(gdl, x - 3, y - 3, x + msg->width + 2, y + msg->height + 2, 1.0f, bordercolour, 1.0f);
+				gdl = hudmsgRenderBox(gdl, x - 3, y - 3, x + msg->width + 2, y + msg->height + JPNSEL(-1, 2), 1.0f, bordercolour, 1.0f); // (JPNSEL: MOD: languages)
 #endif
 
 				gdl = textRenderProjected(gdl, &x, &y, msg->text, msg->font1, msg->font2, textcolour, viGetWidth(), viGetHeight(), 0, 0);
@@ -1563,6 +1748,11 @@ Gfx *hudmsgsRender(Gfx *gdl)
 #if VERSION >= VERSION_JPN_FINAL
 				gdl = func0f1574d0jf(gdl, &x, &y, msg->text, msg->font1, msg->font2, textcolour, glowcolour, viGetWidth(), viGetHeight(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+				if (g_Jpn) { // MOD: languages - Japanese: the JPN version's (func0f1574d0jf)
+					gdl = textRenderProjected(gdl, &x, &y, msg->text, msg->font1, msg->font2, textcolour, viGetWidth(), viGetHeight(), 0, 0);
+				} else
+#endif
 				gdl = textRender(gdl, &x, &y, msg->text, msg->font1, msg->font2, textcolour, glowcolour, viGetWidth(), viGetHeight(), 0, 0);
 #endif
 			}
@@ -1602,7 +1792,7 @@ Gfx *hudmsgsRender(Gfx *gdl)
 #if VERSION >= VERSION_JPN_FINAL
 					gdl = hudmsgRenderBox(gdl, x - 3, y - 3, x + msg->width + 2, y + msg->height - 1, 1.0f, bordercolour, 1.0f - spa8);
 #else
-					gdl = hudmsgRenderBox(gdl, x - 3, y - 3, x + msg->width + 2, y + msg->height + 2, 1.0f, bordercolour, 1.0f - spa8);
+					gdl = hudmsgRenderBox(gdl, x - 3, y - 3, x + msg->width + 2, y + msg->height + JPNSEL(-1, 2), 1.0f, bordercolour, 1.0f - spa8); // (JPNSEL: MOD: languages)
 #endif
 
 					if (spa8 < 1.0f) {
@@ -1614,6 +1804,11 @@ Gfx *hudmsgsRender(Gfx *gdl)
 #if VERSION >= VERSION_JPN_FINAL
 					gdl = func0f1574d0jf(gdl, &x, &y, msg->text, msg->font1, msg->font2, textcolour, glowcolour, viGetWidth(), viGetHeight(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+					if (g_Jpn) { // MOD: languages - Japanese: the JPN version's (func0f1574d0jf)
+						gdl = textRenderProjected(gdl, &x, &y, msg->text, msg->font1, msg->font2, textcolour, viGetWidth(), viGetHeight(), 0, 0);
+					} else
+#endif
 					gdl = textRender(gdl, &x, &y, msg->text, msg->font1, msg->font2, textcolour, glowcolour, viGetWidth(), viGetHeight(), 0, 0);
 #endif
 				}
@@ -1651,8 +1846,40 @@ Gfx *hudmsgsRender(Gfx *gdl)
 		if (hudmsgIsZoomRangeVisible()) {
 			gdl = hudmsgRenderZoomRange(gdl, timerthing);
 		}
+	}
 
-		gdl = countdownTimerRender(gdl);
+#ifndef PLATFORM_N64
+	// MOD: cs timer - a Combat Simulator match's time left stays up while a message is at the
+	// bottom (the game hid it then; the messages are at the left, clear of it)
+	if (timerthing || g_Vars.normmplayerisrunning)
+#else
+	if (timerthing)
+#endif
+	{
+#ifndef PLATFORM_N64
+		// MOD: kill feed - by murkantor (Perfect Dark Kai): in a Combat Simulator match the
+		// countdown is the match's time left (lv.c), shown with the player's "Time Remaining"
+		// (MOD: split-screen hud - in split screen once for all: hudmsgRenderSplitScreenHud)
+		if (g_Vars.normmplayerisrunning) {
+			// MOD: cs timer - with 1 player: under the radar, in its middle (the messages at the
+			// bottom went over it with HUD Centering 4:3); with no radar, where the radar would be
+			if ((g_PlayerConfigsArray[g_Vars.currentplayerstats->mpindex].base.displayoptions & MPDISPLAYOPTION_TIMEREMAINING)
+					&& PLAYERCOUNT() < 2
+					&& !g_Vars.currentplayer->isdead) { // (dead: gone with the HUD; split screen's shared one stays)
+				extern bool nameBannerRadarSpot(s32 *rx, s32 *ry);
+				s32 rx, ry;
+				const bool radar = nameBannerRadarSpot(&rx, &ry);
+
+				gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, g_HudAlignModeR);
+				// (a unit left: its ":" under the radar's own dot)
+				gdl = countdownTimerRenderAt(gdl, rx - 1, radar ? ry + 16 + 7 : ry);
+				gSPClearExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT);
+			}
+		} else
+#endif
+		{
+			gdl = countdownTimerRender(gdl);
+		}
 	}
 
 	gdl = text0f153780(gdl);
@@ -1661,6 +1888,232 @@ Gfx *hudmsgsRender(Gfx *gdl)
 
 	return gdl;
 }
+
+#ifndef PLATFORM_N64
+// MOD: kill feed - by murkantor (Perfect Dark Kai): the last kills of a Combat Simulator match,
+// top left of each player's view with their "Kill Feed" on ("Shooter > Victim", "Victim [died]"
+// for a suicide). Names in team colours in a team game, else local players red and simulants
+// green. With 3 or 4 players: two pairs of colour squares (no room for names)
+#define KILLFEED_MAX      5
+#define KILLFEED_NAME     24
+#define KILLFEED_TIME60   (60 * 6)
+#define KILLFEED_LOCAL    0xfe // a local player (red), not a team
+#define KILLFEED_NONE     0xff // a simulant (green)
+
+static struct {
+	s32 expire60;
+	char shooter[KILLFEED_NAME];
+	char victim[KILLFEED_NAME];
+	u8 shooterteam;
+	u8 victimteam;
+} g_KillFeed[KILLFEED_MAX];
+
+void hudmsgKillFeedClear(void)
+{
+	memset(g_KillFeed, 0, sizeof(g_KillFeed));
+}
+
+// a name up to its newline (the HUD font's width marker)
+static void hudmsgKillFeedName(char *dst, const char *src)
+{
+	s32 i = 0;
+
+	while (src && src[i] && src[i] != '\n' && i < KILLFEED_NAME - 1) {
+		dst[i] = src[i];
+		i++;
+	}
+
+	dst[i] = '\0';
+}
+
+static u8 hudmsgKillFeedTeam(s32 playernum)
+{
+	if (g_MpSetup.options & MPOPTION_TEAMSENABLED) {
+		return g_MpAllChrConfigPtrs[playernum]->team;
+	}
+
+	return playernum < PLAYERCOUNT() ? KILLFEED_LOCAL : KILLFEED_NONE;
+}
+
+void hudmsgKillFeedAdd(s32 aplayernum, s32 vplayernum)
+{
+	if (!g_Vars.normmplayerisrunning || vplayernum < 0 || vplayernum >= MAX_MPCHRS || !g_MpAllChrConfigPtrs[vplayernum]) {
+		return;
+	}
+
+	memmove(&g_KillFeed[1], &g_KillFeed[0], sizeof(g_KillFeed) - sizeof(g_KillFeed[0]));
+	g_KillFeed[0].expire60 = g_Vars.lvframe60 + KILLFEED_TIME60;
+	hudmsgKillFeedName(g_KillFeed[0].victim, g_MpAllChrConfigPtrs[vplayernum]->name);
+	g_KillFeed[0].victimteam = hudmsgKillFeedTeam(vplayernum);
+	g_KillFeed[0].shooter[0] = '\0';
+
+	if (aplayernum >= 0 && aplayernum < MAX_MPCHRS && aplayernum != vplayernum && g_MpAllChrConfigPtrs[aplayernum]) {
+		hudmsgKillFeedName(g_KillFeed[0].shooter, g_MpAllChrConfigPtrs[aplayernum]->name);
+		g_KillFeed[0].shooterteam = hudmsgKillFeedTeam(aplayernum);
+	}
+}
+
+static u32 hudmsgKillFeedColour(u8 team)
+{
+	if (team == KILLFEED_LOCAL) {
+		return 0xff4444ff;
+	}
+
+	if (team >= MAX_TEAMS) {
+		return 0x33ff33ff;
+	}
+
+	return g_TeamColours[team] | 0xff;
+}
+
+static Gfx *hudmsgRenderKillFeedAt(Gfx *gdl, s32 x0, s32 y, s32 max, s32 squares);
+
+Gfx *hudmsgRenderKillFeed(Gfx *gdl)
+{
+	if (!g_Vars.normmplayerisrunning
+			|| !(g_PlayerConfigsArray[g_Vars.currentplayerstats->mpindex].base.displayoptions & MPDISPLAYOPTION_KILLFEED)
+			|| PLAYERCOUNT() == 3) { // (MOD: split-screen hud - 3 players: in the empty quarter, hudmsgRenderSplitScreenHud)
+		return gdl;
+	}
+
+	gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, hudAlignModeForView(false)); // MOD: split-screen hud aspect
+	gdl = hudmsgRenderKillFeedAt(gdl, viGetViewLeft() / g_ScaleX + 13,
+			viGetViewTop() + 10 + (mpextrasLivesShown() ? 9 : 0), // MOD: combat simulator extras - below the lives
+			PLAYERCOUNT() >= 2 ? 2 : KILLFEED_MAX, PLAYERCOUNT() >= 3);
+	gSPClearExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT);
+
+	return gdl;
+}
+
+// MOD: split-screen hud - a Combat Simulator match in split screen: what's the same for every
+// player drawn once, over the windows, for all of them, when any of them has it on. The time
+// left: between the windows (2 and 4 players: the middle of the screen), or in the empty
+// quarter (3 players). The kill feed: in the empty quarter with 3 players (else in the views)
+static s32 hudmsgAnyPlayerShows(u8 option)
+{
+	s32 i;
+
+	for (i = 0; i < PLAYERCOUNT(); i++) {
+		if (g_PlayerConfigsArray[g_Vars.playerstats[i].mpindex].base.displayoptions & option) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+Gfx *hudmsgRenderSplitScreenHud(Gfx *gdl)
+{
+	const s32 count = PLAYERCOUNT();
+	s32 left = 0x7fff, top = 0x7fff, right = 0, bottom = 0;
+	s32 qleft = 0, qtop = 0, qright = 0, qbottom = 0; // the empty quarter (3 players)
+	s32 i;
+
+	if (!g_Vars.normmplayerisrunning || count < 2 || g_MainIsEndscreen || g_Vars.tickmode == TICKMODE_CUTSCENE
+			|| playerHasSharedViewport()) {
+		return gdl;
+	}
+
+	for (i = 0; i < count; i++) {
+		struct player *p = g_Vars.players[i];
+
+		if (p->viewleft < left) left = p->viewleft;
+		if (p->viewtop < top) top = p->viewtop;
+		if (p->viewleft + p->viewwidth > right) right = p->viewleft + p->viewwidth;
+		if (p->viewtop + p->viewheight > bottom) bottom = p->viewtop + p->viewheight;
+	}
+
+	if (count == 3) {
+		// players 2 (top right) and 3 (bottom left) give its column and row
+		qleft = g_Vars.players[1]->viewleft;
+		qright = g_Vars.players[1]->viewleft + g_Vars.players[1]->viewwidth;
+		qtop = g_Vars.players[2]->viewtop;
+		qbottom = g_Vars.players[2]->viewtop + g_Vars.players[2]->viewheight;
+	}
+
+	if (hudmsgAnyPlayerShows(MPDISPLAYOPTION_TIMEREMAINING)) {
+		s32 x = count == 3 ? (qleft + qright) / 2 : (left + right) / 2;
+		// (5 up: the HUD digits' ink sits below their middle)
+		s32 y = count == 3 ? (qtop + qbottom) / 2 - 5 : (top + bottom) / 2 - 3; // (between rows: a bit lower, clear of the HUD above)
+
+		// 2 players side by side: at the top of the line between them
+		if (count == 2 && g_Vars.players[0]->viewtop == g_Vars.players[1]->viewtop) {
+			y = top + 6;
+		}
+
+		// (MOD: split-screen hud aspect - not stretched: in 4:3 units about the screen's middle)
+		const f32 mid = viGetWidth() * 0.5f;
+		x = mid + (x - mid) * (videoGetAspect() / SCREEN_ASPECT);
+
+#if !PAL
+		if (g_ViRes == VIRES_HI) {
+			x = x / 2;
+		}
+#endif
+
+		gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, G_ASPECT_CENTER_EXT);
+		gdl = countdownTimerRenderAt(gdl, x, y);
+		gSPClearExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT);
+	}
+
+	if (count == 3 && hudmsgAnyPlayerShows(MPDISPLAYOPTION_KILLFEED)) {
+		gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, hudAlignModeForPlayer(1, false)); // (the screen's middle)
+		gdl = hudmsgRenderKillFeedAt(gdl, qleft / g_ScaleX + 13, qtop + 10, KILLFEED_MAX, false);
+		gSPClearExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT);
+	}
+
+	return gdl;
+}
+
+static Gfx *hudmsgRenderKillFeedAt(Gfx *gdl, s32 x0, s32 y, s32 max, s32 squares)
+{
+	const u32 outline = 0x000000a0;
+	s32 i, n = 0;
+
+	gdl = text0f153628(gdl);
+
+	for (i = 0; i < KILLFEED_MAX && n < max; i++) {
+		s32 x = x0;
+		s32 ty = y;
+
+		if (!g_KillFeed[i].victim[0] || g_Vars.lvframe60 >= g_KillFeed[i].expire60) {
+			continue;
+		}
+
+		if (squares) {
+			gdl = func0f0d479c(gdl);
+
+			if (g_KillFeed[i].shooter[0]) {
+				gdl = menugfxDrawFilledRect(gdl, x, y, x + 6, y + 6, hudmsgKillFeedColour(g_KillFeed[i].shooterteam), hudmsgKillFeedColour(g_KillFeed[i].shooterteam));
+				x += 10;
+			}
+
+			gdl = menugfxDrawFilledRect(gdl, x, y, x + 6, y + 6, hudmsgKillFeedColour(g_KillFeed[i].victimteam), hudmsgKillFeedColour(g_KillFeed[i].victimteam));
+			gdl = func0f0d49c8(gdl);
+		} else {
+			if (g_KillFeed[i].shooter[0]) {
+				gdl = textRender(gdl, &x, &ty, g_KillFeed[i].shooter, g_CharsHandelGothicXs, g_FontHandelGothicXs,
+						hudmsgKillFeedColour(g_KillFeed[i].shooterteam), outline, viGetWidth(), viGetHeight(), 0, 0);
+				gdl = textRender(gdl, &x, &ty, " > ", g_CharsHandelGothicXs, g_FontHandelGothicXs,
+						0xffffffff, outline, viGetWidth(), viGetHeight(), 0, 0);
+			}
+
+			gdl = textRender(gdl, &x, &ty, g_KillFeed[i].victim, g_CharsHandelGothicXs, g_FontHandelGothicXs,
+					hudmsgKillFeedColour(g_KillFeed[i].victimteam), outline, viGetWidth(), viGetHeight(), 0, 0);
+
+			if (!g_KillFeed[i].shooter[0]) {
+				gdl = textRender(gdl, &x, &ty, " [died]", g_CharsHandelGothicXs, g_FontHandelGothicXs,
+						0xffffffff, outline, viGetWidth(), viGetHeight(), 0, 0);
+			}
+		}
+
+		y += 9;
+		n++;
+	}
+
+	return text0f153780(gdl);
+}
+#endif
 
 void hudmsgsStop(void)
 {

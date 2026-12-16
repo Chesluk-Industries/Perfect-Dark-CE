@@ -2,7 +2,7 @@
  * MOD: gravity - the gravity setting and its menu (see port/include/gravity.h).
  */
 
-#ifdef PD_GRAVITY
+#ifdef PD_PHYSICS
 
 #include <stdio.h>
 #include <math.h>
@@ -16,9 +16,7 @@
 #include "gravity.h"
 #include "bss.h"
 #include "game/bg.h"
-#ifdef PD_PHYSICS
 #include "pdphysics.h"
-#endif
 
 #define GRAVITY_MAX     500
 #define GRAVITY_FINE    100  // between -GRAVITY_FINE and GRAVITY_FINE the slider goes by 1%, past it by GRAVITY_STEP
@@ -33,14 +31,12 @@ s32 g_PlayerGravityPercent = GRAVITY_DEFAULT;
 static s32 g_GravityLogged = -1;
 static s32 g_PlayerGravityLogged = -1;
 
-#ifdef PD_PHYSICS
 // The ceiling each held item was last put under (by projectile), so a small
 // push past the surface (the game's own collision moving it) doesn't let it go
 #define GRAVITY_MAXHELD 256
 
 static struct defaultobj *g_HeldObj[GRAVITY_MAXHELD];
 static f32 g_HeldCeilY[GRAVITY_MAXHELD];
-#endif
 
 PD_CONSTRUCTOR static void gravityConfigInit(void)
 {
@@ -63,13 +59,11 @@ static void gravityLogChange(void)
 
 void gravityStageStart(void)
 {
-#ifdef PD_PHYSICS
 	s32 i;
 
 	for (i = 0; i < GRAVITY_MAXHELD; i++) {
 		g_HeldObj[i] = NULL;
 	}
-#endif
 
 
 	if (g_GravityPercent != GRAVITY_DEFAULT || g_PlayerGravityPercent != GRAVITY_DEFAULT) {
@@ -90,7 +84,6 @@ void gravityResetDefaults(void)
 	gravityLogChange();
 }
 
-#ifdef PD_PHYSICS
 #define GRAVMIN2(a, b) ((a) < (b) ? (a) : (b))
 #define GRAVMAX2(a, b) ((a) > (b) ? (a) : (b))
 
@@ -110,9 +103,7 @@ static void gravityRoomListAdd(s32 *list, s32 *num, s32 max, s32 room)
 
 	list[(*num)++] = room;
 }
-#endif
 
-#ifdef PD_PHYSICS
 /**
  * The rooms whose level surfaces an item moving from 'from' to 'to' meets, as
  * for ragdolls (ragdollUpdateCollisionRooms): its own rooms, those reached
@@ -161,7 +152,6 @@ static s32 gravityItemRooms(struct prop *prop, f32 *from, f32 *to, s32 *ints)
 
 	return n;
 }
-#endif
 
 /**
  * Inverted gravity: is there a ceiling between the item and where it's
@@ -173,7 +163,6 @@ static s32 gravityItemRooms(struct prop *prop, f32 *from, f32 *to, s32 *ints)
  */
 bool gravityItemCeiling(struct prop *prop, struct projectile *projectile, struct coord *topos, f32 *outy)
 {
-#ifdef PD_PHYSICS
 	f32 from[3] = { prop->pos.x, prop->pos.y, prop->pos.z };
 	f32 to[3] = { topos->x, topos->y + 15.0f, topos->z };
 	f32 hit[3];
@@ -220,7 +209,6 @@ bool gravityItemCeiling(struct prop *prop, struct projectile *projectile, struct
 	if (held >= 0) {
 		g_HeldObj[held] = NULL;
 	}
-#endif
 
 	return false;
 }
@@ -232,7 +220,6 @@ bool gravityItemCeiling(struct prop *prop, struct projectile *projectile, struct
  */
 bool gravityItemWall(struct prop *prop, struct coord *topos, struct coord *speed)
 {
-#ifdef PD_PHYSICS
 	f32 from[3] = { prop->pos.x, prop->pos.y, prop->pos.z };
 	f32 to[3] = { topos->x, topos->y, topos->z };
 	f32 hit[3];
@@ -271,7 +258,6 @@ bool gravityItemWall(struct prop *prop, struct coord *topos, struct coord *speed
 
 		return true;
 	}
-#endif
 
 	return false;
 }

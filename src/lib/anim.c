@@ -14,6 +14,12 @@
 #include "types.h"
 #ifndef PLATFORM_N64
 #include "mod.h"
+#ifdef PD_MODS
+#include <string.h>
+#include "modloader.h"
+#include "modweapons.h"
+#include "system.h"
+#endif
 #endif
 
 #define ANIM_HEADER_CACHE_SIZE 40
@@ -61,6 +67,19 @@ void animsInit(void)
 	g_NumAnimations = g_NumRomAnimations = ptr[0];
 	g_Anims = g_RomAnims = (struct animtableentry *)&ptr[1];
 
+#ifdef PD_MODS
+	// MOD: mods - another game's weapons' animations, numbered after the game's (modweapons.c)
+	const s32 numextra = modweaponsGetNumAnims();
+	const s32 firstextra = g_NumRomAnimations;
+
+	if (numextra > 0) {
+		struct animtableentry *table = mempAlloc(ALIGN64((g_NumRomAnimations + numextra) * sizeof(struct animtableentry)), MEMPOOL_PERMANENT);
+		memcpy(table, g_RomAnims, g_NumRomAnimations * sizeof(struct animtableentry));
+		g_NumAnimations = g_NumRomAnimations = g_NumRomAnimations + numextra;
+		g_Anims = g_RomAnims = table;
+	}
+#endif
+
 	g_AnimMaxHeaderLength = 1;
 	g_AnimMaxBytesPerFrame = 1;
 
@@ -73,6 +92,21 @@ void animsInit(void)
 			g_AnimMaxBytesPerFrame = g_Anims[i].bytesperframe;
 		}
 	}
+
+#ifdef PD_MODS
+	{
+		// MOD: mods - room for the bigger animations of ROM patch mods (a hack's guns)
+		u32 bpf = g_AnimMaxBytesPerFrame, hdr = g_AnimMaxHeaderLength;
+		modloaderGetAnimMaxSizes(&bpf, &hdr);
+
+		if (bpf > (u32)g_AnimMaxBytesPerFrame || hdr > (u32)g_AnimMaxHeaderLength) {
+			sysLogPrintf(LOG_NOTE, "MODS: animation caches: %u bytes a frame (the game's %d), headers %u (the game's %d)",
+				bpf, g_AnimMaxBytesPerFrame, hdr, g_AnimMaxHeaderLength);
+			g_AnimMaxBytesPerFrame = bpf;
+			g_AnimMaxHeaderLength = hdr;
+		}
+	}
+#endif
 
 	g_AnimMaxHeaderLength = ALIGN16(g_AnimMaxHeaderLength + 34);
 	g_AnimMaxBytesPerFrame = ALIGN16(g_AnimMaxBytesPerFrame + 34);
@@ -91,6 +125,12 @@ void animsInit(void)
 #ifndef PLATFORM_N64
 	g_AnimReplacements    = mempAlloc(ALIGN64(g_NumAnimations * sizeof(u8 *)), MEMPOOL_PERMANENT);
 	bzero(g_AnimReplacements, g_NumAnimations * sizeof(u8 *));
+#endif
+
+#ifdef PD_MODS
+	if (numextra > 0) {
+		modweaponsInitAnims(g_RomAnims, g_AnimReplacements, firstextra);
+	}
 #endif
 
 	animsInitTables();
@@ -323,7 +363,14 @@ u8 animLoadFrame(s16 animnum, s32 framenum)
 					g_AnimReplacements[animnum] = modAnimationLoadData(animnum);
 				}
 				offset = g_Anims[animnum].bytesperframe * loadframenum + g_Anims[animnum].headerlen;
+#ifdef PD_MODS
+				// MOD: mods - copied into the frame cache as the ROM's are: the bit reader
+				// (modelasmReadFrameData) needs the frame bytes below the header's in memory
+				bcopy(g_AnimReplacements[animnum] + offset, &g_AnimFrameByteSlots[slot * g_AnimMaxBytesPerFrame], g_Anims[animnum].bytesperframe);
+				g_AnimFrameBytes[slot] = &g_AnimFrameByteSlots[slot * g_AnimMaxBytesPerFrame];
+#else
 				g_AnimFrameBytes[slot] = g_AnimReplacements[animnum] + offset;
+#endif
 			} else
 #endif
 			g_AnimFrameBytes[slot] = animDma(&g_AnimFrameByteSlots[slot * g_AnimMaxBytesPerFrame], offset, g_Anims[animnum].bytesperframe);
@@ -382,7 +429,13 @@ void animLoadHeader(s16 animnum)
 			if (!g_AnimReplacements[animnum]) {
 				g_AnimReplacements[animnum] = modAnimationLoadData(animnum);
 			}
+#ifdef PD_MODS
+			// MOD: mods - into the header cache, as the ROM's (see animLoadFrame)
+			bcopy(g_AnimReplacements[animnum], &g_AnimHeaderByteSlots[slot * g_AnimMaxHeaderLength], tmp);
+			g_AnimHeaderBytes[slot] = &g_AnimHeaderByteSlots[slot * g_AnimMaxHeaderLength];
+#else
 			g_AnimHeaderBytes[slot] = g_AnimReplacements[animnum];
+#endif
 		} else
 #endif
 		g_AnimHeaderBytes[slot] = animDma(&g_AnimHeaderByteSlots[slot * g_AnimMaxHeaderLength], g_Anims[animnum].data, tmp);
@@ -624,6 +677,14 @@ void animGetRotTranslateScale(s32 part, bool flip, struct skeleton *skel, s16 an
 		} else {
 			scale->x = scale->y = scale->z = 1.0f;
 		}
+
+#ifdef PD_MODS
+		// MOD: mods - a custom level's intro can move cutscene animations made for a
+		// place in its base stage (their root has absolute world positions)
+		if (part == 0 && (g_Anims[animnum].flags & ANIMFLAG_ABSOLUTETRANSLATION)) {
+			modloaderOffsetAnimTranslation(animnum, translate->f, bgGetStageTranslationThing());
+		}
+#endif
 
 		return;
 	}

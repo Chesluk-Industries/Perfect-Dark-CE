@@ -27,6 +27,8 @@ bool bodyViewActive(s32 playernum);
 bool bodyViewWantSoloBody(void);
 bool bodyViewLoadingSeparately(void);
 bool bodyViewOwnsBody(void);
+// The body is only for show: gameplay treats the player as having no body
+bool bodyViewOwnsBodyOf(s32 playernum);
 void bodyViewSoloTick(void);
 void bodyViewBodyRemoved(void);
 void bodyViewOwnerTick(struct chrdata *chr, struct player *player);

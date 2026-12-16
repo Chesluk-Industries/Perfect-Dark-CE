@@ -26,6 +26,16 @@ struct menuitem g_PacOptionsMenuItems[] = {
 		0,
 		menuhandlerMpSlowMotion,
 	},
+#ifndef PLATFORM_N64
+	{
+		MENUITEMTYPE_DROPDOWN,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR,
+		L_MPMENU_224, // "Fast Movement"
+		0,
+		menuhandlerMpFastMovement, // MOD: turbo mode - Off, Fast (1.25x) or Turbo (1.375x, GoldenEye's)
+	},
+#else
 	{
 		MENUITEMTYPE_CHECKBOX,
 		0,
@@ -34,6 +44,7 @@ struct menuitem g_PacOptionsMenuItems[] = {
 		MPOPTION_FASTMOVEMENT,
 		menuhandlerMpCheckboxOption,
 	},
+#endif
 	{
 		MENUITEMTYPE_CHECKBOX,
 		0,
@@ -42,6 +53,16 @@ struct menuitem g_PacOptionsMenuItems[] = {
 		MPOPTION_DISPLAYTEAM,
 		menuhandlerMpDisplayTeam,
 	},
+#ifndef PLATFORM_N64
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR,
+		L_OPTIONS_257, // "Friendly Fire"
+		MPOPTION_FRIENDLYFIRE,
+		menuhandlerMpDisplayTeam, // MOD: friendly fire - here, from More Options (with teams only)
+	},
+#endif
 	{
 		MENUITEMTYPE_CHECKBOX,
 		0,
@@ -58,6 +79,16 @@ struct menuitem g_PacOptionsMenuItems[] = {
 		MPOPTION_NOAUTOAIM,
 		menuhandlerMpCheckboxOption,
 	},
+#ifndef PLATFORM_N64
+	{
+		MENUITEMTYPE_CHECKBOX,
+		0,
+		MENUITEMFLAG_LOCKABLEMINOR | MENUITEMFLAG_LITERAL_TEXT,
+		(uintptr_t)"Auto-Respawn",
+		MPOPTION_AUTORESPAWN,
+		menuhandlerMpCheckboxOption, // MOD: auto-respawn - the Challenges' countdown: back in when it runs out
+	},
+#endif
 	{
 		MENUITEMTYPE_CHECKBOX,
 		0,

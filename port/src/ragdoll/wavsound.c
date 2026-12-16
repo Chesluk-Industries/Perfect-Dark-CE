@@ -240,6 +240,18 @@ void rdWavPlay(s32 which, struct prop *prop, s16 likesound)
 	}
 }
 
+void rdWavMoveVoices(struct prop *from, struct prop *to)
+{
+	s32 i;
+
+	for (i = 0; i < RD_WAV_MAXVOICES; i++) {
+		if (g_RdWavVoices[i].wav && g_RdWavVoices[i].prop == from) {
+			g_RdWavVoices[i].prop = to;
+			g_RdWavVoices[i].chr = to->chr;
+		}
+	}
+}
+
 /**
  * Each tick: follow the bodies
  */

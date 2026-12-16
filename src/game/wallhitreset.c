@@ -5,7 +5,7 @@
 #include "data.h"
 #include "types.h"
 #ifndef PLATFORM_N64
-#include "video.h" // MOD: Video.UnlimitedDecals
+#include "video.h" // MOD: decal limit
 #endif
 
 u16 *g_WallhitCountsPerRoom;
@@ -45,7 +45,11 @@ void wallhitReset(void)
 		type = 1;
 #endif
 	} else if (PLAYERCOUNT() >= 2) {
+#ifndef PLATFORM_N64
+		type = 2; // MOD: split-screen decals - as many bullet holes and blood marks as solo (and unlimited)
+#else
 		type = 0;
+#endif
 	}
 
 	switch (type) {
@@ -89,17 +93,39 @@ void wallhitReset(void)
 	}
 
 #ifndef PLATFORM_N64
-	// MOD: Video.UnlimitedDecals - (practically) no limit on bullet holes,
-	// blood and scorch marks: a much bigger pool, recycled as before when full
-	if (g_UnlimitedDecals && type != 0) {
-		g_WallhitsMax = 8192;
-		g_MinPropWallhits = 1000;
-		g_MaxPropWallhits = 4096;
-		g_MinBgWallhitsPerRoom = 1000;
-		g_MaxBgWallhitsPerRoom = 8192;
-		var8009cc6c = 4096;
-		g_WallhitsCriticalSpareLimit = 25;
-		g_WallhitsGoalSpareLimit = 40;
+	// MOD: decal limit (Video.DecalLimit) - how many bullet holes, blood and scorch marks are
+	// kept, the oldest recycled when it's full, as before: Vanilla the original's (one player's,
+	// the port's in split screen and co-op too), Increased twice that, Expanded eight times,
+	// Unlimited (practically) no limit
+	switch (g_DecalLimit) {
+	case DECALLIMIT_OFF:
+		g_WallhitsMax = 0;
+		break;
+	case DECALLIMIT_INCREASED:
+	case DECALLIMIT_EXPANDED:
+		if (type != 0) {
+			const s32 mult = g_DecalLimit == DECALLIMIT_INCREASED ? 2 : 8;
+
+			g_WallhitsMax = 360 * mult;
+			g_MinPropWallhits = 50 * mult;
+			g_MaxPropWallhits = 120 * mult;
+			g_MinBgWallhitsPerRoom = 10 * mult;
+			g_MaxBgWallhitsPerRoom = 60 * mult;
+			var8009cc6c = 180 * mult;
+		}
+		break;
+	case DECALLIMIT_UNLIMITED:
+		if (type != 0) {
+			g_WallhitsMax = 8192;
+			g_MinPropWallhits = 1000;
+			g_MaxPropWallhits = 4096;
+			g_MinBgWallhitsPerRoom = 1000;
+			g_MaxBgWallhitsPerRoom = 8192;
+			var8009cc6c = 4096;
+			g_WallhitsCriticalSpareLimit = 25;
+			g_WallhitsGoalSpareLimit = 40;
+		}
+		break;
 	}
 #endif
 

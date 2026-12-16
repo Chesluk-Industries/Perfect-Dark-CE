@@ -8,6 +8,38 @@
 #define DIAGMODE_REDRAW  1
 #define DIAGMODE_FADEOUT 2
 
+// MOD: split-screen hud aspect - in split screen the original keeps the HUD further in from the
+// screen's outer edges (the TV's overscan) than from the edges in the screen's middle. On PC
+// every window gets the middle's insets
+#ifndef PLATFORM_N64
+#define HUD_SPLIT_INNER 1
+u32 hudAlignModeForPlayer(s32 playernum, bool right);
+u32 hudAlignModeForView(bool right);
+bool hudSideSplit(void);
+
+// MOD: split-screen menu scissor - menus are drawn in 4:3 units about the screen's middle; in split
+// screen a window's dialog can reach left of that 4:3 area (below 0), where the hardware scissor
+// can't go, so its scissors are given as plain screen coordinates, drawn with the aspect mode off
+extern bool g_MenuScissorPlain;
+s32 menuScissorPlainX(s32 x);
+#define MENU_SCISSOR_PLAIN_BEGIN() if (g_MenuScissorPlain) { gSPClearExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT); }
+#define MENU_SCISSOR_PLAIN_END() if (g_MenuScissorPlain) { gSPExtraGeometryModeEXT(gdl++, G_ASPECT_MODE_EXT, menuAspectMode()); }
+
+// MOD: split-screen menu aspect - a window at the screen's left or right side has its menus' 4:3
+// units kept against that side (not about the screen's middle), so its dialogs never go below 0
+// or past the screen's width there (where letters and the hardware scissor can't go)
+extern s32 g_MenuAspectSide; // -1 left, 0 middle, 1 right: the window being drawn
+s32 menuAspectSideForPlayer(s32 playernum);
+u32 menuAspectMode(void);
+f32 menuAspectMapX(f32 x, f32 width, s32 side);
+#else
+#define HUD_SPLIT_INNER 0
+#define g_MenuScissorPlain 0
+#define menuScissorPlainX(x) (x)
+#define MENU_SCISSOR_PLAIN_BEGIN()
+#define MENU_SCISSOR_PLAIN_END()
+#endif
+
 void textInit(void);
 void textSetRotation90(bool rotated);
 void textSetWrapIndent(s32 count);

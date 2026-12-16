@@ -15,7 +15,6 @@
 
 #define EEPROM_SIZE (EEP16K_MAXBLOCKS * 8)
 #define EEPROM_FNAME "eeprom.bin"
-#define EEPROM_PATH "$S/" EEPROM_FNAME
 
 #define OS_COUNTER_RATE 46875000ULL
 #define OS_COUNTER_NUM (OS_COUNTER_RATE / 1000ULL)
@@ -264,10 +263,12 @@ static inline void osEepromSetPath(void)
 			strncpy(eepromPath, extPath, FS_MAXPATH);
 		} else {
 			// just a filename, look for it in the save dir
-			snprintf(eepromPath, FS_MAXPATH, "$S/%s", extPath);
+			// (MOD: save folders - in the saves folder, one next to the exe moved there)
+			strncpy(eepromPath, fsSavePath(NULL, extPath, extPath), FS_MAXPATH);
 		}
 	} else {
-		strncpy(eepromPath, EEPROM_PATH, FS_MAXPATH);
+		// MOD: save folders - the game's save in the saves folder (one next to the exe moved there)
+		strncpy(eepromPath, fsSavePath(NULL, EEPROM_FNAME, EEPROM_FNAME), FS_MAXPATH);
 	}
 }
 
@@ -331,69 +332,7 @@ s32 osEepromLongWrite(OSMesgQueue *mq, u8 address, u8 *buffer, int nbytes)
 
 /* Pfs */
 
-s32 osPfsIsPlug(OSMesgQueue *queue, u8 *pattern)
-{
-	if (pattern) {
-		*pattern = 0;
-		for (s32 i = 0; i < MAXCONTROLLERS; ++i) {
-			if (inputRumbleSupported(i)) {
-				*pattern |= 1 << i;
-			}
-		}
-	}
-	return 0;
-}
-
-s32 osPfsInitPak(OSMesgQueue *queue, OSPfs *pfs, s32 channel, s32 *arg3)
-{
-	// if rumble is supported, indicate that we have a rumble pak instead
-	return inputRumbleSupported(channel) ? PFS_ERR_DEVICE : PFS_ERR_NOPACK;
-}
-
-s32 osPfsChecker(OSPfs *pfs)
-{
-	return PFS_ERR_NOPACK;
-}
-
-s32 osPfsFreeBlocks(OSPfs *pfs, s32 *remaining)
-{
-	return PFS_ERR_NOPACK;
-}
-
-s32 osPfsNumFiles(OSPfs *pfs, s32 *max_files, s32 *files_used)
-{
-	return PFS_ERR_NOPACK;
-}
-
-s32 osPfsAllocateFile(OSPfs *pfs, u16 company_code, u32 game_code, u8 *game_name, u8 *ext_name, int num_bytes, s32 *file_no)
-{
-	return PFS_ERR_NOPACK;
-}
-
-s32 osPfsFindFile(OSPfs *pfs, u16 company_code, u32 game_code, u8 *game_name, u8 *ext_name, s32 *file_no)
-{
-	return PFS_ERR_NOPACK;
-}
-
-s32 osPfsDeleteFile(OSPfs *pfs, u16 company_code, u32 game_code, u8 *game_name, u8 *ext_name)
-{
-	return PFS_ERR_NOPACK;
-}
-
-s32 osPfsReSizeFile(OSPfs *pfs, u16 company_code, u32 game_code, u8 *game_name, u8 *ext_name, int length)
-{
-	return PFS_ERR_NOPACK;
-}
-
-s32 osPfsFileState(OSPfs *pfs, s32 fileNo, OSPfsState *state)
-{
-	return PFS_ERR_NOPACK;
-}
-
-s32 osPfsReadWriteFile(OSPfs* pfs, s32 fileNo, u8 flag, int offset, int size, u8* data)
-{
-	return PFS_ERR_NOPACK;
-}
+// MOD: mempaks - osPfsIsPlug, osPfsInitPak and the Controller Pak filesystem: mempak.c
 
 /* Gbpak */
 

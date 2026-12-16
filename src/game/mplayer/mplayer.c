@@ -1,5 +1,6 @@
 #include <ultra64.h>
 #include "constants.h"
+#include "game/hudmsg.h"
 #include "game/camdraw.h"
 #include "game/title.h"
 #include "game/pdmode.h"
@@ -28,9 +29,23 @@
 #include "lib/lib_317f0.h"
 #include "data.h"
 #include "types.h"
+#ifndef PLATFORM_N64
+#include "mpextras.h" // MOD: combat simulator extras
+#include "mpsaveext.h" // MOD: save extensions
+#endif
 #include "fs.h"
 #include "system.h"
 #include "mpsetups.h"
+#ifdef PD_MODS
+#include "game/stagetable.h"
+#include "modweapons.h" // MOD: mods
+#include "modloader.h"
+#include "modaio.h" // MOD: All in One
+#include <string.h>
+#endif
+#ifndef PLATFORM_N64
+#include "mppresets.h" // MOD: custom weapon presets
+#endif
 
 // bss
 struct chrdata *g_MpAllChrPtrs[MAX_MPCHRS];
@@ -52,7 +67,7 @@ struct mpweaponset g_MpWeaponSets[12];
 s32 g_MpWeaponSetNum;
 
 #ifndef PLATFORM_N64
-u8 g_MpWeaponSetRandomFilters[NUM_MPWEAPONS];
+u8 g_MpWeaponSetRandomFilters[MPWEAPONS_MAX];
 s32 g_MpWeaponRandomFilterNum;
 #endif
 
@@ -62,8 +77,28 @@ const char var7f1b8a00[] = "||||||||||||| Starting game... players %d\n";
 
 s32 var80087260 = 0x00000000;
 bool g_MpEnableMusicSwitching = false;
+#ifdef PD_MODS
+static s32 g_MpJukeboxTrack; // MOD: jukebox (below)
+// MOD: mp track switching - a new track only when one is due (its time is up: lib/music.c), at
+// the match's start or from the Jukebox. The game chose a new one each time the music came back
+// after the player's death, so with Multiple Tunes a track could last mere seconds
+bool g_MpTrackSwitchDue = true;
 
-struct mpweapon g_MpWeapons[NUM_MPWEAPONS] = {
+// MOD: mp track switching - once a track has played its time (the track list's), a chance each
+// moment to go to the next: on average half a minute more, so the change comes at random
+bool mpMusicSwitchRoll(void)
+{
+	if (g_MusicLife60 >= g_MusicAge60) {
+		return false;
+	}
+
+	return (s32)(rngRandom() % (u32)TICKS(60 * 30)) < g_Vars.diffframe60;
+}
+static s32 g_MpJukeboxRandom;
+static bool g_MpJukeboxSwitching;
+#endif
+
+struct mpweapon g_MpWeapons[MPWEAPONS_MAX] = {
 	/*0x00*/ { WEAPON_NONE,             0,                    0,   0,                   0,  1, 0,                                MODEL_CHRTT33,          256 },
 	/*0x01*/ { WEAPON_FALCON2,          AMMOTYPE_PISTOL,      80,  0,                   0,  1, 0,                                MODEL_CHRFALCON2,       256 },
 	/*0x02*/ { WEAPON_FALCON2_SILENCER, AMMOTYPE_PISTOL,      80,  0,                   0,  1, MPFEATURE_WEAPON_FALCON2SILENCED, MODEL_CHRFALCON2SIL,    256 },
@@ -123,6 +158,30 @@ struct mpweapon g_MpWeapons[NUM_MPWEAPONS] = {
 	/*0x2f*/ { WEAPON_MPSHIELD,         0,                    0,   0,                   0,  1, MPFEATURE_WEAPON_SHIELD,          MODEL_CHRSHIELD,        256 },
 	/*0x30*/ { WEAPON_DISABLED }, // 0x25 on N64
 };
+
+#ifdef PD_MODS
+// MOD: mods - another game's weapons after "Disabled" (so the game's numbers, kept in saved
+// setups, stay the same): modweapons.c
+s32 g_MpNumWeapons = NUM_MPWEAPONS;
+
+void mpInstallModWeapons(void)
+{
+	const s32 num = modweaponGetNumMp();
+
+	// the classic weapons whose places they take: their models and ammo
+	for (s32 i = 0; i < NUM_MPWEAPONS; i++) {
+		modweaponsUpdateMpEntry(&g_MpWeapons[i]);
+	}
+
+	for (s32 i = 0; i < num && i < MPWEAPON_MODMAX; i++) {
+		modweaponGetMpEntry(i, &g_MpWeapons[NUM_MPWEAPONS + i]);
+		g_MpWeaponSetRandomFilters[NUM_MPWEAPONS + i] = 1;
+	}
+
+	g_MpNumWeapons = NUM_MPWEAPONS + (num < MPWEAPON_MODMAX ? num : MPWEAPON_MODMAX);
+	sysLogPrintf(LOG_NOTE, "MODS: the Combat Simulator has %d weapons (%d added)", g_MpNumWeapons, g_MpNumWeapons - NUM_MPWEAPONS);
+}
+#endif
 
 #ifndef PLATFORM_N64
 
@@ -197,9 +256,13 @@ void mpStartMatch(void)
 	s32 stagenum;
 
 #ifndef PLATFORM_N64
+	hudmsgKillFeedClear(); // MOD: kill feed
+	mpextrasReset(); // MOD: combat simulator extras
+#endif
+
+#ifndef PLATFORM_N64
 	if (g_MpSetup.options & MPOPTION_AUTORANDOMWEAPON_START) {
-		if (g_MpWeaponSetNum == WEAPONSET_RANDOM
-				|| g_MpWeaponSetNum == WEAPONSET_RANDOMFIVE) {
+		if (mpWeaponSetIsRandom()) { // MOD: random preset
 			mpApplyWeaponSet();
 		}
 	}
@@ -216,16 +279,34 @@ void mpStartMatch(void)
 	}
 
 	for (i = 0; i < MAX_PLAYERS; i++) {
-		if (g_MpSetup.chrslots & (1 << i)) {
+		if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 			numplayers++;
 		}
 	}
 
 	stagenum = g_MpSetup.stagenum;
 
+#ifdef PD_MODS
+	// MOD: All in One - its random entries, and the arena is played with its layer
+	if (modaioIsActive()) {
+		// (MOD: random arenas - Random from every arena listed, as without the mod)
+		stagenum = stagenum == STAGE_MP_RANDOM ? mpChooseRandomStage() : modaioChooseRandom(stagenum);
+		modaioStartMatch();
+	} else
+#endif
 	if (g_MpSetup.stagenum == STAGE_MP_RANDOM) {
 		stagenum = mpChooseRandomStage();
 	}
+
+#ifdef PD_MODS
+	// MOD: mods - an arena that isn't there any more (a mod taken out, or the All in One
+	// Mod turned off since the setup was saved)
+	if (stageGetIndex(stagenum) < 0) {
+		sysLogPrintf(LOG_WARNING, "MP: arena 0x%02x is not there, playing Skedar", stagenum);
+		stagenum = STAGE_MP_SKEDAR;
+		g_MpSetup.stagenum = STAGE_MP_SKEDAR;
+	}
+#endif
 
 	titleSetNextStage(stagenum);
 	mainChangeToStage(stagenum);
@@ -295,7 +376,7 @@ void mpReset(void)
 		g_MpNumChrs = 2;
 	} else {
 		for (i = 0; i < MAX_PLAYERS; i++) {
-			if (g_MpSetup.chrslots & (1 << i)) {
+			if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 				g_Vars.playerstats[mpindex].mpindex = i;
 
 				g_PlayerConfigsArray[i].contpad1 = i;
@@ -323,8 +404,22 @@ void mpReset(void)
 	g_MpSetup.paused = false;
 
 	g_MpEnableMusicSwitching = false;
+#ifdef PD_MODS
+	g_MpJukeboxTrack = -1; // MOD: jukebox - a new match: its own tunes
+	g_MpJukeboxRandom = 0;
+	g_MpTrackSwitchDue = true; // MOD: mp track switching
+#endif
 
 	if (g_Vars.normmplayerisrunning) {
+#ifdef PD_MODS
+		// MOD: menu cleanup - Map Tunes with Multiple Tunes: through the arena's tracks
+		s32 nummaptunes = mpGetUsingRecommendedTunes() ? mpCountRecommendedTracks() : 0;
+
+		if (mpGetUsingMultipleTunes() && nummaptunes > 0) {
+			g_MpEnableMusicSwitching = nummaptunes >= 2;
+			sysLogPrintf(LOG_NOTE, "MPMENU: map tunes: %d for stage 0x%x, %s", nummaptunes, g_Vars.stagenum, nummaptunes >= 2 ? "one after another" : "just the one");
+		} else
+#endif
 		if (mpGetUsingMultipleTunes()) {
 			s32 i = 0;
 			s32 count = 0;
@@ -342,6 +437,9 @@ void mpReset(void)
 		}
 
 		g_MpLockInfo.unk04 = -1;
+#ifdef PD_MODS
+		g_MpJukeboxSwitching = g_MpEnableMusicSwitching; // MOD: jukebox - (Match Tunes: back to it)
+#endif
 	}
 
 	// Assign aibot commands to active menu slots
@@ -573,6 +671,10 @@ void mpInit(bool resetplayers)
 		func0f1881d4(i);
 	}
 
+#ifndef PLATFORM_N64
+	mpextrasResetSetup(); // MOD: combat simulator extras - off, as the game's own
+#endif
+
 	if (argFindByPrefix(1, "-mpwpnset")) {
 		char *value = argFindByPrefix(1, "-mpwpnset");
 		mpSetWeaponSet(*value - '0');
@@ -605,7 +707,7 @@ void mpInit(bool resetplayers)
 	}
 
 #ifndef PLATFORM_N64
-	for (i = 0; i < ARRAYCOUNT(g_MpWeapons); i++) {
+	for (i = 0; i < MPWEAPONS_COUNT; i++) {
 		g_MpWeaponSetRandomFilters[i] = 1;
 	}
 #endif
@@ -674,7 +776,7 @@ s32 mpCalculateTeamScoreLimit(void)
 		s32 numchrs = 0;
 
 		for (i = 0; i < MAX_PLAYERS; i++) {
-			if (g_MpSetup.chrslots & (1 << i)) {
+			if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 				numchrs++;
 			}
 		}
@@ -732,6 +834,10 @@ s32 mpGetPlayerRankings(struct ranking *rankings)
 	u32 rankablescores[MAX_MPCHRS];
 	struct mpchrconfig *mpchrs[MAX_MPCHRS];
 	s32 chrnums[MAX_MPCHRS];
+#ifndef PLATFORM_N64
+	s32 lasted[MAX_MPCHRS]; // MOD: lives placement
+	s32 thislasted;
+#endif
 	s32 count = 0;
 	s32 numteams;
 	struct ranking teamrankings[MAX_MPCHRS];
@@ -751,7 +857,7 @@ s32 mpGetPlayerRankings(struct ranking *rankings)
 
 	// Populate 4 arrays with player info, sorted by highest score descending
 	for (i = 0; i < MAX_MPCHRS; i++) {
-		if (g_MpSetup.chrslots & (1 << i)) {
+		if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 			mpchr = MPCHR(i);
 
 			scenarioCalculatePlayerScore(mpchr, i, &score, &deaths);
@@ -759,10 +865,19 @@ s32 mpGetPlayerRankings(struct ranking *rankings)
 			rankablescore = (score + 0x8000) << 16 | (0xffff - deaths);
 			dstindex = 0;
 			found = false;
+#ifndef PLATFORM_N64
+			thislasted = mpextrasLivesPlacement(mpchr);
+#endif
 
 			// Find where this player should be placed in the sorted arrays
 			for (j = 0; j < count && !found; j++) {
-				if (rankablescore > rankablescores[j]) {
+#ifndef PLATFORM_N64
+				// MOD: lives placement - with Lives, who lasted longer first, then the score
+				if (thislasted > lasted[j] || (thislasted == lasted[j] && rankablescore > rankablescores[j]))
+#else
+				if (rankablescore > rankablescores[j])
+#endif
+				{
 					dstindex = j;
 					found = true;
 				}
@@ -774,6 +889,9 @@ s32 mpGetPlayerRankings(struct ranking *rankings)
 
 			// Shuffle everything forward after dstindex to create a gap
 			for (j = count; j > dstindex; j--) {
+#ifndef PLATFORM_N64
+				lasted[j] = lasted[j - 1];
+#endif
 				rankablescores[j] = rankablescores[j - 1];
 				scores[j] = scores[j - 1];
 				mpchrs[j] = mpchrs[j - 1];
@@ -784,6 +902,9 @@ s32 mpGetPlayerRankings(struct ranking *rankings)
 
 			// Write the new figures
 			rankablescores[dstindex] = (score + 0x8000) << 16 | (0xffff - deaths);
+#ifndef PLATFORM_N64
+			lasted[dstindex] = thislasted;
+#endif
 			scores[dstindex] = score;
 			mpchrs[dstindex] = mpchr;
 			chrnums[dstindex] = i;
@@ -870,7 +991,7 @@ s32 mpCalculateTeamScore(s32 teamnum, s32 *result)
 	s32 deaths;
 
 	for (i = 0; i < MAX_MPCHRS; i++) {
-		if (g_MpSetup.chrslots & (1 << i)) {
+		if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 			mpchr = MPCHR(i);
 
 			if (mpchr->team == teamnum) {
@@ -903,6 +1024,10 @@ s32 mpGetTeamRankings(struct ranking *rankings)
 	u32 rankablescores[MAX_TEAMS];
 	u32 bestrankablescore;
 	s32 thisteamnum;
+#ifndef PLATFORM_N64
+	s32 lasted[MAX_TEAMS] = {0}; // MOD: lives placement - a team lasted as long as its last one in
+	s32 bestlasted;
+#endif
 
 	count = 0;
 
@@ -912,19 +1037,45 @@ s32 mpGetTeamRankings(struct ranking *rankings)
 		rankablescores[i] = mpCalculateTeamScore(i, &apparentscores[i]);
 	}
 
+#ifndef PLATFORM_N64
+	for (i = 0; i < MAX_MPCHRS; i++) {
+		if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
+			struct mpchrconfig *mpchr = MPCHR(i);
+			s32 l = mpextrasLivesPlacement(mpchr);
+
+			if (mpchr->team < MAX_TEAMS && l > lasted[mpchr->team]) {
+				lasted[mpchr->team] = l;
+			}
+		}
+	}
+#endif
+
 	// Iterate each slot and determine which team belongs in it.
 	// As each team is found, set their apparent score to -8000 so they're not
 	// found again.
 	do {
 		bestrankablescore = 0;
 		thisteamnum = -8000;
+#ifndef PLATFORM_N64
+		bestlasted = -1;
+#endif
 
 		// Check which team has the best remaining score
 		for (i = 0; i < MAX_TEAMS; i++) {
+#ifndef PLATFORM_N64
+			// MOD: lives placement - with Lives, the team that lasted longer first, then the score
+			if (apparentscores[7 - i] > -8000
+					&& (lasted[7 - i] > bestlasted || (lasted[7 - i] == bestlasted && rankablescores[7 - i] >= bestrankablescore))) {
+				thisteamnum = 7 - i;
+				bestrankablescore = rankablescores[thisteamnum];
+				bestlasted = lasted[thisteamnum];
+			}
+#else
 			if (apparentscores[7 - i] > -8000 && rankablescores[7 - i] >= bestrankablescore) {
 				thisteamnum = 7 - i;
 				bestrankablescore = rankablescores[thisteamnum];
 			}
+#endif
 		}
 
 		if (thisteamnum > -8000) {
@@ -946,7 +1097,7 @@ s32 mpGetTeamRankings(struct ranking *rankings)
 
 s32 func0f188bcc(void)
 {
-	return NUM_MPWEAPONS;
+	return MPWEAPONS_COUNT;
 }
 
 s32 mpGetNumWeaponOptions(void)
@@ -954,8 +1105,8 @@ s32 mpGetNumWeaponOptions(void)
 	s32 count = 0;
 	s32 i;
 
-	for (i = 0; i < ARRAYCOUNT(g_MpWeapons); i++) {
-		if (challengeIsFeatureUnlocked(g_MpWeapons[i].unlockfeature)) {
+	for (i = 0; i < MPWEAPONS_COUNT; i++) {
+		if (MPWEAPONLISTED(i)) {
 			count++;
 		}
 	}
@@ -963,12 +1114,80 @@ s32 mpGetNumWeaponOptions(void)
 	return count;
 }
 
+#ifndef PLATFORM_N64
+/**
+ * MOD: mods - the weapon list's order: the listed weapons by number, "Disabled" last
+ * (another game's weapons come after it in g_MpWeapons). Option <-> g_MpWeapons index.
+ */
+s32 mpWeaponOptionToIndex(s32 option)
+{
+	for (s32 i = 0; i < MPWEAPONS_COUNT; i++) {
+		if (i != MPWEAPON_DISABLED && MPWEAPONLISTED(i) && option-- == 0) {
+			return i;
+		}
+	}
+
+	return MPWEAPON_DISABLED;
+}
+
+s32 mpWeaponIndexToOption(s32 index)
+{
+	s32 count = 0;
+
+	if (index == MPWEAPON_DISABLED) {
+		return mpGetNumWeaponOptions() - 1;
+	}
+
+	for (s32 i = 0; i < index && i < MPWEAPONS_COUNT; i++) {
+		if (i != MPWEAPON_DISABLED && MPWEAPONLISTED(i)) {
+			count++;
+		}
+	}
+
+	return count;
+}
+#endif
+
+#ifndef PLATFORM_N64
+char *mpGetWeaponLabel(s32 weaponnum)
+{
+	// MOD: mods - by option ("Disabled" last)
+	const s32 i = mpWeaponOptionToIndex(weaponnum);
+
+	if (g_MpWeapons[i].weaponnum == WEAPON_NONE) {
+		return langGet(L_MPWEAPONS_058); // "Nothing"
+	}
+
+	if (g_MpWeapons[i].weaponnum == WEAPON_MPSHIELD) {
+#ifdef PD_MODS
+		if (i >= NUM_MPWEAPONS) {
+			return modweaponsArmourLabel(); // MOD: mods - another game's body armour
+		}
+#endif
+		return langGet(L_MPWEAPONS_059); // "Shield"
+	}
+
+	if (g_MpWeapons[i].weaponnum == WEAPON_DISABLED) {
+		return langGet(L_MPWEAPONS_060); // "Disabled"
+	}
+
+#ifdef PD_MODS
+	// MOD: mods - another game's weapon named like one of the game's, or its knife
+	// or mines: its game's initials after its name ("Remote Mine GE")
+	if (modweaponGetMpLabel(g_MpWeapons[i].weaponnum)) {
+		return modweaponGetMpLabel(g_MpWeapons[i].weaponnum);
+	}
+#endif
+
+	return bgunGetName(g_MpWeapons[i].weaponnum);
+}
+#else
 char *mpGetWeaponLabel(s32 weaponnum)
 {
 	s32 i;
 
-	for (i = 0; i < ARRAYCOUNT(g_MpWeapons); i++) {
-		if (challengeIsFeatureUnlocked(g_MpWeapons[i].unlockfeature)) {
+	for (i = 0; i < MPWEAPONS_COUNT; i++) {
+		if (MPWEAPONLISTED(i)) {
 			if (weaponnum == 0) {
 				if (g_MpWeapons[i].weaponnum == WEAPON_NONE) {
 					return langGet(L_MPWEAPONS_058); // "Nothing"
@@ -991,6 +1210,7 @@ char *mpGetWeaponLabel(s32 weaponnum)
 
 	return "";
 }
+#endif
 
 #if VERSION >= VERSION_NTSC_1_0
 const char var7f1b8a5c[] = "Gun index %d -> slot %d = gun %d\n\n";
@@ -999,11 +1219,14 @@ const char var7f1b8a80[] = "HOLDER: selecting weapon set %d\n";
 
 void mpSetWeaponSlot(s32 slot, s32 mpweaponnum)
 {
+#ifndef PLATFORM_N64
+	g_MpSetup.weapons[slot] = mpWeaponOptionToIndex(mpweaponnum); // MOD: mods - "Disabled" last
+#else
 	s32 optionindex = mpweaponnum;
 	s32 i;
 
 	for (i = 0; i <= mpweaponnum; i++) {
-		if (challengeIsFeatureUnlocked(g_MpWeapons[i].unlockfeature) == 0) {
+		if (!MPWEAPONLISTED(i)) {
 			mpweaponnum++;
 		}
 
@@ -1011,20 +1234,41 @@ void mpSetWeaponSlot(s32 slot, s32 mpweaponnum)
 	}
 
 	g_MpSetup.weapons[slot] = optionindex;
+#endif
 }
 
 s32 mpGetWeaponSlot(s32 slot)
 {
+#ifdef PD_MODS
+	s32 i;
+	// MOD: mods - a classic weapon whose place another game's weapon takes: shown as that
+	// one (listed after "Disabled"; the same weapon)
+	s32 index = g_MpSetup.weapons[slot];
+
+	if (modweaponsMpHidden(index)) {
+		for (i = NUM_MPWEAPONS; i < MPWEAPONS_COUNT; i++) {
+			if (g_MpWeapons[i].weaponnum == g_MpWeapons[index].weaponnum) {
+				index = i;
+				break;
+			}
+		}
+	}
+
+	return mpWeaponIndexToOption(index); // "Disabled" last
+#elif !defined(PLATFORM_N64)
+	return mpWeaponIndexToOption(g_MpSetup.weapons[slot]); // MOD: mods - "Disabled" last
+#else
 	s32 count = 0;
 	s32 i;
 
 	for (i = 0; i < g_MpSetup.weapons[slot]; i++) {
-		if (challengeIsFeatureUnlocked(g_MpWeapons[i].unlockfeature)) {
+		if (MPWEAPONLISTED(i)) {
 			count++;
 		}
 	}
 
 	return count;
+#endif
 }
 
 struct mpweapon *mpGetMpWeaponByLocation(s32 locationindex)
@@ -1060,7 +1304,84 @@ struct mpweapon *mpGetMpWeaponByLocation(s32 locationindex)
 	return &g_MpWeapons[mpweaponnum];
 }
 
+#ifdef PD_MODS
+// MOD: mods - another game's weapon presets (modweapons.c): listed after the game's, before
+// "Random Five", "Random" and "Custom", numbered from WEAPONSET_MODFIRST (a setup saves them as "Custom": its weapons are saved)
+#define WEAPONSET_MODFIRST 0x10
+#define MODWEAPONSETS_MAX  32
+
+static struct {
+	u16 name;
+	u8 mpweapons[NUM_MPWEAPONSLOTS];
+} g_ModWeaponSets[MODWEAPONSETS_MAX];
+static s32 g_NumModWeaponSets = 0;
+
+s32 mpAddModWeaponSet(u16 name, const u8 *mpweapons)
+{
+	if (g_NumModWeaponSets >= MODWEAPONSETS_MAX) {
+		return false;
+	}
+
+	g_ModWeaponSets[g_NumModWeaponSets].name = name;
+	memcpy(g_ModWeaponSets[g_NumModWeaponSets].mpweapons, mpweapons, NUM_MPWEAPONSLOTS);
+	g_NumModWeaponSets++;
+
+	return true;
+}
+
+static s32 mpIsModWeaponSet(s32 weaponsetnum)
+{
+	return weaponsetnum >= WEAPONSET_MODFIRST && weaponsetnum < WEAPONSET_MODFIRST + g_NumModWeaponSets;
+}
+
+#define NUMMODWEAPONSETS g_NumModWeaponSets
+#else
+#define NUMMODWEAPONSETS 0
+#endif
+
+#ifndef PLATFORM_N64
+// Random From's GE: shown when there are another game's presets
+s32 mpGetNumModWeaponSets(void)
+{
+	return NUMMODWEAPONSETS;
+}
+#endif
+
+#ifndef PLATFORM_N64
+// MOD: random preset - by murkantor (Perfect Dark Kai): after the presets (and another game's)
+// come "Random Five", "Random Preset", "Random" and "Custom"
+static const u8 g_MpWeaponSetExtras[] = { WEAPONSET_RANDOMFIVE, WEAPONSET_RANDOMPRESET, WEAPONSET_RANDOM, WEAPONSET_CUSTOM };
+
+static s32 mpCountWeaponSetThingGame(s32 weaponsetindex);
+
 s32 mpCountWeaponSetThing(s32 weaponsetindex)
+{
+	const s32 numpresets = mpCountWeaponSetThingGame(WEAPONSET_RANDOMFIVE);
+	s32 i;
+
+#ifdef PD_MODS
+	if (mpIsModWeaponSet(weaponsetindex)) {
+		return numpresets + (weaponsetindex - WEAPONSET_MODFIRST); // MOD: mods - after the game's
+	}
+#endif
+
+	if (weaponsetindex >= WEAPONSET_RANDOMFIVE) {
+		for (i = 0; i < ARRAYCOUNT(g_MpWeaponSetExtras) - 1; i++) {
+			if (g_MpWeaponSetExtras[i] == weaponsetindex) {
+				break;
+			}
+		}
+
+		return numpresets + NUMMODWEAPONSETS + i; // anything else is "Custom"
+	}
+
+	return mpCountWeaponSetThingGame(weaponsetindex);
+}
+
+static s32 mpCountWeaponSetThingGame(s32 weaponsetindex)
+#else
+s32 mpCountWeaponSetThing(s32 weaponsetindex)
+#endif
 {
 	s32 i;
 	s32 count = 0;
@@ -1101,11 +1422,35 @@ s32 func0f188f9c(s32 arg0)
 		}
 	}
 
+#ifndef PLATFORM_N64
+	// MOD: mods - another game's presets after the game's, then the random ones and "Custom"
+	if (i + arg0 >= WEAPONSET_RANDOMFIVE) {
+		s32 k = i + arg0 - WEAPONSET_RANDOMFIVE;
+
+#ifdef PD_MODS
+		if (k < g_NumModWeaponSets) {
+			return WEAPONSET_MODFIRST + k;
+		}
+
+		k -= g_NumModWeaponSets;
+#endif
+
+		return k < ARRAYCOUNT(g_MpWeaponSetExtras) ? g_MpWeaponSetExtras[k] : WEAPONSET_CUSTOM;
+	}
+#endif
+
 	return i + arg0;
 }
 
 s32 func0f189058(bool full)
 {
+#ifndef PLATFORM_N64
+	// MOD: random preset - one more entry
+	if (full) {
+		return mpCountWeaponSetThing(WEAPONSET_CUSTOM) + 1;
+	}
+#endif
+
 	return mpCountWeaponSetThing(full ? ARRAYCOUNT(g_MpWeaponSets) + 3 : ARRAYCOUNT(g_MpWeaponSets));
 }
 
@@ -1117,6 +1462,18 @@ s32 func0f189088(void)
 char *mpGetWeaponSetName(s32 index)
 {
 	index = func0f188f9c(index);
+
+#ifdef PD_MODS
+	if (mpIsModWeaponSet(index)) {
+		return langGet(g_ModWeaponSets[index - WEAPONSET_MODFIRST].name); // MOD: mods - another game's preset
+	}
+#endif
+
+#ifndef PLATFORM_N64
+	if (index == WEAPONSET_RANDOMPRESET) {
+		return "Random Preset\n"; // MOD: random preset
+	}
+#endif
 
 	if (index < 0 || index >= ARRAYCOUNT(g_MpWeaponSets) + 2) {
 		return langGet(L_MPWEAPONS_041); // "Custom"
@@ -1176,6 +1533,24 @@ void func0f18913c(void)
 		}
 	}
 
+#ifdef PD_MODS
+	// MOD: mods - another game's presets
+	for (i = 0; !done && i < g_NumModWeaponSets; i++) {
+		bool ok = true;
+
+		for (j = 0; j < NUM_MPWEAPONSLOTS; j++) {
+			if (g_ModWeaponSets[i].mpweapons[j] != g_MpSetup.weapons[j]) {
+				ok = false;
+			}
+		}
+
+		if (ok) {
+			done = true;
+			g_MpWeaponSetNum = WEAPONSET_MODFIRST + i;
+		}
+	}
+#endif
+
 	if (!done) {
 		g_MpWeaponSetNum = WEAPONSET_CUSTOM;
 	}
@@ -1184,18 +1559,12 @@ void func0f18913c(void)
 #ifndef PLATFORM_N64
 void mpSetRandomWeapons(u8 weapons[])
 {
-	s32 lockcount = 0;
 	s32 index = 0;
 	s32 i;
 
-	for (i = 0; i < NUM_MPWEAPONS; i++) {
-		if (challengeIsFeatureUnlocked(g_MpWeapons[i].unlockfeature)) {
-			if (g_MpWeaponSetRandomFilters[i] == 1) {
-				weapons[index] = i - lockcount;
-				index++;
-			}
-		} else {
-			lockcount++;
+	for (i = 0; i < MPWEAPONS_COUNT; i++) {
+		if (MPWEAPONLISTED(i) && g_MpWeaponSetRandomFilters[i] == 1) {
+			weapons[index++] = mpWeaponIndexToOption(i); // MOD: mods - by option ("Disabled" last)
 		}
 	}
 
@@ -1213,7 +1582,7 @@ void mpApplyWeaponSet(void)
 	s32 i;
 	u8 *ptr;
 #ifndef PLATFORM_N64
-	u8 randomweapons[NUM_MPWEAPONS];
+	u8 randomweapons[MPWEAPONS_MAX];
 #endif
 
 	if (g_MpWeaponSetNum >= 0 && g_MpWeaponSetNum < ARRAYCOUNT(g_MpWeaponSets)) {
@@ -1251,6 +1620,13 @@ void mpApplyWeaponSet(void)
 				g_MpSetup.weapons[i] = mpweaponnum;
 			}
 		}
+#ifdef PD_MODS
+	} else if (mpIsModWeaponSet(g_MpWeaponSetNum)) {
+		// MOD: mods - another game's preset: its weapons' rows
+		for (i = 0; i < ARRAYCOUNT(g_MpSetup.weapons); i++) {
+			g_MpSetup.weapons[i] = g_ModWeaponSets[g_MpWeaponSetNum - WEAPONSET_MODFIRST].mpweapons[i];
+		}
+#endif
 	} else if (g_MpWeaponSetNum == WEAPONSET_RANDOM) {
 #ifdef PLATFORM_N64
 		s32 numoptions = mpGetNumWeaponOptions();
@@ -1279,8 +1655,57 @@ void mpApplyWeaponSet(void)
 #endif
 
 		mpSetWeaponSlot(i, mpGetNumWeaponOptions() - 1);
+#ifndef PLATFORM_N64
+	} else if (g_MpWeaponSetNum == WEAPONSET_RANDOMPRESET) {
+		// MOD: random preset - by murkantor (Perfect Dark Kai): one of the presets at random, applied
+		// like a chosen one, from Random From's pool (mppresets.h): the game's (PD), another game's
+		// when its weapons are on (GE), the saved ones (Custom), or all of them
+		const s32 from = g_MpRandomPresetFrom;
+		s32 numpd = mpCountWeaponSetThingGame(WEAPONSET_RANDOMFIVE);
+		s32 numge = NUMMODWEAPONSETS;
+		s32 numcustom = mppresetsCount();
+		s32 pick;
+
+		if (from != MPRANDOMPRESET_ALL) {
+			const s32 total = (from == MPRANDOMPRESET_PD ? numpd : 0) + (from == MPRANDOMPRESET_GE ? numge : 0) + (from == MPRANDOMPRESET_CUSTOM ? numcustom : 0);
+
+			if (total > 0) {
+				numpd = from == MPRANDOMPRESET_PD ? numpd : 0;
+				numge = from == MPRANDOMPRESET_GE ? numge : 0;
+				numcustom = from == MPRANDOMPRESET_CUSTOM ? numcustom : 0;
+			} else {
+				sysLogPrintf(LOG_NOTE, "MP: random preset: none from %d, from all", from);
+			}
+		}
+
+		mppresetsRolled(-1);
+
+		if (numpd + numge + numcustom > 0) {
+			pick = rngRandom() % (numpd + numge + numcustom);
+
+			if (pick >= numpd + numge) {
+				mppresetsRolled(pick - numpd - numge);
+			} else {
+				// (another game's are listed right after the game's)
+				g_MpWeaponSetNum = func0f188f9c(pick < numpd ? pick : mpCountWeaponSetThingGame(WEAPONSET_RANDOMFIVE) + pick - numpd);
+				sysLogPrintf(LOG_NOTE, "MP: random preset: %s", mpGetWeaponSetName(mpGetWeaponSet()));
+				mpApplyWeaponSet();
+				g_MpWeaponSetNum = WEAPONSET_RANDOMPRESET;
+			}
+		}
+#endif
 	}
 }
+
+#ifndef PLATFORM_N64
+// Random Five, Random Preset or Random: rolled again by Auto Random (MOD: random preset)
+bool mpWeaponSetIsRandom(void)
+{
+	return g_MpWeaponSetNum == WEAPONSET_RANDOM
+		|| g_MpWeaponSetNum == WEAPONSET_RANDOMFIVE
+		|| g_MpWeaponSetNum == WEAPONSET_RANDOMPRESET;
+}
+#endif
 
 void mpSetWeaponSet(s32 weaponsetnum)
 {
@@ -1290,7 +1715,11 @@ void mpSetWeaponSet(s32 weaponsetnum)
 
 void func0f1895e8(void)
 {
-	if (g_MpWeaponSetNum < ARRAYCOUNT(g_MpWeaponSets)) {
+	if (g_MpWeaponSetNum < ARRAYCOUNT(g_MpWeaponSets)
+#ifdef PD_MODS
+			|| mpIsModWeaponSet(g_MpWeaponSetNum) // MOD: mods
+#endif
+			) {
 		mpApplyWeaponSet();
 	}
 }
@@ -1340,6 +1769,10 @@ Gfx *mpRenderModalText(Gfx *gdl)
 
 #if VERSION >= VERSION_JPN_FINAL
 	g_ScaleX = g_ViRes == VIRES_HI ? 2 : 1;
+#elif defined(JPNLAYOUT)
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		g_ScaleX = g_ViRes == VIRES_HI ? 2 : 1;
+	}
 #endif
 
 	if (g_MpSetup.paused == MPPAUSEMODE_PAUSED) {
@@ -1354,6 +1787,10 @@ Gfx *mpRenderModalText(Gfx *gdl)
 
 #if VERSION >= VERSION_JPN_FINAL
 		x = x / g_ScaleX;
+#elif defined(JPNLAYOUT)
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			x = x / g_ScaleX;
+		}
 #endif
 
 #if VERSION >= VERSION_NTSC_1_0
@@ -1373,6 +1810,11 @@ Gfx *mpRenderModalText(Gfx *gdl)
 		// Use smaller fonts
 		textMeasure(&textheight, &textwidth, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
 #else
+#ifdef JPNLAYOUT
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			textMeasure(&textheight, &textwidth, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0);
+		} else
+#endif
 		textMeasure(&textheight, &textwidth, text, g_CharsHandelGothicMd, g_FontHandelGothicMd, 0);
 #endif
 		x -= textwidth / 2;
@@ -1382,6 +1824,11 @@ Gfx *mpRenderModalText(Gfx *gdl)
 #elif PAL
 		gdl = textRender(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, (red << 24) | 0x00ff00ff, 0x000000ff, viGetWidth(), viGetWidth(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, (red << 24) | 0x00ff00ff, viGetWidth(), viGetWidth(), 0, 0);
+		} else
+#endif
 		gdl = textRender(gdl, &x, &y, text, g_CharsHandelGothicMd, g_FontHandelGothicMd, (red << 24) | 0x00ff00ff, 0x000000ff, viGetWidth(), viGetWidth(), 0, 0);
 #endif
 
@@ -1393,6 +1840,11 @@ Gfx *mpRenderModalText(Gfx *gdl)
 			&& g_Vars.currentplayer->deathanimfinished
 			&& !(g_Vars.coopplayernum >= 0 && ((g_Vars.bond->isdead && g_Vars.coop->isdead) || !g_Vars.currentplayer->coopcanrestart || g_InCutscene))
 			&& !(g_Vars.antiplayernum >= 0 && ((g_Vars.currentplayer != g_Vars.anti || g_InCutscene)))
+#ifndef PLATFORM_N64
+			// MOD: combat simulator extras - out of lives: no "Press START" (the screen stays
+			// black; the lives label says "Out")
+			&& mpextrasCanRespawn(g_Vars.currentplayer->prop->chr)
+#endif
 			&& g_NumReasonsToEndMpMatch == 0) {
 		// Render "Press START" text
 		gdl = text0f153628(gdl);
@@ -1403,6 +1855,10 @@ Gfx *mpRenderModalText(Gfx *gdl)
 
 #if VERSION >= VERSION_JPN_FINAL
 		x = x / g_ScaleX;
+#elif defined(JPNLAYOUT)
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			x = x / g_ScaleX;
+		}
 #endif
 
 		y = viGetViewTop() + viGetViewHeight() / 2;
@@ -1413,6 +1869,11 @@ Gfx *mpRenderModalText(Gfx *gdl)
 #if VERSION >= VERSION_JPN_FINAL
 		gdl = func0f1574d0jf(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0xff0000ff, 0x000000ff, viGetWidth(), viGetWidth(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+		if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+			gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0xff0000ff, viGetWidth(), viGetWidth(), 0, 0);
+		} else
+#endif
 		gdl = textRender(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0xff0000ff, 0x000000ff, viGetWidth(), viGetWidth(), 0, 0);
 #endif
 
@@ -1423,6 +1884,10 @@ Gfx *mpRenderModalText(Gfx *gdl)
 
 #if VERSION >= VERSION_JPN_FINAL
 			countdownx = countdownx / g_ScaleX;
+#elif defined(JPNLAYOUT)
+			if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+				countdownx = countdownx / g_ScaleX;
+			}
 #endif
 			sprintf(text, "%d\n", (g_Vars.currentplayer->deadtimer + TICKS(60) - 1) / TICKS(60));
 
@@ -1433,6 +1898,11 @@ Gfx *mpRenderModalText(Gfx *gdl)
 #if VERSION >= VERSION_JPN_FINAL
 			gdl = func0f1574d0jf(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0xff0000ff, 0x000000ff, viGetWidth(), viGetWidth(), 0, 0);
 #else
+#ifdef JPNLAYOUT
+			if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+				gdl = textRenderProjected(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0xff0000ff, viGetWidth(), viGetWidth(), 0, 0);
+			} else
+#endif
 			gdl = textRender(gdl, &x, &y, text, g_CharsHandelGothicSm, g_FontHandelGothicSm, 0xff0000ff, 0x000000ff, viGetWidth(), viGetWidth(), 0, 0);
 #endif
 		}
@@ -1444,6 +1914,10 @@ Gfx *mpRenderModalText(Gfx *gdl)
 
 #if VERSION >= VERSION_JPN_FINAL
 	g_ScaleX = 1;
+#elif defined(JPNLAYOUT)
+	if (g_Jpn) { // MOD: languages - Japanese: the JPN version's
+		g_ScaleX = 1;
+	}
 #endif
 
 	return gdl;
@@ -1757,7 +2231,11 @@ struct mphead g_MpBeauHeads[] = {
 	{ HEAD_BEAU6, 0 },
 };
 
+#ifdef PD_MODS
+static struct mphead g_MpHeadsGame[] = { // MOD: All in One - copied into g_MpHeads (mpInitCharacterLists)
+#else
 struct mphead g_MpHeads[] = {
+#endif
 	// head, require feature
 	{ /*0x00*/ HEAD_DARK_COMBAT,  0                          },
 	{ /*0x01*/ HEAD_DARK_FROCK,   MPFEATURE_CHR_CI           },
@@ -1838,7 +2316,11 @@ struct mphead g_MpHeads[] = {
 	{ /*0x4a*/ HEAD_WINNER,       0                          },
 };
 
+#ifdef PD_MODS
+static u32 g_BotHeadsGame[] = {
+#else
 u32 g_BotHeads[] = {
+#endif
 	MPHEAD_JON,
 	MPHEAD_BEAU1,
 	MPHEAD_ROSS,
@@ -1918,7 +2400,11 @@ struct botprofile g_BotProfiles[] = {
 	{ BOTTYPE_VENGE,   BOTDIFF_NORMAL,  L_MISC_105, MPBODY_ALASKAN_GUARD, 0                         },
 };
 
+#ifdef PD_MODS
+static struct mpbody g_MpBodiesGame[] = {
+#else
 struct mpbody g_MpBodies[] = {
+#endif
 	// global body ID,                name,            head,             require feature
 	/*0x00*/ { BODY_DARK_COMBAT,      L_OPTIONS_016,   HEAD_DARK_COMBAT, 0                          },
 	/*0x01*/ { BODY_DARK_TRENCH,      L_OPTIONS_017,   HEAD_DARK_COMBAT, MPFEATURE_CHR_JOTRENCH     },
@@ -1983,7 +2469,11 @@ struct mpbody g_MpBodies[] = {
 	/*0x3c*/ { BODY_DJBOND,           L_OPTIONS_070,   1000,             MPFEATURE_8BOTS            },
 };
 
+#ifdef PD_MODS
+static u32 g_MpMaleHeadsGame[] = {
+#else
 u32 g_MpMaleHeads[] = {
+#endif
 	HEAD_JON,
 	HEAD_BEAU1,
 	HEAD_ROSS,
@@ -2032,7 +2522,11 @@ u32 g_MpMaleHeads[] = {
 #endif
 };
 
+#ifdef PD_MODS
+static u32 g_MpFemaleHeadsGame[] = {
+#else
 u32 g_MpFemaleHeads[] = {
+#endif
 	HEAD_ALEX,
 	HEAD_JULIANNE,
 	HEAD_LAURA,
@@ -2041,6 +2535,48 @@ u32 g_MpFemaleHeads[] = {
 	HEAD_EILEEN_T,
 	HEAD_EILEEN_H,
 };
+
+#ifdef PD_MODS
+// MOD: All in One - the character lists with room for the All in One Mod's: the game's own
+// first (so MPHEAD_*, MPBODY_* and saved numbers keep their meaning), its own after them
+struct mphead g_MpHeads[MAX_MPHEADS];
+struct mpbody g_MpBodies[MAX_MPBODIES];
+u32 g_BotHeads[MAX_MPBOTHEADS];
+u32 g_MpMaleHeads[MAX_MPRANDOMHEADS];
+u32 g_MpFemaleHeads[MAX_MPRANDOMHEADS];
+s32 g_MpNumHeads, g_MpNumBodies, g_MpNumBotHeads, g_MpNumMaleHeads, g_MpNumFemaleHeads;
+const s32 g_MpNumGameHeads = ARRAYCOUNT(g_MpHeadsGame);
+const s32 g_MpNumGameBodies = ARRAYCOUNT(g_MpBodiesGame);
+s32 g_MpBodyDrCaroll = ARRAYCOUNT(g_MpBodiesGame) + 1; // the number standing for Dr. Caroll (the CI's profiles)
+
+PD_CONSTRUCTOR static void mpInitCharacterLists(void)
+{
+	memcpy(g_MpHeads, g_MpHeadsGame, sizeof(g_MpHeadsGame));
+	memcpy(g_MpBodies, g_MpBodiesGame, sizeof(g_MpBodiesGame));
+	memcpy(g_BotHeads, g_BotHeadsGame, sizeof(g_BotHeadsGame));
+	memcpy(g_MpMaleHeads, g_MpMaleHeadsGame, sizeof(g_MpMaleHeadsGame));
+	memcpy(g_MpFemaleHeads, g_MpFemaleHeadsGame, sizeof(g_MpFemaleHeadsGame));
+	g_MpNumHeads = ARRAYCOUNT(g_MpHeadsGame);
+	g_MpNumBodies = ARRAYCOUNT(g_MpBodiesGame);
+	g_MpNumBotHeads = ARRAYCOUNT(g_BotHeadsGame);
+	g_MpNumMaleHeads = ARRAYCOUNT(g_MpMaleHeadsGame);
+	g_MpNumFemaleHeads = ARRAYCOUNT(g_MpFemaleHeadsGame);
+}
+
+#define MPHEADS_COUNT g_MpNumHeads
+#define MPBODIES_COUNT g_MpNumBodies
+#define MPBOTHEADS_COUNT g_MpNumBotHeads
+#define MPMALEHEADS_COUNT g_MpNumMaleHeads
+#define MPFEMALEHEADS_COUNT g_MpNumFemaleHeads
+#define MPBODY_DRCAROLL_NUM g_MpBodyDrCaroll
+#else
+#define MPHEADS_COUNT ARRAYCOUNT(g_MpHeads)
+#define MPBODIES_COUNT ARRAYCOUNT(g_MpBodies)
+#define MPBOTHEADS_COUNT ARRAYCOUNT(g_BotHeads)
+#define MPMALEHEADS_COUNT ARRAYCOUNT(g_MpMaleHeads)
+#define MPFEMALEHEADS_COUNT ARRAYCOUNT(g_MpFemaleHeads)
+#define MPBODY_DRCAROLL_NUM (ARRAYCOUNT(g_MpBodies) + 1)
+#endif
 
 /**
  * Calculate player awards, medals, and update character statistics.
@@ -2196,7 +2732,7 @@ void mpCalculateAwards(void)
 
 					for (j = 0; j < MAX_MPCHRS; j++) {
 #if VERSION >= VERSION_NTSC_1_0
-						if (g_MpSetup.chrslots & (1 << j))
+						if (g_MpSetup.chrslots & MPCHRSLOT(j))
 #endif
 						{
 							struct mpchrconfig *othermpchr = MPCHR(j);
@@ -2225,7 +2761,7 @@ void mpCalculateAwards(void)
 
 					for (j = 0; j < MAX_MPCHRS; j++) {
 #if VERSION >= VERSION_NTSC_1_0
-						if (g_MpSetup.chrslots & (1 << j))
+						if (g_MpSetup.chrslots & MPCHRSLOT(j))
 #endif
 						{
 							struct mpchrconfig *othermpchr = MPCHR(j);
@@ -2412,7 +2948,7 @@ void mpCalculateAwards(void)
 		s32 k;
 
 		for (k = 0; k < MAX_MPCHRS; k++) {
-			if (g_MpSetup.chrslots & (1 << k)) {
+			if (g_MpSetup.chrslots & MPCHRSLOT(k)) {
 				s32 totalkills = 0;
 				struct mpchrconfig *mpchr = MPCHR(k);
 
@@ -2541,8 +3077,7 @@ void mpEndMatch(void)
 
 #ifndef PLATFORM_N64
 	if (g_MpSetup.options & MPOPTION_AUTORANDOMWEAPON_END) {
-		if (g_MpWeaponSetNum == WEAPONSET_RANDOM
-				|| g_MpWeaponSetNum == WEAPONSET_RANDOMFIVE) {
+		if (mpWeaponSetIsRandom()) { // MOD: random preset
 			mpApplyWeaponSet();
 		}
 	}
@@ -2553,12 +3088,12 @@ void mpEndMatch(void)
 
 s32 mpGetNumHeads2(void)
 {
-	return ARRAYCOUNT(g_MpHeads);
+	return MPHEADS_COUNT;
 }
 
 s32 mpGetNumHeads(void)
 {
-	return ARRAYCOUNT(g_MpHeads);
+	return MPHEADS_COUNT;
 }
 
 s32 mpGetHeadId(u8 headnum)
@@ -2583,17 +3118,17 @@ s32 mpGetNumBeauHeads(void)
 
 u32 mpGetNumBodies(void)
 {
-	return ARRAYCOUNT(g_MpBodies);
+	return MPBODIES_COUNT;
 }
 
 s32 mpGetBodyId(u8 bodynum)
 {
 	/**
 	 * @bug: bodynum 61 (0x3d) would cause an array overflow.
-	 * ARRAYCOUNT(g_MpBodies) is 61.
+	 * MPBODIES_COUNT is 61.
 	 */
-	if (bodynum > ARRAYCOUNT(g_MpBodies)) {
-		if (bodynum == ARRAYCOUNT(g_MpBodies) + 1) {
+	if (bodynum > MPBODIES_COUNT) {
+		if (bodynum == MPBODY_DRCAROLL_NUM) {
 			return BODY_DRCAROLL;
 		}
 
@@ -2608,10 +3143,10 @@ s32 mpGetMpbodynumByBodynum(u16 bodynum)
 	s32 i;
 
 	if (bodynum == BODY_DRCAROLL) {
-		return ARRAYCOUNT(g_MpBodies) + 1;
+		return MPBODY_DRCAROLL_NUM;
 	}
 
-	for (i = 0; i < ARRAYCOUNT(g_MpBodies); i++) {
+	for (i = 0; i < MPBODIES_COUNT; i++) {
 		if (g_MpBodies[i].bodynum == bodynum) {
 			return i;
 		}
@@ -2623,7 +3158,7 @@ s32 mpGetMpbodynumByBodynum(u16 bodynum)
 char *mpGetBodyName(u8 mpbodynum)
 {
 	// @bug: This should be >=
-	if (mpbodynum > ARRAYCOUNT(g_MpBodies)) {
+	if (mpbodynum > MPBODIES_COUNT) {
 		mpbodynum = 0;
 	}
 
@@ -2633,7 +3168,7 @@ char *mpGetBodyName(u8 mpbodynum)
 u8 mpGetBodyRequiredFeature(u8 mpbodynum)
 {
 	// @bug: This should be >=
-	if (mpbodynum > ARRAYCOUNT(g_MpBodies)) {
+	if (mpbodynum > MPBODIES_COUNT) {
 		mpbodynum = 0;
 	}
 
@@ -2646,21 +3181,32 @@ s32 mpGetMpheadnumByMpbodynum(s32 mpbodynum)
 	s32 index = 0;
 	s32 i;
 
+#ifdef PD_MODS
+	if (mpbodynum >= (modaioCharsExtended() ? MPBODIES_COUNT : HEAD_VD)) { // MOD: All in One - its bodies go further
+#else
 	if (mpbodynum >= HEAD_VD) {
+#endif
 		mpbodynum = 0;
 	}
 
 	headnum = g_MpBodies[mpbodynum].headnum;
 
+#ifdef PD_MODS
+	if (headnum == 1001) {
+		// MOD: All in One - a random GoldenEye X head
+		headnum = modaioRandomGexHead(g_HeadsAndBodies[g_MpBodies[mpbodynum].bodynum].ismale);
+	}
+#endif
+
 	if (headnum == 1000) {
 		if (g_HeadsAndBodies[g_MpBodies[mpbodynum].bodynum].ismale) {
-			headnum = g_MpMaleHeads[rngRandom() % ARRAYCOUNT(g_MpMaleHeads)];
+			headnum = g_MpMaleHeads[rngRandom() % MPMALEHEADS_COUNT];
 		} else {
-			headnum = g_MpFemaleHeads[rngRandom() % ARRAYCOUNT(g_MpFemaleHeads)];
+			headnum = g_MpFemaleHeads[rngRandom() % MPFEMALEHEADS_COUNT];
 		}
 	}
 
-	for (i = 0; i != ARRAYCOUNT(g_MpHeads); i++) {
+	for (i = 0; i != MPHEADS_COUNT; i++) {
 		if (g_MpHeads[i].headnum == headnum) {
 			index = i;
 		}
@@ -2679,11 +3225,11 @@ void mpFindUnusedHeadAndBody(u8 *mpheadnum, u8 *mpbodynum)
 
 	do {
 		available = true;
-		trympheadnum = rngRandom() % ARRAYCOUNT(g_MpHeads);
-		trympbodynum = rngRandom() % ARRAYCOUNT(g_MpBodies);
+		trympheadnum = rngRandom() % MPHEADS_COUNT;
+		trympbodynum = rngRandom() % MPBODIES_COUNT;
 
 		for (i = 0; i < MAX_MPCHRS; i++) {
-			if (g_MpSetup.chrslots & (1 << i)) {
+			if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 				mpchr = MPCHR(i);
 
 				if (mpchr->mpheadnum == trympheadnum) {
@@ -2709,7 +3255,7 @@ s32 mpChooseRandomLockPlayer(void)
 	s32 i;
 
 	for (i = (start + 1) % 4;; i = (i + 1) % 4) {
-		if ((g_MpSetup.chrslots & (1 << i)) || i == start) {
+		if ((g_MpSetup.chrslots & MPCHRSLOT(i)) || i == start) {
 			break;
 		}
 	}
@@ -2765,13 +3311,17 @@ void mpCalculateLockIfLastWinnerOrLoser(void)
 
 	if (g_MpLockInfo.lockedplayernum >= 0
 			&& g_BossFile.locktype != MPLOCKTYPE_CHALLENGE
-			&& (g_MpSetup.chrslots & (1 << g_MpLockInfo.lockedplayernum)) == 0) {
+			&& (g_MpSetup.chrslots & MPCHRSLOT(g_MpLockInfo.lockedplayernum)) == 0) {
 		g_MpLockInfo.lastwinner = g_MpLockInfo.lastloser = -1;
 		g_MpLockInfo.lockedplayernum = mpChooseRandomLockPlayer();
 	}
 }
 
+#ifdef PD_MODS
+static struct mptrack g_MpTracksGame[] = {
+#else
 struct mptrack g_MpTracks[] = {
+#endif
 	// Audio ID, duration, name, unlock after stage
 	/*0x00*/ { MUSIC_DARK_COMBAT,     160, L_MISC_124, -1 }, // "Dark Combat"
 	/*0x01*/ { MUSIC_SKEDAR_MYSTERY,  170, L_MISC_125, -1 }, // "Skedar Mystery"
@@ -2822,6 +3372,188 @@ struct mptrack g_MpTracks[] = {
 #endif
 };
 
+#ifdef PD_MODS
+// MOD: All in One - and the All in One Mod's tracks after the game's; MOD: mods - and another
+// game's (GoldenEye X's) after those
+struct mptrack g_MpTracks[MAX_MPTRACKS];
+s32 g_MpNumTracks;
+
+PD_CONSTRUCTOR static void mpInitTrackList(void)
+{
+	memcpy(g_MpTracks, g_MpTracksGame, sizeof(g_MpTracksGame));
+	g_MpNumTracks = ARRAYCOUNT(g_MpTracksGame);
+}
+
+// a track after the others (modloader.c): false when the list is full
+s32 mpAddTrack(s32 musicnum, s32 duration, s32 name)
+{
+	if (g_MpNumTracks >= MAX_MPTRACKS) {
+		return false;
+	}
+
+	g_MpTracks[g_MpNumTracks].musicnum = musicnum;
+	g_MpTracks[g_MpNumTracks].duration = duration;
+	g_MpTracks[g_MpNumTracks].name = name;
+	g_MpTracks[g_MpNumTracks].unlockstage = -1;
+	g_MpNumTracks++;
+
+	return true;
+}
+
+// MOD: mods - a track's index by its name (any case, the name's newline ignored), else -1
+s32 mpFindTrackByName(const char *label)
+{
+	for (s32 i = 0; i < g_MpNumTracks; i++) {
+		const char *t = langGet(g_MpTracks[i].name);
+		s32 k = 0;
+
+		if (!t) {
+			continue;
+		}
+
+		while (label[k] && t[k] && t[k] != '\n'
+				&& (label[k] | 0x20) == (t[k] | 0x20)) {
+			k++;
+		}
+
+		if (label[k] == '\0' && (t[k] == '\0' || t[k] == '\n')) {
+			return i;
+		}
+	}
+
+	return -1;
+}
+
+// MOD: mods - a track's duration in the list (by its sequence), else -1
+s32 mpGetTrackDuration(s32 musicnum)
+{
+	for (s32 i = 0; i < g_MpNumTracks; i++) {
+		if (g_MpTracks[i].musicnum == musicnum) {
+			return g_MpTracks[i].duration;
+		}
+	}
+
+	return -1;
+}
+
+#define MPTRACKS_COUNT g_MpNumTracks
+#else
+#define MPTRACKS_COUNT ARRAYCOUNT(g_MpTracks)
+#endif
+
+#ifdef PD_MODS
+static s32 mpFindMpHead(s32 headnum)
+{
+	for (s32 i = 0; i < g_MpNumHeads; i++) {
+		if (g_MpHeads[i].headnum == headnum) {
+			return i;
+		}
+	}
+
+	return -1;
+}
+
+// MOD: All in One - the All in One Mod's characters and tracks after the game's (modaioInit)
+void mpInstallAioCharacters(void)
+{
+	s32 i;
+	s32 j;
+
+	for (i = 0; i < g_AioMpHeadsCount && g_MpNumHeads < MAX_MPHEADS; i++) {
+		if (mpFindMpHead(g_AioMpHeads[i].headnum) < 0) {
+			g_MpHeads[g_MpNumHeads++] = g_AioMpHeads[i];
+		}
+	}
+
+	for (i = 0; i < g_AioMpBodiesCount && g_MpNumBodies < MAX_MPBODIES; i++) {
+		for (j = 0; j < g_MpNumBodies; j++) {
+			if (g_MpBodies[j].bodynum == g_AioMpBodies[i].bodynum) {
+				break;
+			}
+		}
+
+		if (j == g_MpNumBodies) {
+			g_MpBodies[g_MpNumBodies++] = g_AioMpBodies[i];
+		}
+	}
+
+	// Dr. Caroll's number for the CI's profiles: past the list
+	g_MpBodyDrCaroll = 0xfe; // (0xff is a simulant's "use its profile")
+
+	// the random heads of its bodies with no head of their own (heads by number)
+	for (i = 0; i < g_AioMpMaleHeadsCount && i < MAX_MPRANDOMHEADS; i++) {
+		g_MpMaleHeads[i] = g_AioMpMaleHeads[i];
+	}
+
+	g_MpNumMaleHeads = i;
+
+	for (i = 0; i < g_AioMpFemaleHeadsCount && i < MAX_MPRANDOMHEADS; i++) {
+		g_MpFemaleHeads[i] = g_AioMpFemaleHeads[i];
+	}
+
+	g_MpNumFemaleHeads = i;
+
+	// the simulants' random heads (numbers in its own list)
+	g_MpNumBotHeads = 0;
+
+	for (i = 0; i < g_AioBotHeadsCount && g_MpNumBotHeads < MAX_MPBOTHEADS; i++) {
+		s32 index = g_AioBotHeads[i] < g_AioMpHeadsCount ? mpFindMpHead(g_AioMpHeads[g_AioBotHeads[i]].headnum) : -1;
+
+		if (index >= 0) {
+			g_BotHeads[g_MpNumBotHeads++] = index;
+		}
+	}
+
+	// its music after the game's
+	for (i = g_MpNumTracks; i < g_AioMpTracksCount && g_MpNumTracks < MAX_MPTRACKS; i++) {
+		g_MpTracks[g_MpNumTracks++] = g_AioMpTracks[i];
+	}
+
+	// and a newer release's tracks (its sequences past the ones its tables know), the same way:
+	// after its track they belong with (its Offices after its Suburb X), or after all of them
+	{
+		s32 pass;
+
+		for (pass = 0; pass < 2; pass++) {
+			for (i = 0; i < modaioGetNumExtraTracks() && g_MpNumTracks < MAX_MPTRACKS; i++) {
+				const s32 after = modaioGetExtraTrackAfter(i);
+				s32 at = g_MpNumTracks;
+				s32 j;
+				char name[48];
+				struct mptrack track;
+
+				if ((pass == 0) != (after != 0)) {
+					continue;
+				}
+
+				track.musicnum = modaioGetExtraTrack(i, name, sizeof(name));
+				track.duration = 120;
+				track.name = modloaderAddText(name);
+				track.unlockstage = -1;
+
+				if (after) {
+					for (j = 0; j < g_MpNumTracks; j++) {
+						if (g_MpTracks[j].musicnum == after) {
+							at = j + 1;
+							break;
+						}
+					}
+				}
+
+				for (j = g_MpNumTracks; j > at; j--) {
+					g_MpTracks[j] = g_MpTracks[j - 1];
+				}
+
+				g_MpTracks[at] = track;
+				g_MpNumTracks++;
+			}
+		}
+	}
+
+	sysLogPrintf(LOG_NOTE, "AIO: %d multiplayer heads, %d bodies, %d simulant heads, %d tracks", g_MpNumHeads, g_MpNumBodies, g_MpNumBotHeads, g_MpNumTracks);
+}
+#endif
+
 bool mpIsTrackUnlocked(s32 tracknum)
 {
 	s16 stageindex = g_MpTracks[tracknum].unlockstage;
@@ -2861,7 +3593,7 @@ s32 mpGetTrackNumAtSlotIndex(s32 slotindex)
 	s32 i;
 	s32 numunlocked = 0;
 
-	for (i = 0; i != ARRAYCOUNT(g_MpTracks); i++) {
+	for (i = 0; i != MPTRACKS_COUNT; i++) {
 		if (mpIsTrackUnlocked(i)) {
 			if (numunlocked == slotindex) {
 				break;
@@ -2876,7 +3608,7 @@ s32 mpGetTrackNumAtSlotIndex(s32 slotindex)
 
 s32 mpGetNumUnlockedTracks(void)
 {
-	return mpGetTrackSlotIndex(ARRAYCOUNT(g_MpTracks));
+	return mpGetTrackSlotIndex(MPTRACKS_COUNT);
 }
 
 s32 mpGetTrackMusicNum(s32 slotindex)
@@ -2892,6 +3624,103 @@ char *mpGetTrackName(s32 slotindex)
 
 	return langGet(g_MpTracks[tracknum].name);
 }
+
+#ifdef PD_MODS
+/**
+ * MOD: mods - Random PD / Random GE and Select PD / Select GE (Select Tune): kind
+ * MUSICKIND_PD (the game's own) or MUSICKIND_GE (another game's), -1 any. Custom
+ * tracks (a custom level's, the All in One Mod's own) are only in Random / Select All.
+ */
+static bool mpTrackIsKind(s32 tracknum, s32 kind)
+{
+	return kind < 0 || modloaderMusicKind(g_MpTracks[tracknum].musicnum) == kind;
+}
+
+s32 mpGetNumUnlockedTracksOfKind(s32 kind)
+{
+	s32 count = 0;
+
+	for (s32 i = 0; i < MPTRACKS_COUNT; i++) {
+		if (mpIsTrackUnlocked(i) && mpTrackIsKind(i, kind)) {
+			count++;
+		}
+	}
+
+	return count;
+}
+
+// Multiple Tunes: just the kind's tracks
+void mpSelectMultiTracksOfKind(s32 kind)
+{
+	mpDisableAllMultiTracks();
+
+	for (s32 i = 0; i < MPTRACKS_COUNT; i++) {
+		if (mpTrackIsKind(i, kind)) {
+			g_BossFile.multipletracknums[i >> 3] |= 1 << (i & 7);
+		}
+	}
+}
+
+// Random: an unlocked track of the kind (any when there's none), not the last one if there are others
+// MOD: PD map tunes - Horseshoe Valley's music is only picked in Valley (Map Tunes and Random)
+static bool mpArenaNameIs(const char *arenaname, const char *name);
+
+static s32 mpTrackOnlyElsewhere(s32 tracknum)
+{
+	extern const char *mpGetArenaNameByStage(s32 stagenum);
+
+	return tracknum >= 0 && tracknum == mpFindTrackByName("Horseshoe Valley")
+		&& !mpArenaNameIs(mpGetArenaNameByStage(g_Vars.stagenum), "Valley");
+}
+
+static s32 mpChooseRandomTrack(s32 kind)
+{
+	s32 count = 0;
+	s32 index;
+	s32 i;
+
+	for (i = 0; i < MPTRACKS_COUNT; i++) {
+		if (mpIsTrackUnlocked(i) && mpTrackIsKind(i, kind) && !mpTrackOnlyElsewhere(i)) {
+			count++;
+		}
+	}
+
+	if (count == 0) {
+		kind = -1;
+
+		for (i = 0; i < MPTRACKS_COUNT; i++) {
+			if (mpIsTrackUnlocked(i) && !mpTrackOnlyElsewhere(i)) {
+				count++;
+			}
+		}
+	}
+
+	if (count == 0) {
+		return 0;
+	}
+
+	for (s32 tries = 0; tries < 10; tries++) {
+		index = rngRandom() % count;
+
+		for (i = 0; i < MPTRACKS_COUNT; i++) {
+			if (mpIsTrackUnlocked(i) && mpTrackIsKind(i, kind) && !mpTrackOnlyElsewhere(i) && index-- == 0) {
+				break;
+			}
+		}
+
+		if (count == 1 || i != g_MpLockInfo.unk04) {
+			break;
+		}
+	}
+
+	return i < MPTRACKS_COUNT ? i : 0;
+}
+
+void mpSetTrackToRandomKind(s32 tracknum)
+{
+	g_BossFile.tracknum = tracknum; // MPTRACK_RANDOM*
+}
+#endif
 
 void mpSetUsingMultipleTunes(bool enable)
 {
@@ -2979,10 +3808,497 @@ s32 mpGetCurrentTrackSlotNum(void)
 	return mpGetTrackSlotIndex(g_BossFile.tracknum);
 }
 
+#ifdef PD_MODS
+/**
+ * MOD: menu cleanup - Soundtrack's "Map Tunes": a track that goes with the arena being
+ * played, picked from the custom level's own music, the stage's own (its solo mission's main and
+ * X themes), the tracks sharing a word with the arena's name (Villa: Carrington Villa) and a few
+ * guesses for the game's arenas below; the other Soundtrack settings when there's none. With Multiple Tunes, one after another.
+ * Saved in music.ini (modloader.c).
+ */
+extern s32 g_ModMusicRecommended;
+extern struct stagemusic g_StageTracks[];
+extern const char *mpGetArenaNameByStage(s32 stagenum);
+
+// Map Tunes chosen for an arena (its stage and name: the All in One Mod's arenas have stage
+// numbers of their own, and a name tells "Temple" from GoldenEye X's): these tracks and no
+// others (but a custom level's own music). MAPTUNES_GE: GoldenEye X's tracks too (not MI6 Hub or
+// End Credits); MAPTUNES_GEX: its X tracks too; MAPTUNES_GEPOOL: the tracks GoldenEye picks from
+// for an arena without music of its own (g_MpGeRandomTracks). An arena not listed gets the tracks
+// found for it (the stage's mission themes, tracks sharing a word with its name).
+#define MAPTUNES_GE     0x01
+#define MAPTUNES_GEX    0x02
+#define MAPTUNES_GEPOOL 0x04 // MOD: GE map tunes
+#define MAPTUNES_PDPOOL 0x08 // MOD: PD map tunes - the game's tracks as GoldenEye's pool has its own (g_MpPdPoolTracks)
+
+// MOD: GE map tunes - GoldenEye's random_tracks by GoldenEye X's names (its multiplayer themes
+// have none there)
+static const char *g_MpGeRandomTracks[] = {
+	"Train", "Depot", "Citadel", "Facility", "Control", "Dam", "Frigate", "Archives", "Silo",
+	"Streets", "Bunker", "Bunker II", "Statue", "Elevator 1", "Cradle", "Elevator 2", "Egyptian",
+	"Aztec", "Caverns", "Surface II",
+	"Train X", "Facility X", "Depot X", "Control X", "Caverns X", "Dam X", "Frigate X", "Archives X",
+	"Silo X", "Streets X", "Bunker X", "Bunker II X", "Jungle X", "Statue X", "Aztec X", "Egyptian X",
+	"Cradle X",
+	"Runway", "Runway X", "Surface",
+};
+
+// MOD: PD map tunes - the game's counterpart of GoldenEye's pool: its Combat Simulator themes,
+// every mission's theme and X theme and the Skedar Warrior (not the Carrington Institute hub or
+// the end credits), and the All in One Mod's bonus tracks when they're there (its own and its
+// newer releases')
+static const char *g_MpPdPoolTracks[] = {
+	"Dark Combat", "Skedar Mystery", "CI Operative", "dataDyne Action", "Maian Tears", "Alien Conflict",
+	"dD Central", "dD Central X", "dD Research", "dD Research X", "dD Extraction", "dD Extraction X",
+	"Carrington Villa", "Carrington Villa X", "Chicago", "Chicago X", "G5 Building", "G5 Building X",
+	"A51 Infiltration", "A51 Infiltration X", "A51 Rescue", "A51 Rescue X", "A51 Escape", "A51 Escape X",
+	"Air Base", "Air Base X", "Air Force One", "Air Force One X", "Crash Site", "Crash Site X",
+	"Pelagic II", "Pelagic II X", "Deep Sea", "Deep Sea X", "Institute Defense", "Institute Defense X",
+	"Attack Ship", "Attack Ship X", "Skedar Ruins", "Skedar Ruins X", "Skedar Warrior",
+	"Training", "Ocean Bed", "Institute Salute",
+	"Offices", "Offices X", "Perfect Darklings", "Water Ruin '98", "Confession Secret",
+};
+
+// lists more than one arena has
+#define MAPTUNES_A51      "A51 Infiltration", "A51 Infiltration X", "A51 Rescue", "A51 Rescue X", "A51 Escape", "A51 Escape X"
+#define MAPTUNES_FORTRESS "G5 Building X", "Training", "Skedar Mystery", "Dark Combat"
+#define MAPTUNES_SKEDAR   "Skedar Mystery", "Alien Conflict", "Skedar Ruins", "Skedar Ruins X", "Skedar Warrior", "Maian Tears"
+
+static const struct {
+	s32 stagenum;
+	const char *arena;
+	u32 flags;
+	const char *tracks[10];
+} g_MpRecommendedTracks[] = {
+	{ 0x32, "Skedar", 0, { "Skedar Mystery", "Alien Conflict", "Skedar Ruins", "Skedar Ruins X", "Skedar Warrior" } },
+	{ 0x29, "Pipes", 0, { "dD Research", "dD Research X" } },
+	{ 0x17, "Ravine", 0, { "Crash Site", "Crash Site X" } },
+	{ 0x42, "Sewers", 0, { "Chicago", "Chicago X" } },
+	{ 0x3c, "Warehouse", 0, { "dataDyne Action", "CI Operative", "Institute Salute", "A51 Rescue", "A51 Rescue X" } },
+	{ 0x47, "Grid", 0, { "dataDyne Action", "dD Central", "dD Central X" } },
+	{ 0x41, "Ruins", 0, { "Maian Tears", "Skedar Ruins", "Skedar Ruins X", "Skedar Mystery" } },
+	{ 0x3b, "Area 52", 0, { MAPTUNES_A51 } },
+	{ 0x39, "Base", 0, { "Air Base", "Air Base X", "dataDyne Action", "CI Operative" } },
+	{ 0x44, "Fortress", 0, { MAPTUNES_FORTRESS } },
+	{ 0x3d, "Car Park", 0, { "CI Operative", "Chicago", "Chicago X" } },
+	{ 0x25, "Temple", MAPTUNES_PDPOOL, { NULL } },
+	{ 0x1f, "Complex", MAPTUNES_PDPOOL, { NULL } },
+	{ 0x3e, "Caves", MAPTUNES_PDPOOL, { NULL } },
+	{ 0x3a, "Stack", MAPTUNES_PDPOOL, { NULL } },
+	{ 0x43, "Felicity", 0, { "Carrington Institute", "Training", "CI Operative", "Institute Salute" } },
+	{ 0x30, "dataDyne Central", 0, { "dD Central", "dD Central X" } },
+	{ 0x33, "dataDyne Research", 0, { "dD Research", "dD Research X" } },
+	{ 0x2c, "Carrington Villa", 0, { "Carrington Villa", "Carrington Villa X" } },
+	{ 0x2f, "Area 51", 0, { MAPTUNES_A51 } },
+	{ 0x38, "Deep Sea", 0, { "Deep Sea", "Deep Sea X", "Ocean Bed" } },
+	{ 0x2d, "Carrington Institute", 0, { "Carrington Institute", "Institute Defense", "Institute Defense X" } },
+	// MOD: GE map tunes - GoldenEye X's arenas: GoldenEye's music for each (its mission's theme
+	// and X theme, else its random pick)
+	{ 0x0b, "Temple", MAPTUNES_GEPOOL, { NULL } },
+	{ 0x06, "Complex", MAPTUNES_GEPOOL, { NULL } },
+	{ 0x0d, "Caves", MAPTUNES_GEPOOL, { NULL } },
+	{ 0x0e, "Library", MAPTUNES_GEPOOL, { NULL } },
+	{ 0x12, "Basement", MAPTUNES_GEPOOL, { NULL } },
+	{ 0x15, "Stack", MAPTUNES_GEPOOL, { NULL } },
+	{ 0x0f, "Facility", 0, { "Facility", "Facility X" } },
+	{ 0x10, "Bunker", 0, { "Bunker II", "Bunker II X" } },
+	{ 0x08, "Archives", 0, { "Archives", "Archives X" } },
+	{ 0x11, "Caverns", 0, { "Caverns", "Caverns X" } },
+	{ 0x13, "Egyptian", 0, { "Egyptian", "Egyptian X" } },
+	{ 0x49, "Facility BZ", 0, { "Facility", "Facility X" } },
+	{ 0x05, "Frigate", 0, { "Frigate", "Frigate X" } },
+	{ 0x14, "Archives 1F", 0, { "Archives", "Archives X" } },
+	{ 0x48, "Archives BZ", 0, { "Archives", "Archives X" } },
+	{ 0x46, "Streets", 0, { "Streets", "Streets X" } },
+	{ 0x07, "Train", 0, { "Train", "Train X" } },
+	{ 0x4a, "Cradle", 0, { "Cradle", "Cradle X" } },
+	{ 0x0a, "Aztec", 0, { "Aztec", "Aztec X" } },
+	{ 0x4c, "Citadel", 0, { "Citadel" } },
+	{ 0x4b, "Labyrinth", MAPTUNES_GEPOOL, { NULL } },
+	{ 0x40, "Cliff Base", 0, { "Facility", "Facility X" } },
+	{ 0x0c, "Icicle Pyramid", 0, { "Surface", "Surface II", "Surface II X" } },
+	{ 0x24, "Kakariko Village", 0, { "Perimeter", "Maian Tears", "Alien Conflict", "Skedar Mystery" } },
+	{ -1, "Valley", 0, { "Horseshoe Valley" } }, // (the All in One Mod's, or the Horseshoe Valley hack's)
+	{ -1, "Clocktown", 0, { "Perimeter", "Maian Tears", "Alien Conflict", "Skedar Mystery" } }, // (a mod's arena: any stage slot)
+	{ 0x53, "Tawfret Ruins", 0, { MAPTUNES_SKEDAR } },
+	{ 0x54, "Targitzan's Temple", 0, { MAPTUNES_SKEDAR } },
+	{ 0x1a, "Training Day", 0, { "Training", "CI Operative", "Institute Salute" } },
+	{ 0x55, "Junkyard", MAPTUNES_GE, { NULL } },
+	{ 0x56, "Steel Mill", MAPTUNES_GE, { NULL } },
+	{ 0x57, "Mall", MAPTUNES_GE, { NULL } },
+	{ 0x58, "Tunnels", MAPTUNES_GE, { NULL } },
+	{ 0x59, "Rogue", MAPTUNES_GE, { NULL } },
+	{ 0x5a, "Paradox", MAPTUNES_GE, { NULL } },
+	{ 0x5b, "War Colors", MAPTUNES_GEX, { MAPTUNES_FORTRESS } },
+	{ 0x50, "Grand Library", MAPTUNES_GE, { NULL } },
+	{ 0x5c, "Arctic Mine", 0, { "Surface", "Surface II", "Surface II X", "Bunker", "Bunker X", "Bunker II", "Bunker II X" } },
+	{ 0x5e, "Apex", MAPTUNES_PDPOOL, { NULL } },
+	{ 0x5f, "Courtyard", MAPTUNES_GE, { NULL } },
+	{ 0x60, "Frost Valley", MAPTUNES_GE, { NULL } },
+	{ 0x61, "Void", 0, { "Training", "Offices", "Offices X", "Suburb", "Suburb X", "Institute Salute" } },
+	{ 0x62, "Residence", MAPTUNES_GE, { NULL } },
+	{ 0x63, "MI6", MAPTUNES_GE, { "MI6 Hub" } },
+	{ 0x64, "Submarine", 0, { "Frigate", "Frigate X" } },
+};
+
+void mpSetUsingRecommendedTunes(bool enable)
+{
+	g_ModMusicRecommended = enable ? 1 : 0;
+}
+
+bool mpGetUsingRecommendedTunes(void)
+{
+	return g_ModMusicRecommended != 0;
+}
+
+// a word of 4 letters or more of the arena's name in the track's (any case)
+static bool mpTrackSharesWord(const char *trackname, const char *arenaname)
+{
+	for (const char *a = arenaname; *a; ) {
+		s32 alen = 0;
+
+		while (a[alen] && a[alen] != ' ' && a[alen] != '\n' && a[alen] != '-') {
+			alen++;
+		}
+
+		if (alen >= 4) {
+			for (const char *t = trackname; *t; ) {
+				s32 tlen = 0;
+
+				while (t[tlen] && t[tlen] != ' ' && t[tlen] != '\n' && t[tlen] != '-') {
+					tlen++;
+				}
+
+				if (tlen == alen) {
+					s32 k = 0;
+
+					while (k < alen && (a[k] | 0x20) == (t[k] | 0x20)) {
+						k++;
+					}
+
+					if (k == alen) {
+						return true;
+					}
+				}
+
+				t += tlen;
+
+				while (*t == ' ' || *t == '\n' || *t == '-') {
+					t++;
+				}
+			}
+		}
+
+		a += alen;
+
+		while (*a == ' ' || *a == '\n' || *a == '-') {
+			a++;
+		}
+	}
+
+	return false;
+}
+
+// a name (an arena's, a track's) against a Map Tunes entry's: any case, the newline ignored
+static bool mpArenaNameIs(const char *arenaname, const char *name)
+{
+	s32 k = 0;
+
+	if (!arenaname) {
+		return false;
+	}
+
+	while (name[k] && arenaname[k] && (name[k] | 0x20) == (arenaname[k] | 0x20)) {
+		k++;
+	}
+
+	return name[k] == '\0' && (arenaname[k] == '\0' || arenaname[k] == '\n');
+}
+
+// a track's name ends in " X" (an X theme)
+static bool mpTrackNameIsX(const char *name)
+{
+	const s32 len = name ? (s32) strcspn(name, "\n") : 0;
+
+	return len >= 2 && name[len - 1] == 'X' && name[len - 2] == ' ';
+}
+
+// the tracks for the stage being played (a bit per track), and how many
+static s32 mpGetRecommendedPool(u8 *pool, const char **arenanameptr)
+{
+	s32 count = 0;
+	s32 stagenum = g_Vars.stagenum;
+	s32 custom = modloaderGetTrack(MODTRACK_PRIMARY);
+	s32 solo[2] = { -1, -1 };
+	const char *arenaname = mpGetArenaNameByStage(stagenum);
+	s32 entry = -1;
+	s32 i, j;
+
+	for (i = 0; i < ARRAYCOUNT(g_MpRecommendedTracks); i++) {
+		if ((g_MpRecommendedTracks[i].stagenum == stagenum || g_MpRecommendedTracks[i].stagenum < 0)
+				&& mpArenaNameIs(arenaname, g_MpRecommendedTracks[i].arena)) {
+			entry = i;
+			break;
+		}
+	}
+
+	for (i = 0; g_StageTracks[i].stagenum; i++) {
+		if (g_StageTracks[i].stagenum == stagenum) {
+			solo[0] = g_StageTracks[i].primarytrack;
+			solo[1] = g_StageTracks[i].xtrack;
+			break;
+		}
+	}
+
+	for (i = 0; i < MPTRACKS_COUNT; i++) {
+		const char *name = langGet(g_MpTracks[i].name);
+		bool ok = false;
+
+		if (!mpIsTrackUnlocked(i)) {
+			continue;
+		}
+
+		if (custom != MODTRACK_UNSET && g_MpTracks[i].musicnum == custom) {
+			ok = true;
+		} else if (entry >= 0) {
+			// the entry's sets: GoldenEye X's tracks (not its hub or credits), or its X ones
+			const u32 flags = g_MpRecommendedTracks[entry].flags;
+
+			if ((flags & (MAPTUNES_GE | MAPTUNES_GEX)) && name && modloaderMusicKind(g_MpTracks[i].musicnum) == MUSICKIND_GE
+					&& !mpArenaNameIs(name, "MI6 Hub") && !mpArenaNameIs(name, "End Credits")) {
+				ok = (flags & MAPTUNES_GE) || mpTrackNameIsX(name);
+			}
+		} else if (g_MpTracks[i].musicnum == solo[0] || g_MpTracks[i].musicnum == solo[1]) {
+			ok = true;
+		} else if (name && arenaname && mpTrackSharesWord(name, arenaname)) {
+			ok = true;
+		}
+
+		if (ok) {
+			pool[i >> 3] |= 1 << (i & 7);
+		}
+	}
+
+	// MOD: PD map tunes - the game's pool (another game's track of the same name isn't one)
+	if (entry >= 0 && (g_MpRecommendedTracks[entry].flags & MAPTUNES_PDPOOL)) {
+		for (j = 0; j < ARRAYCOUNT(g_MpPdPoolTracks); j++) {
+			const s32 t = mpFindTrackByName(g_MpPdPoolTracks[j]);
+
+			if (t >= 0 && mpIsTrackUnlocked(t) && modloaderMusicKind(g_MpTracks[t].musicnum) != MUSICKIND_GE) {
+				pool[t >> 3] |= 1 << (t & 7);
+			}
+		}
+	}
+
+	if (entry >= 0 && (g_MpRecommendedTracks[entry].flags & MAPTUNES_GEPOOL)) {
+		for (j = 0; j < ARRAYCOUNT(g_MpGeRandomTracks); j++) {
+			const s32 t = mpFindTrackByName(g_MpGeRandomTracks[j]);
+
+			if (t >= 0 && mpIsTrackUnlocked(t) && modloaderMusicKind(g_MpTracks[t].musicnum) == MUSICKIND_GE) {
+				pool[t >> 3] |= 1 << (t & 7);
+			}
+		}
+	}
+
+	if (entry >= 0) {
+		for (j = 0; j < ARRAYCOUNT(g_MpRecommendedTracks[entry].tracks) && g_MpRecommendedTracks[entry].tracks[j]; j++) {
+			const s32 t = mpFindTrackByName(g_MpRecommendedTracks[entry].tracks[j]);
+
+			if (t >= 0 && mpIsTrackUnlocked(t)) {
+				pool[t >> 3] |= 1 << (t & 7);
+			}
+		}
+	}
+
+	// MOD: PD map tunes - Horseshoe Valley's music only in Valley (name matches brought it in
+	// elsewhere)
+	if (!mpArenaNameIs(arenaname, "Valley")) {
+		const s32 t = mpFindTrackByName("Horseshoe Valley");
+
+		if (t >= 0) {
+			pool[t >> 3] &= ~(1 << (t & 7));
+		}
+	}
+
+	for (i = 0; i < MPTRACKS_COUNT; i++) {
+		if (pool[i >> 3] & (1 << (i & 7))) {
+			count++;
+		}
+	}
+
+	*arenanameptr = arenaname;
+
+	return count;
+}
+
+s32 mpCountRecommendedTracks(void)
+{
+	u8 pool[(MAX_MPTRACKS + 7) / 8] = { 0 };
+	const char *arenaname = NULL;
+
+	return mpGetRecommendedPool(pool, &arenaname);
+}
+
+// a track for the stage being played (not the last one if there are others), else -1
+static s32 mpChooseRecommendedTrack(void)
+{
+	u8 pool[(MAX_MPTRACKS + 7) / 8] = { 0 };
+	const char *arenaname = NULL;
+	const s32 stagenum = g_Vars.stagenum;
+	const s32 count = mpGetRecommendedPool(pool, &arenaname);
+	s32 i;
+
+	if (count == 0) {
+		sysLogPrintf(LOG_NOTE, "MPMENU: map tunes: none for stage 0x%x (%.*s), the other settings' track", stagenum,
+				arenaname ? (s32) strcspn(arenaname, "\n") : 1, arenaname ? arenaname : "?");
+		return -1;
+	}
+
+	s32 pick = -1;
+
+	for (s32 tries = 0; tries < 10; tries++) {
+		s32 index = rngRandom() % count;
+
+		for (i = 0; i < MPTRACKS_COUNT; i++) {
+			if ((pool[i >> 3] & (1 << (i & 7))) && index-- == 0) {
+				break;
+			}
+		}
+
+		pick = i;
+
+		if (count == 1 || pick != g_MpLockInfo.unk04) {
+			break;
+		}
+	}
+
+	sysLogPrintf(LOG_NOTE, "MPMENU: map tunes: stage 0x%x (%.*s), %d tracks, playing %d (%.*s)", stagenum,
+			arenaname ? (s32) strcspn(arenaname, "\n") : 1, arenaname ? arenaname : "?", count, pick,
+			pick < MPTRACKS_COUNT && langGet(g_MpTracks[pick].name) ? (s32) strcspn(langGet(g_MpTracks[pick].name), "\n") : 1,
+			pick < MPTRACKS_COUNT && langGet(g_MpTracks[pick].name) ? langGet(g_MpTracks[pick].name) : "?");
+
+	return pick < MPTRACKS_COUNT ? pick : -1;
+}
+#endif
+
+s32 mpChooseTrack(void);
+
+#ifdef PD_MODS
+// MOD: jukebox - player 1's pick in the Combat Simulator's pause Options (Jukebox): played at
+// once and kept (again when it ends, after a death) until another pick or "Match Tunes"
+static s32 g_MpJukeboxTrack = -1;
+
+s32 mpJukeboxSlot(void)
+{
+	return g_MpJukeboxTrack >= 0 ? mpGetTrackSlotIndex(g_MpJukeboxTrack) : -1;
+}
+
+static s32 g_MpJukeboxRandom = 0; // JUKEBOX_RANDOM*: a new random track each time one ends
+static bool g_MpJukeboxSwitching = false; // the match's own track switching (back with Match Tunes)
+
+s32 mpJukeboxRandomMode(void)
+{
+	return g_MpJukeboxRandom;
+}
+
+// the Random PD and Random GE choices: as the setup's Select Tune has them
+void mpJukeboxKinds(bool *pd, bool *ge)
+{
+	*ge = mpGetNumUnlockedTracksOfKind(MUSICKIND_GE) > 0;
+	*pd = *ge || modaioIsActive();
+}
+
+static s32 mpJukeboxChooseRandom(void)
+{
+	if (g_MpJukeboxRandom == JUKEBOX_RANDOMPD) {
+		return mpChooseRandomTrack(MUSICKIND_PD);
+	}
+
+	if (g_MpJukeboxRandom == JUKEBOX_RANDOMGE) {
+		return mpChooseRandomTrack(MUSICKIND_GE);
+	}
+
+	// Random: every track (the custom ones too)
+	return mpChooseRandomTrack(-1);
+}
+
+static void mpJukeboxStart(void)
+{
+	s32 musicnum;
+
+	g_MpTrackSwitchDue = true;
+	musicnum = mpChooseTrack();
+
+	g_MusicAge60 = 0;
+
+	musicQueueStopEvent(TRACKTYPE_MENU);
+	musicQueueStopEvent(TRACKTYPE_DEATH);
+	musicQueueStopEvent(TRACKTYPE_PRIMARY);
+	musicQueueStartEvent(TRACKTYPE_PRIMARY, musicnum, 0, musicGetVolume());
+
+	sysLogPrintf(LOG_NOTE, "MPMENU: jukebox: %s (music %d)", g_MpJukeboxTrack >= 0 ? "a track" : g_MpJukeboxRandom ? "random" : "the match's tunes", musicnum);
+}
+
+void mpJukeboxPlay(s32 slotindex)
+{
+	g_MpJukeboxTrack = slotindex >= 0 && slotindex < mpGetNumUnlockedTracks() ? mpGetTrackNumAtSlotIndex(slotindex) : -1;
+	g_MpJukeboxRandom = 0;
+
+	// one track: it loops (no switching); the match's tunes: as the match had them
+	g_MpEnableMusicSwitching = g_MpJukeboxTrack >= 0 ? false : g_MpJukeboxSwitching;
+
+	mpJukeboxStart();
+}
+
+void mpJukeboxPlayRandom(s32 mode)
+{
+	g_MpJukeboxTrack = -1;
+	g_MpJukeboxRandom = mode;
+	g_MpEnableMusicSwitching = true; // a new one when it ends
+
+	mpJukeboxStart();
+}
+#endif
+
 s32 mpChooseTrack(void)
 {
 	s32 i;
 	s32 tracknum;
+
+#ifdef PD_MODS
+	// MOD: mp track switching - the track playing, back after a death (a new one when due)
+	if (!g_MpTrackSwitchDue && g_MpLockInfo.unk04 >= 0 && g_MpLockInfo.unk04 < MPTRACKS_COUNT) {
+		return g_MpTracks[g_MpLockInfo.unk04].musicnum;
+	}
+
+	g_MpTrackSwitchDue = false;
+	g_MusicAge60 = 0; // (its time from now)
+
+	if (g_MpJukeboxRandom) {
+		tracknum = mpJukeboxChooseRandom();
+		g_MpLockInfo.unk04 = tracknum;
+		g_MusicLife60 = g_MpTracks[tracknum].duration * TICKS(60);
+		return g_MpTracks[tracknum].musicnum;
+	}
+
+	if (g_MpJukeboxTrack >= 0) {
+		g_MpLockInfo.unk04 = g_MpJukeboxTrack;
+		g_MusicLife60 = g_MpTracks[g_MpJukeboxTrack].duration * TICKS(60);
+		return g_MpTracks[g_MpJukeboxTrack].musicnum;
+	}
+#endif
+
+#ifdef PD_MODS
+	if (mpGetUsingRecommendedTunes()) {
+		tracknum = mpChooseRecommendedTrack();
+
+		if (tracknum >= 0) {
+			g_MpLockInfo.unk04 = tracknum;
+			g_MusicLife60 = g_MpTracks[tracknum].duration * TICKS(60);
+			return g_MpTracks[tracknum].musicnum;
+		}
+	}
+#endif
 
 	if (mpGetUsingMultipleTunes()) {
 		s32 numunlocked = mpGetNumUnlockedTracks();
@@ -3037,11 +4353,16 @@ s32 mpChooseTrack(void)
 	tracknum = mpGetCurrentTrackSlotNum();
 
 	if (tracknum < 0) {
+#ifdef PD_MODS
+		// MOD: mods - Random, Random PD or Random GE
+		tracknum = mpChooseRandomTrack(tracknum == MPTRACK_RANDOMPD ? MUSICKIND_PD : tracknum == MPTRACK_RANDOMGE ? MUSICKIND_GE : -1);
+#else
 		s32 numunlocked = mpGetNumUnlockedTracks();
 
 		do {
 			tracknum = mpGetTrackNumAtSlotIndex(rngRandom() % numunlocked);
 		} while (tracknum == g_MpLockInfo.unk04);
+#endif
 
 		g_MpLockInfo.unk04 = tracknum;
 		g_MusicLife60 = g_MpTracks[tracknum].duration * TICKS(60);
@@ -3062,7 +4383,7 @@ struct mpchrconfig *mpGetChrConfigBySlotNum(s32 slot)
 	s32 i;
 
 	for (i = 0; i < MAX_MPCHRS; i++) {
-		if (g_MpSetup.chrslots & (1 << i)) {
+		if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 			if (count == slot) {
 				result = MPCHR(i);
 				break;
@@ -3083,7 +4404,7 @@ s32 mpGetChrIndexBySlotNum(s32 slot)
 	s32 i;
 
 	for (i = 0; i < MAX_MPCHRS; i++) {
-		if (g_MpSetup.chrslots & (1 << i)) {
+		if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 			if (count == slot) {
 				result = i;
 				break;
@@ -3103,7 +4424,7 @@ s32 mpGetNumChrs(void)
 	s32 i;
 
 	for (i = 0; i != MAX_MPCHRS; i++) {
-		if (g_MpSetup.chrslots & (1 << i)) {
+		if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 			count++;
 		}
 	}
@@ -3121,7 +4442,7 @@ u8 mpFindUnusedTeamNum(void)
 		available = true;
 
 		for (i = 0; i < MAX_MPCHRS; i++) {
-			if (g_MpSetup.chrslots & (1 << i)) {
+			if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 				struct mpchrconfig *mpchr = MPCHR(i);
 
 				if (mpchr->team == teamnum) {
@@ -3156,16 +4477,26 @@ void mpCreateBotFromProfile(s32 botnum, u8 profilenum)
 		g_MpSimulantDifficultiesPerNumPlayers[botnum][i] = g_BotConfigsArray[botnum].difficulty;
 	}
 
-	g_MpSetup.chrslots |= 1 << (botnum + 4);
+	g_MpSetup.chrslots |= MPCHRSLOT(botnum + 4);
 	strcpy(g_BotConfigsArray[botnum].base.name, "Sim\n");
+#ifndef PLATFORM_N64
+	mpextrasClearSimName(botnum); // MOD: rename simulant - a new simulant: no name of its own
+#endif
 	g_BotConfigsArray[botnum].base.team = team;
 
+#ifndef PLATFORM_N64
+	s32 tries = 0;
+
+	// MOD: 32 simulants - more combatants than heads: one may be used twice
+	while (!available && tries++ < 200) {
+#else
 	while (!available) {
-		headnum = g_BotHeads[rngRandom() % ARRAYCOUNT(g_BotHeads)];
+#endif
+		headnum = g_BotHeads[rngRandom() % MPBOTHEADS_COUNT];
 		available = true;
 
 		for (i = 0; i < MAX_MPCHRS; i++) {
-			if (g_MpSetup.chrslots & (1 << i)) {
+			if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 				struct mpchrconfig *mpchr = MPCHR(i);
 
 				if (mpchr->mpheadnum == headnum) {
@@ -3177,7 +4508,191 @@ void mpCreateBotFromProfile(s32 botnum, u8 profilenum)
 
 	g_BotConfigsArray[botnum].base.mpheadnum = headnum;
 	g_BotConfigsArray[botnum].base.mpbodynum = g_BotProfiles[profilenum].body;
+
+#ifndef PLATFORM_N64
+	if (g_MpExtras.randomsimbody != SIMBODY_PROFILE) {
+		mpRandomiseSimBody(botnum); // MOD: configure simulants
+	}
+#endif
 }
+
+#ifndef PLATFORM_N64
+#ifdef PD_MODS
+/**
+ * The All in One Mod's GEX specials (Santa Claus, Elf, Natalya (Santa), Natalya (Elf),
+ * Xenia (Santa), Elton, Female Spy (Blue)): left out of GE, still in All
+ */
+static bool mpIsGeSpecialBody(s32 bodynum)
+{
+	static const u16 specials[] = { 0x101, 0x102, 0x11f, 0x120, 0x123, 0xfb, 0x127 };
+
+	for (s32 i = 0; i < ARRAYCOUNT(specials); i++) {
+		if (specials[i] == bodynum) {
+			return true;
+		}
+	}
+
+	return false;
+}
+#endif
+
+/**
+ * MOD: configure simulants: Randomize Body's choice of characters. GE: GoldenEye's
+ * (the All in One Mod's GEX ones but its holiday specials, or without it another
+ * game's rows past the game's); PD: the game's, with the All in One Mod's Skedar and
+ * Dr. Caroll. Other mods' characters are only in All.
+ */
+static bool mpSimBodyInSet(s32 mpbodynum, s32 set)
+{
+	switch (set) {
+	case SIMBODY_ALL:
+		return true;
+#ifdef PD_MODS
+	case SIMBODY_GE:
+		if (modaioIsActive()) {
+			const s32 bodynum = g_MpBodies[mpbodynum].bodynum;
+
+			return modaioIsGexBody(bodynum) && !mpIsGeSpecialBody(bodynum);
+		}
+
+		return mpbodynum >= g_MpNumGameBodies;
+	case SIMBODY_PD:
+		if (mpbodynum < g_MpNumGameBodies) {
+			return true;
+		}
+
+		if (modaioIsActive()) {
+			const s32 bodynum = g_MpBodies[mpbodynum].bodynum;
+
+			return bodynum == g_Aio_BODY_PRESIDENT_CLONE || bodynum == g_Aio_BODY_CARROLL3 || bodynum == g_Aio_BODY_TESTCHR;
+		}
+
+		return false;
+#else
+	case SIMBODY_PD:
+		return true;
+#endif
+	}
+
+	return false;
+}
+
+// Randomize Body's GE: shown when there are GoldenEye characters (GoldenEye X's, the All in One Mod's)
+bool mpHasGeBodies(void)
+{
+	for (s32 i = 0; i < (s32) mpGetNumBodies(); i++) {
+		if (mpSimBodyInSet(i, SIMBODY_GE)) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * MOD: configure simulants - by murkantor (Perfect Dark Kai), for Configure
+ * Simulants (setup.c): a random body of the chosen set, with a head that goes with it.
+ * None of the set unlocked: the body stays.
+ */
+void mpRandomiseSimBody(s32 botnum)
+{
+	// (GE with no GoldenEye characters now: the menu shows All)
+	const s32 set = g_MpExtras.randomsimbody == SIMBODY_GE && !mpHasGeBodies() ? SIMBODY_ALL : g_MpExtras.randomsimbody;
+	const s32 numbodies = mpGetNumBodies();
+	s32 count = 0;
+	s32 index;
+	s32 i;
+
+	for (i = 0; i < numbodies; i++) {
+		if (mpSimBodyInSet(i, set) && challengeIsFeatureUnlocked(mpGetBodyRequiredFeature(i))) {
+			count++;
+		}
+	}
+
+	if (count == 0) {
+		sysLogPrintf(LOG_NOTE, "MP: Randomize Body %d: no characters of the set, simulant %d keeps its body", g_MpExtras.randomsimbody, botnum);
+		return;
+	}
+
+	index = rngRandom() % count;
+
+	for (i = 0; i < numbodies; i++) {
+		if (mpSimBodyInSet(i, set) && challengeIsFeatureUnlocked(mpGetBodyRequiredFeature(i)) && index-- == 0) {
+			g_BotConfigsArray[botnum].base.mpbodynum = i;
+			g_BotConfigsArray[botnum].base.mpheadnum = mpGetMpheadnumByMpbodynum(i);
+			break;
+		}
+	}
+}
+
+/**
+ * Fill: that many more simulants in the free slots (4 until 8 simulants are unlocked),
+ * the ones there kept, so fills add up (8 PD characters, then 8 GE ones...). Each of a
+ * random difficulty in the range (or, with Randomize Type, half of them a random
+ * special type), of the profiles that are unlocked, with the body and name settings
+ * of the time. Returns how many were added.
+ */
+s32 mpFillSimulants(s32 count)
+{
+	const s32 numgeneral = BOTDIFF_DISABLED; // g_BotProfiles 0-5: the difficulties, in order
+	const s32 maxslots = challengeIsFeatureUnlocked(MPFEATURE_8BOTS) ? MAX_BOTS : 4;
+	s32 added = 0;
+	s32 lo = g_MpExtras.filldifffrom < g_MpExtras.filldiffto ? g_MpExtras.filldifffrom : g_MpExtras.filldiffto;
+	s32 hi = g_MpExtras.filldifffrom < g_MpExtras.filldiffto ? g_MpExtras.filldiffto : g_MpExtras.filldifffrom;
+	u8 profiles[ARRAYCOUNT(g_BotProfiles)];
+	u8 specials[ARRAYCOUNT(g_BotProfiles)];
+	s32 numprofiles = 0;
+	s32 numspecials = 0;
+	s32 i;
+
+	for (i = 0; i < ARRAYCOUNT(g_BotProfiles); i++) {
+		if (challengeIsFeatureUnlocked(g_BotProfiles[i].requirefeature)) {
+			if (i < numgeneral) {
+				if (i >= lo && i <= hi) {
+					profiles[numprofiles++] = i;
+				}
+			} else {
+				specials[numspecials++] = i;
+			}
+		}
+	}
+
+	if (numprofiles == 0) {
+		profiles[numprofiles++] = BOTDIFF_NORMAL;
+	}
+
+	for (i = 0; i < maxslots && added < count; i++) {
+		if (g_MpSetup.chrslots & MPCHRSLOT(i + 4)) {
+			continue;
+		}
+
+		if (g_MpExtras.fillspecial >= FILLTYPE_FIRST) {
+			// (that type, at a difficulty from the range: Fill From and Fill To)
+			const s32 profilenum = mpFindBotProfile(BOTTYPE_PEACE + g_MpExtras.fillspecial - FILLTYPE_FIRST, BOTDIFF_NORMAL);
+
+			mpCreateBotFromProfile(i, profilenum >= 0 ? profilenum : profiles[0]);
+			mpSetBotDifficulty(i, g_BotProfiles[profiles[rngRandom() % numprofiles]].difficulty);
+		} else if (g_MpExtras.fillspecial == FILLTYPE_RANDOM && numspecials > 0 && (rngRandom() & 1)) {
+			mpCreateBotFromProfile(i, specials[rngRandom() % numspecials]);
+		} else {
+			mpCreateBotFromProfile(i, profiles[rngRandom() % numprofiles]);
+		}
+
+		// (with teams on: Team's, or a random one)
+		if (g_MpSetup.options & MPOPTION_TEAMSENABLED) {
+			g_BotConfigsArray[i].base.team = g_MpExtras.fillteam > 0 && g_MpExtras.fillteam <= MAX_TEAMS
+				? g_MpExtras.fillteam - 1 : rngRandom() % MAX_TEAMS;
+		}
+
+		added++;
+	}
+
+	mpGenerateBotNames();
+	sysLogPrintf(LOG_NOTE, "MP: added %d simulants (difficulty %d-%d, specials %d, bodies %d, team %d)", added, lo, hi, g_MpExtras.fillspecial, g_MpExtras.randomsimbody, g_MpExtras.fillteam);
+
+	return added;
+}
+#endif
 
 void mpSetBotDifficulty(s32 botnum, s32 difficulty)
 {
@@ -3199,7 +4714,7 @@ s32 mpGetSlotForNewBot(void)
 {
 	s32 i = 0;
 
-	while (i < MAX_BOTS - 1 && g_MpSetup.chrslots & (1 << (i + 4))) {
+	while (i < MAX_BOTS - 1 && g_MpSetup.chrslots & MPCHRSLOT(i + 4)) {
 		i++;
 	}
 
@@ -3208,8 +4723,11 @@ s32 mpGetSlotForNewBot(void)
 
 void mpRemoveSimulant(s32 index)
 {
-	g_MpSetup.chrslots &= ~(1 << (index + 4));
+	g_MpSetup.chrslots &= ~MPCHRSLOT(index + 4);
 	g_BotConfigsArray[index].base.name[0] = '\0';
+#ifndef PLATFORM_N64
+	mpextrasClearSimName(index); // MOD: rename simulant
+#endif
 	func0f1881d4(index);
 	mpGenerateBotNames();
 }
@@ -3219,19 +4737,20 @@ void mpCopySimulant(s32 index)
 {
 	s32 dest = mpGetSlotForNewBot();
 
-	g_MpSetup.chrslots |= 1 << (dest + 4);
+	g_MpSetup.chrslots |= MPCHRSLOT(dest + 4);
 	g_BotConfigsArray[dest].base.name[0] = g_BotConfigsArray[index].base.name[0];
 	g_BotConfigsArray[dest].base.mpheadnum = g_BotConfigsArray[index].base.mpheadnum;
 	g_BotConfigsArray[dest].base.mpbodynum = g_BotConfigsArray[index].base.mpbodynum;
 	g_BotConfigsArray[dest].type = g_BotConfigsArray[index].type;
 	g_BotConfigsArray[dest].difficulty = g_BotConfigsArray[index].difficulty;
+	memcpy(g_MpSimOwnNames[dest], g_MpSimOwnNames[index], sizeof(g_MpSimOwnNames[dest])); // MOD: rename simulant - its name too
 	mpGenerateBotNames();
 }
 #endif
 
 bool mpHasSimulants(void)
 {
-	if ((g_MpSetup.chrslots & 0xfff0) != 0) {
+	if ((g_MpSetup.chrslots & MPCHRSLOTS_BOTS) != 0) {
 		return true;
 	}
 
@@ -3244,7 +4763,7 @@ bool mpHasUnusedBotSlots(void)
 	s32 i;
 
 	for (i = 4; i < MAX_MPCHRS; i++) {
-		if (g_MpSetup.chrslots & (1 << i)) {
+		if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 			numvacant--;
 		}
 	}
@@ -3261,9 +4780,9 @@ bool mpIsSimSlotEnabled(s32 slot)
 	s32 numfree = MAX_BOTS;
 	s32 i;
 
-	if ((g_MpSetup.chrslots & (1 << (slot + 4))) == 0) {
+	if ((g_MpSetup.chrslots & MPCHRSLOT(slot + 4)) == 0) {
 		for (i = 0; i < MAX_BOTS; i++) {
-			if (g_MpSetup.chrslots & (1 << (i + 4))) {
+			if (g_MpSetup.chrslots & MPCHRSLOT(i + 4)) {
 				numfree--;
 			}
 		}
@@ -3303,12 +4822,260 @@ s32 mpFindBotProfile(s32 type, s32 difficulty)
 	return i;
 }
 
+#ifndef PLATFORM_N64
+// MOD: configure simulants - by murkantor (Perfect Dark Kai): Random Names, from Rare's games of
+// the time. More of them than simulants, so each gets its own.
+static const char *g_MpSimNames[] = {
+	"Banjo", "Kazooie", "Mumbo", "Bottles", "Grunty", "Tooty", "Klungo", "Humba", "Jinjo",
+	"Diddy", "Dixie", "Lanky", "Tiny", "Chunky", "Cranky", "Funky", "Candy",
+	"Juno", "Vela", "Lupus", "Mizar",
+	"Jago", "Orchid", "Fulgore", "Glacius", "Spinal", "Riptor",
+	"Timber", "Pipsy", "Tiptup", "Drumstick",
+	"Conker", "Berri",
+};
+
+// The simulants keep the names they have from the list; the others get unused ones
+static void mpGenerateBotNamesRandom(char oldnames[MAX_BOTS][16])
+{
+	u8 used[ARRAYCOUNT(g_MpSimNames)] = {0};
+	s32 keep[MAX_BOTS];
+	char name[16];
+	s32 i, j;
+
+	for (i = 0; i < MAX_BOTS; i++) {
+		keep[i] = -1;
+
+		if (g_MpSetup.chrslots & MPCHRSLOT(i + 4)) {
+			for (j = 0; j < ARRAYCOUNT(g_MpSimNames); j++) {
+				snprintf(name, sizeof(name), "%sSim\n", g_MpSimNames[j]);
+
+				if (!used[j] && strcmp(oldnames[i], name) == 0) {
+					used[j] = 1;
+					keep[i] = j;
+					break;
+				}
+			}
+		}
+	}
+
+	for (i = 0; i < MAX_BOTS; i++) {
+		if ((g_MpSetup.chrslots & MPCHRSLOT(i + 4)) == 0) {
+			continue;
+		}
+
+		j = keep[i];
+
+		if (j < 0) {
+			j = rngRandom() % ARRAYCOUNT(g_MpSimNames);
+
+			while (used[j]) {
+				j = (j + 1) % ARRAYCOUNT(g_MpSimNames);
+			}
+
+			used[j] = 1;
+		}
+
+		snprintf(g_BotConfigsArray[i].base.name, sizeof(g_BotConfigsArray[i].base.name), "%sSim\n", g_MpSimNames[j]);
+	}
+}
+
+// MOD: configure simulants: Names "Character", as the challenges name theirs ("ShockSim"): a short
+// name per body (by the body's number; past the game's they're the All in One Mod's), else the
+// first word of the body's name that says who it is
+static const struct {
+	u16 bodynum;
+	const char *name;
+} g_MpSimCharNames[] = {
+	{ 0x56, "Joanna" }, { 0x62, "Joanna" }, { 0x61, "Joanna" }, { 0x6d, "Joanna" }, { 0x86, "Joanna" },
+	{ 0x95, "Joanna" }, { 0x96, "Joanna" }, { 0x87, "Joanna" }, { 0x88, "Joanna" }, { 0x89, "Joanna" },
+	{ 0x8a, "Joanna" }, { 0x67, "Elvis" }, { 0x57, "Maian" }, { 0x94, "Elvis" }, { 0x5a, "Carrington" },
+	{ 0x90, "Carrington" }, { 0x5b, "Blonde" }, { 0x66, "Cassandra" }, { 0x5d, "Trent" }, { 0x91, "Jonathan" },
+	{ 0x8e, "LabTech" }, { 0x8f, "LabTech" }, { 0x92, "Soldier" }, { 0x5e, "Shock" }, { 0x68, "Guard" },
+	{ 0x6a, "Security" }, { 0x6e, "Infantry" }, { 0x6f, "Trooper" }, { 0x65, "Secretary" }, { 0x63, "Office" },
+	{ 0x64, "Office" }, { 0x7e, "Negotiator" }, { 0x8c, "Sniper" }, { 0x7f, "G5" }, { 0x81, "SWAT" },
+	{ 0x73, "CIA" }, { 0x72, "FBI" }, { 0x58, "A51Guard" }, { 0x74, "A51Trooper" }, { 0x75, "Pilot" },
+	{ 0x59, "Overalls" }, { 0x60, "Bodyguard" }, { 0x5f, "LabTech" }, { 0x8b, "LabTech" }, { 0x69, "LabTech" },
+	{ 0x71, "Biotech" }, { 0x82, "Alaskan" }, { 0x8d, "Pilot" }, { 0x77, "Steward" }, { 0x78, "Stewardess" },
+	{ 0x7a, "Stewardess" }, { 0x79, "President" }, { 0x7c, "Lackey" }, { 0x7d, "Security" }, { 0x85, "Clone" },
+	{ 0x80, "Pelagic" }, { 0x83, "Maian" }, { 0x84, "Skedar" }, { 0x70, "Caroll" },
+	{ 0x00, "Bond" }, { 0x01, "Bond" }, { 0x02, "Bond" }, { 0x03, "Bond" },
+#ifdef PD_MODS
+	// the All in One Mod's
+	{ 0x11e, "Caroll" }, { 0xee, "Bond" }, { 0x119, "Bond" }, { 0x11a, "Bond" }, { 0xf0, "Bond" },
+	{ 0xef, "Bond" }, { 0xed, "Bond" }, { 0xec, "Bond" }, { 0xf7, "Bond" }, { 0xf8, "Bond" },
+	{ 0xf3, "Bond" }, { 0xfa, "Bond" }, { 0xe7, "Natalya" }, { 0xeb, "Natalya" }, { 0x11f, "Natalya" },
+	{ 0x120, "Natalya" }, { 0xf9, "Trevelyan" }, { 0xe9, "Trevelyan" }, { 0xe8, "Xenia" }, { 0x123, "Xenia" },
+	{ 0xea, "Ourumov" }, { 0xfc, "Boris" }, { 0xfd, "Valentin" }, { 0xf6, "Mishkin" }, { 0xfe, "MayDay" },
+	{ 0xf1, "Jaws" }, { 0x126, "Jaws" }, { 0xf4, "Oddjob" }, { 0xff, "Baron" }, { 0x100, "Baron" },
+	{ 0x103, "Soldier" }, { 0x10f, "Infantry" }, { 0x110, "Commandant" }, { 0xf5, "Scientist" }, { 0x113, "Scientist" },
+	{ 0x106, "Marine" }, { 0x111, "Naval" }, { 0x104, "Pilot" }, { 0x10e, "Guard" }, { 0x114, "Civilian" },
+	{ 0x115, "Civilian" }, { 0x116, "Civilian" }, { 0x117, "Civilian" }, { 0x118, "Civilian" }, { 0x109, "Civilian" },
+	{ 0x10a, "Civilian" }, { 0x107, "Siberian" }, { 0x108, "Commando" }, { 0xf2, "Siberian" }, { 0x10d, "Commando" },
+	{ 0x105, "Janus" }, { 0x10b, "Moonraker" }, { 0x10c, "Moonraker" }, { 0x112, "Rosika" }, { 0xfb, "Elton" },
+	{ 0x101, "Santa" }, { 0x102, "Elf" }, { 0x11b, "Galore" }, { 0x11c, "Galore" }, { 0x125, "Patron" },
+	{ 0x127, "Spy" }, { 0x121, "Casey" }, { 0x122, "Hamm" }, { 0x11d, "Sogun" }, { 0x128, "CJ" },
+	{ 0x124, "MrX" },
+#endif
+};
+
+#define SIMCHARNAME_MAX 10
+
+static void mpSimCharacterName(s32 botnum, char *out)
+{
+	static const char *skip[] = { "dataDyne", "CI", "G5", "Area", "51", "Male", "Female", "The", "Mr.", "Dr.", "Head", "Air", "Force", "One", "NSA" };
+	const s32 mpbodynum = g_BotConfigsArray[botnum].base.mpbodynum;
+	const char *name;
+	s32 bodynum;
+	s32 i, len;
+
+	out[0] = '\0';
+
+	if (mpbodynum == MPBODY_DRCAROLL_NUM) {
+		strcpy(out, "Caroll");
+		return;
+	}
+
+	if (mpbodynum >= MPBODIES_COUNT) {
+		return;
+	}
+
+	bodynum = g_MpBodies[mpbodynum].bodynum;
+
+	// the table's numbers past the game's are the All in One Mod's
+#ifdef PD_MODS
+	if (bodynum < NUM_GAMEHEADSBODIES || modaioIsActive())
+#else
+	if (bodynum < NUM_GAMEHEADSBODIES)
+#endif
+	{
+		for (i = 0; i < ARRAYCOUNT(g_MpSimCharNames); i++) {
+			if (g_MpSimCharNames[i].bodynum == bodynum) {
+				strcpy(out, g_MpSimCharNames[i].name);
+				return;
+			}
+		}
+	}
+
+	// another's: the first word of its name that isn't a prefix
+	name = langGet(g_MpBodies[mpbodynum].name);
+
+	while (name && *name) {
+		while (*name == ' ') {
+			name++;
+		}
+
+		for (len = 0; name[len] && name[len] != ' ' && name[len] != '\n' && name[len] != '('; len++);
+
+		for (i = 0; i < ARRAYCOUNT(skip); i++) {
+			if ((s32) strlen(skip[i]) == len && strncmp(name, skip[i], len) == 0) {
+				break;
+			}
+		}
+
+		if (len > 0 && i == ARRAYCOUNT(skip)) {
+			s32 n = 0;
+
+			for (i = 0; i < len && n < SIMCHARNAME_MAX; i++) {
+				if ((name[i] >= 'A' && name[i] <= 'Z') || (name[i] >= 'a' && name[i] <= 'z') || (name[i] >= '0' && name[i] <= '9')) {
+					out[n++] = name[i];
+				}
+			}
+
+			out[n] = '\0';
+
+			if (n > 0) {
+				return;
+			}
+		}
+
+		if (name[len] != ' ') {
+			break;
+		}
+
+		name += len;
+	}
+}
+
+// "JawsSim", or with more than one of a character "JawsSim:2" (the character's name cut to fit)
+static void mpGenerateBotNamesCharacter(void)
+{
+	char bases[MAX_BOTS][SIMCHARNAME_MAX + 1];
+	const s32 maxlen = sizeof(g_BotConfigsArray[0].base.name) - 2; // its "\n" and end
+	char suffix[8];
+	s32 i, j;
+
+	for (i = 0; i < MAX_BOTS; i++) {
+		if (g_MpSetup.chrslots & MPCHRSLOT(i + 4)) {
+			mpSimCharacterName(i, bases[i]);
+		}
+	}
+
+	for (i = 0; i < MAX_BOTS; i++) {
+		s32 total = 0;
+		s32 nth = 0;
+
+		if ((g_MpSetup.chrslots & MPCHRSLOT(i + 4)) == 0) {
+			continue;
+		}
+
+		for (j = 0; j < MAX_BOTS; j++) {
+			if ((g_MpSetup.chrslots & MPCHRSLOT(j + 4)) && strcmp(bases[i], bases[j]) == 0) {
+				total++;
+
+				if (j <= i) {
+					nth++;
+				}
+			}
+		}
+
+		suffix[0] = '\0';
+
+		if (total > 1) {
+			snprintf(suffix, sizeof(suffix), ":%d", nth);
+		}
+
+		snprintf(g_BotConfigsArray[i].base.name, sizeof(g_BotConfigsArray[i].base.name), "%.*sSim%s\n",
+				(s32) (maxlen - 3 - strlen(suffix)), bases[i], suffix);
+	}
+}
+#endif
+
+#ifndef PLATFORM_N64
+// MOD: rename simulant - the names below, then the simulants' own (Rename Simulant)
+static void mpGenerateBotNamesInner(void);
+
 void mpGenerateBotNames(void)
+{
+	mpGenerateBotNamesInner();
+	mpextrasApplySimNames();
+}
+
+static void mpGenerateBotNamesInner(void)
+#else
+void mpGenerateBotNames(void)
+#endif
 {
 	s32 counts[ARRAYCOUNT(g_BotProfiles)];
 	s32 profilenum;
 	s32 i;
 	char name[16];
+#ifndef PLATFORM_N64
+	char oldnames[MAX_BOTS][16];
+
+	if (g_MpExtras.simnames == SIMNAMES_RANDOM) {
+		for (i = 0; i < MAX_BOTS; i++) {
+			snprintf(oldnames[i], sizeof(oldnames[i]), "%s", g_BotConfigsArray[i].base.name);
+		}
+
+		mpGenerateBotNamesRandom(oldnames);
+		return;
+	}
+
+	if (g_MpExtras.simnames == SIMNAMES_CHARACTER) {
+		mpGenerateBotNamesCharacter();
+		return;
+	}
+#endif
 
 	for (i = 0; i < ARRAYCOUNT(g_BotProfiles); i++) {
 		counts[i] = 0;
@@ -3316,7 +5083,7 @@ void mpGenerateBotNames(void)
 
 	// Count the number of bots using each profile (MeatSim, TurtleSim etc)
 	for (i = 4; i < MAX_MPCHRS; i++) {
-		if (g_MpSetup.chrslots & (1 << i)) {
+		if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 			profilenum = mpFindBotProfile(g_BotConfigsArray[i - 4].type, g_BotConfigsArray[i - 4].difficulty);
 
 			if (profilenum >= 0 && profilenum < ARRAYCOUNT(g_BotProfiles)) {
@@ -3337,7 +5104,7 @@ void mpGenerateBotNames(void)
 	}
 
 	for (i = 4; i < MAX_MPCHRS; i++) {
-		if (g_MpSetup.chrslots & (1 << i)) {
+		if (g_MpSetup.chrslots & MPCHRSLOT(i)) {
 			profilenum = mpFindBotProfile(g_BotConfigsArray[i - 4].type, g_BotConfigsArray[i - 4].difficulty);
 
 			if (profilenum >= 0 && profilenum < ARRAYCOUNT(g_BotProfiles)) {
@@ -3477,6 +5244,9 @@ void mpplayerfileLoadWad(s32 playernum, struct savebuffer *buffer, s32 arg2)
 	if (arg2 != 0) {
 		g_PlayerConfigsArray[playernum].base.mpheadnum = savebufferReadBits(buffer, 7);
 		g_PlayerConfigsArray[playernum].base.mpbodynum = savebufferReadBits(buffer, 7);
+#ifdef PD_MODS
+		g_PlayerConfigsArray[playernum].base.mpheadnum = modaioHeadFromSave(g_PlayerConfigsArray[playernum].base.mpheadnum); // MOD: All in One
+#endif
 
 		savebufferReadGuid(buffer, &guid);
 
@@ -3500,6 +5270,9 @@ void mpplayerfileLoadWad(s32 playernum, struct savebuffer *buffer, s32 arg2)
 	}
 
 	g_PlayerConfigsArray[playernum].base.displayoptions = savebufferReadBits(buffer, 8);
+#ifndef PLATFORM_N64
+	g_PlayerConfigsArray[playernum].base.displayoptions &= ~MPDISPLAYOPTION_PORTMASK; // MOD: save extensions (mpsaveext.c)
+#endif
 	g_PlayerConfigsArray[playernum].kills = savebufferReadBits(buffer, 20);
 	g_PlayerConfigsArray[playernum].deaths = savebufferReadBits(buffer, 20);
 	g_PlayerConfigsArray[playernum].gamesplayed = savebufferReadBits(buffer, 19);
@@ -3549,8 +5322,14 @@ void mpplayerfileSaveWad(s32 playernum, struct savebuffer *buffer)
 	}
 
 	savebufferOr(buffer, g_PlayerConfigsArray[playernum].time, 28);
+#ifdef PD_MODS
+	// MOD: All in One - the game's numbers in the game's save (the mod's characters: allinone.ini)
+	savebufferOr(buffer, modaioHeadToSave(g_PlayerConfigsArray[playernum].base.mpheadnum), 7);
+	savebufferOr(buffer, modaioBodyToSave(g_PlayerConfigsArray[playernum].base.mpbodynum), 7);
+#else
 	savebufferOr(buffer, g_PlayerConfigsArray[playernum].base.mpheadnum, 7);
 	savebufferOr(buffer, g_PlayerConfigsArray[playernum].base.mpbodynum, 7);
+#endif
 
 	if (g_PlayerConfigsArray[playernum].base.mpheadnum >= mpGetNumHeads2()) {
 		struct fileguid guid;
@@ -3563,7 +5342,12 @@ void mpplayerfileSaveWad(s32 playernum, struct savebuffer *buffer)
 		savebufferWriteGuid(buffer, &guid);
 	}
 
+#ifndef PLATFORM_N64
+	// MOD: save extensions - the port's own display options aren't saved here (mpsaveext.c)
+	savebufferOr(buffer, g_PlayerConfigsArray[playernum].base.displayoptions & ~MPDISPLAYOPTION_PORTMASK, 8);
+#else
 	savebufferOr(buffer, g_PlayerConfigsArray[playernum].base.displayoptions, 8);
+#endif
 
 	if (g_PlayerConfigsArray[playernum].kills > 0xfffff) { // 1,048,575
 		g_PlayerConfigsArray[playernum].kills = 0xfffff;
@@ -3700,6 +5484,15 @@ s32 mpplayerfileSave(s32 playernum, s32 device, s32 fileid, u16 deviceserial)
 		if (ret == 0) {
 			g_PlayerConfigsArray[playernum].fileguid.fileid = newfileid;
 			g_PlayerConfigsArray[playernum].fileguid.deviceserial = deviceserial;
+#ifndef PLATFORM_N64
+			mpsaveextProfileSaved(playernum, deviceserial, newfileid); // MOD: save extensions
+#endif
+#ifdef PD_MODS
+			// MOD: All in One - the mod's character of this profile
+			modaioCharsRecord(AIOCHARS_PLAYER, deviceserial, newfileid,
+					g_PlayerConfigsArray[playernum].base.mpheadnum, g_PlayerConfigsArray[playernum].base.mpbodynum,
+					modaioHeadToSave(g_PlayerConfigsArray[playernum].base.mpheadnum), modaioBodyToSave(g_PlayerConfigsArray[playernum].base.mpbodynum));
+#endif
 			return 0;
 		}
 
@@ -3725,6 +5518,17 @@ s32 mpplayerfileLoad(s32 playernum, s32 device, s32 fileid, u16 deviceserial)
 			g_PlayerConfigsArray[playernum].fileguid.deviceserial = deviceserial;
 
 			mpplayerfileLoadWad(playernum, &buffer, 1);
+#ifndef PLATFORM_N64
+			mpsaveextProfileLoaded(playernum, deviceserial, fileid); // MOD: save extensions
+#endif
+#ifdef PD_MODS
+			{
+				// MOD: All in One - the mod's character kept for this profile
+				struct mpplayerconfig *cfg = &g_PlayerConfigsArray[playernum];
+				modaioCharsLookup(AIOCHARS_PLAYER, deviceserial, fileid, modaioHeadToSave(cfg->base.mpheadnum), modaioBodyToSave(cfg->base.mpbodynum),
+						&cfg->base.mpheadnum, &cfg->base.mpbodynum);
+			}
+#endif
 			g_PlayerConfigsArray[playernum].handicap = 0x80;
 			return 0;
 		}
@@ -3832,7 +5636,7 @@ void mpApplyConfig(struct mpconfigfull *config)
 {
 	s32 i;
 	s32 j;
-	u16 chrslots;
+	u64 chrslots; // MOD: 32 simulants (u16 on N64; only used for PAL)
 
 	g_MpSetup.scenario = config->config.setup.scenario;
 
@@ -3848,7 +5652,7 @@ void mpApplyConfig(struct mpconfigfull *config)
 	g_MpSetup.chrslots = chrslots;
 #endif
 
-	for (i = 0; i < MAX_BOTS; i++) {
+	for (i = 0; i < MAX_BOTS_PRESET; i++) {
 		g_BotConfigsArray[i].type = config->config.simulants[i].type;
 
 		for (j = 0; j < MAX_PLAYERS; j++) {
@@ -3873,6 +5677,19 @@ void mpApplyConfig(struct mpconfigfull *config)
 		g_BotConfigsArray[i].base.team = config->config.simulants[i].team;
 	}
 
+#ifndef PLATFORM_N64
+	// MOD: 32 simulants - a challenge or preset has 8: the others go
+	for (; i < MAX_BOTS; i++) {
+		func0f1881d4(i);
+
+		for (j = 0; j < MAX_PLAYERS; j++) {
+			g_MpSimulantDifficultiesPerNumPlayers[i][j] = BOTDIFF_DISABLED;
+		}
+
+		g_MpSetup.chrslots &= ~MPCHRSLOT(i + 4);
+	}
+#endif
+
 	if (!challengeIsFeatureUnlocked(MPFEATURE_WEAPON_SHIELD)) {
 		for (i = 0; i < ARRAYCOUNT(g_MpSetup.weapons); i++) {
 			if (g_MpSetup.weapons[i] == MPWEAPON_SHIELD) {
@@ -3888,7 +5705,7 @@ void mpApplyConfig(struct mpconfigfull *config)
 void mp0f18dec4(s32 slot)
 {
 	struct mpconfigfull *config;
-	u8 buffer[0x1ca];
+	u8 buffer[MPCONFIGFULL_BUFLEN];
 	s32 confignum = 0;
 	u32 i;
 
@@ -3912,7 +5729,7 @@ void mp0f18dec4(s32 slot)
 
 	for (i = 0; i < MAX_BOTS; i++) {
 		if (g_BotConfigsArray[i].difficulty != BOTDIFF_DISABLED) {
-			g_MpSetup.chrslots |= 1 << (i + 4);
+			g_MpSetup.chrslots |= MPCHRSLOT(i + 4);
 		}
 	}
 #endif
@@ -3921,7 +5738,7 @@ void mp0f18dec4(s32 slot)
 static u64 packWeaponSetRandomFilters()
 {
 	u64 packed = 0;
-	for (int i = 0; i < NUM_MPWEAPONS; ++i) {
+	for (int i = 0; i < MPWEAPONS_COUNT && i < 64; ++i) {
 		packed |= g_MpWeaponSetRandomFilters[i] != 0 ? (1LL << i) : 0;
 	}
 
@@ -3930,7 +5747,7 @@ static u64 packWeaponSetRandomFilters()
 
 static void unpackWeaponSetRandomFilters(u64 packed)
 {
-	for (int i = 0; i < NUM_MPWEAPONS; ++i) {
+	for (int i = 0; i < MPWEAPONS_COUNT && i < 64; ++i) {
 		g_MpWeaponSetRandomFilters[i] = (packed & (1LL << i)) != 0;
 	}
 }
@@ -3968,7 +5785,14 @@ void mpsetupfileLoadWad(struct savebuffer *buffer, u8 version)
 
 	g_MpSetup.chrslots &= 0x000f;
 
-	for (i = 0; i < MAX_BOTS; i++) {
+#ifndef PLATFORM_N64
+	// MOD: 32 simulants - a setup keeps the first 8
+	for (i = MAX_BOTS_PRESET; i < MAX_BOTS; i++) {
+		func0f1881d4(i);
+	}
+#endif
+
+	for (i = 0; i < MAX_BOTS_PRESET; i++) {
 		g_BotConfigsArray[i].base.name[0] = '\0';
 		g_BotConfigsArray[i].type = savebufferReadBits(buffer, 5);
 		g_BotConfigsArray[i].difficulty = savebufferReadBits(buffer, 3);
@@ -3978,11 +5802,14 @@ void mpsetupfileLoadWad(struct savebuffer *buffer, u8 version)
 		}
 
 		if (g_BotConfigsArray[i].difficulty != BOTDIFF_DISABLED) {
-			g_MpSetup.chrslots |= 1 << (i + 4);
+			g_MpSetup.chrslots |= MPCHRSLOT(i + 4);
 		}
 
 		g_BotConfigsArray[i].base.mpheadnum = savebufferReadBits(buffer, 7);
 		g_BotConfigsArray[i].base.mpbodynum = savebufferReadBits(buffer, 7);
+#ifdef PD_MODS
+		g_BotConfigsArray[i].base.mpheadnum = modaioHeadFromSave(g_BotConfigsArray[i].base.mpheadnum); // MOD: All in One
+#endif
 		g_BotConfigsArray[i].base.team = savebufferReadBits(buffer, 3);
 	}
 
@@ -3992,6 +5819,15 @@ void mpsetupfileLoadWad(struct savebuffer *buffer, u8 version)
 
 	for (i = 0; i < ARRAYCOUNT(g_MpSetup.weapons); i++) {
 		g_MpSetup.weapons[i] = savebufferReadBits(buffer, 7);
+
+#ifdef PD_MODS
+		// MOD: mods - another game's weapon that isn't added any more (its setting off, or its
+		// patch taken out): disabled
+		if (g_MpSetup.weapons[i] >= MPWEAPONS_COUNT) {
+			sysLogPrintf(LOG_NOTE, "MODS: the setup's weapon slot %d (weapon %d) isn't there any more: disabled", i, g_MpSetup.weapons[i]);
+			g_MpSetup.weapons[i] = MPWEAPON_DISABLED;
+		}
+#endif
 	}
 
 	if (version > 0) {
@@ -4020,8 +5856,8 @@ void mpsetupfileSaveWad(struct savebuffer *buffer)
 
 	savebufferWriteString_ext(buffer, g_MpSetup.name, MPSETUP_MAXNAME + 1);
 
-	for (i = 0; i < MAX_BOTS; i++) {
-		if (g_MpSetup.chrslots & (1 << (i + 4))) {
+	for (i = 0; i < MAX_BOTS_PRESET; i++) { // MOD: 32 simulants - a setup keeps the first 8
+		if (g_MpSetup.chrslots & MPCHRSLOT(i + 4)) {
 			numsims++;
 		}
 	}
@@ -4034,16 +5870,20 @@ void mpsetupfileSaveWad(struct savebuffer *buffer)
 
 	savebufferOr(buffer, g_MpSetup.options, 32);
 
-	for (i = 0; i < MAX_BOTS; i++) {
+	for (i = 0; i < MAX_BOTS_PRESET; i++) {
 		savebufferOr(buffer, g_BotConfigsArray[i].type, 5);
 
-		if (g_MpSetup.chrslots & (1 << (i + 4))) {
+		if (g_MpSetup.chrslots & MPCHRSLOT(i + 4)) {
 			savebufferOr(buffer, g_BotConfigsArray[i].difficulty, 3);
 		} else {
 			savebufferOr(buffer, BOTDIFF_DISABLED, 3);
 		}
 
+#ifdef PD_MODS
+		savebufferOr(buffer, modaioHeadToSave(g_BotConfigsArray[i].base.mpheadnum), 7); // MOD: All in One
+#else
 		savebufferOr(buffer, g_BotConfigsArray[i].base.mpheadnum, 7);
+#endif
 
 		if (g_BotConfigsArray[i].base.mpbodynum == 0xff) {
 			s32 profilenum = mpFindBotProfile(g_BotConfigsArray[i].type, g_BotConfigsArray[i].difficulty);
@@ -4057,7 +5897,11 @@ void mpsetupfileSaveWad(struct savebuffer *buffer)
 			mpbodynum = g_BotConfigsArray[i].base.mpbodynum;
 		}
 
+#ifdef PD_MODS
+		savebufferOr(buffer, mpbodynum == 0xff ? mpbodynum : modaioBodyToSave(mpbodynum), 7); // MOD: All in One
+#else
 		savebufferOr(buffer, mpbodynum, 7);
+#endif
 		savebufferOr(buffer, g_BotConfigsArray[i].base.team, 3);
 	}
 
@@ -4067,7 +5911,13 @@ void mpsetupfileSaveWad(struct savebuffer *buffer)
 
 	u64 wpnRndPacked = packWeaponSetRandomFilters();
 	savebufferOr(buffer, wpnRndPacked, 64);
+#ifdef PD_MODS
+	// MOD: mods - another game's preset saved as "Custom" (its weapons are saved; the game and
+	// other builds don't have the preset)
+	savebufferOr(buffer, g_MpWeaponSetNum >= WEAPONSET_MODFIRST ? WEAPONSET_CUSTOM : g_MpWeaponSetNum, 8);
+#else
 	savebufferOr(buffer, g_MpWeaponSetNum, 8);
+#endif
 
 	savebufferOr(buffer, g_MpSetup.timelimit, 6);
 	savebufferOr(buffer, g_MpSetup.scorelimit, 7);

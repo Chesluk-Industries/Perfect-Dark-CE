@@ -1,4 +1,5 @@
 #include <ultra64.h>
+#include "perflog.h" // MOD: frame-time log
 #include "lib/sched.h"
 #include "constants.h"
 #ifdef PD_PHYSICS
@@ -50,12 +51,19 @@
 #include "data.h"
 #include "gbiex.h"
 #include "types.h"
+#ifdef PD_MODS
+#include "modaio.h" // MOD: All in One
+#endif
 #ifndef PLATFORM_N64
 #include "bodyview.h" // MOD: body awareness
 #endif
 #ifndef PLATFORM_N64
 #include "video.h"
 #include "game/lv.h" // MOD: high framerates - LV_STEPS240
+#include "system.h" // MOD: chrs at a view's edge - its log
+#ifdef PD_MODS
+#include "modweapons.h" // MOD: mods - the Taser draws no blood
+#endif
 #endif
 
 void rng2SetSeed(u32 seed);
@@ -207,69 +215,6 @@ void chrSetPerimEnabled(struct chrdata *chr, bool enable)
 	}
 }
 
-#ifndef PLATFORM_N64
-/**
- * MOD: room at the feet - a chr's rooms are the rooms on its way (through
- * portals) whose box contains its root; if none does, any room whose box
- * covers the point. A low room can be shorter than a chr's root is high: the
- * Warehouse crawl tunnels are 100 high (floor 550, box top 650) and a chr
- * steps in from the corridor with its root at 650-660. Its rooms became only
- * the big hall around them (room 2), which has no floor there, and it fell
- * out of the level. The rooms on the way that contain the chr's feet are
- * added to them.
- */
-static void chrAddFeetRooms(struct chrdata *chr, struct coord *frompos, RoomNum *fromrooms, struct coord *pos, RoomNum *rooms)
-{
-	struct coord feet = *pos;
-	RoomNum feetrooms[8];
-	s32 len;
-	s32 i;
-	s32 j;
-
-	feet.y = chr->manground + 10.0f;
-
-	if (feet.y >= pos->y) {
-		return;
-	}
-
-	func0f065d1c(frompos, fromrooms, &feet, feetrooms, NULL, 0);
-
-	for (len = 0; rooms[len] != -1; len++);
-
-	for (i = 0; feetrooms[i] != -1 && len < 7; i++) {
-		for (j = 0; j < len; j++) {
-			if (rooms[j] == feetrooms[i]) {
-				break;
-			}
-		}
-
-		if (j == len) {
-			rooms[len++] = feetrooms[i];
-			rooms[len] = -1;
-		}
-	}
-}
-
-/**
- * func0f065dfc (the rooms on the way to dstpos, else any room covering it)
- * with the rooms at the chr's feet.
- */
-static void chrFindMoveRooms(struct chrdata *chr, struct coord *dstpos, RoomNum *dstrooms, RoomNum *morerooms, u32 maxmore)
-{
-	struct prop *prop = chr->prop;
-
-	func0f065d1c(&prop->pos, prop->rooms, dstpos, dstrooms, morerooms, maxmore);
-	chrAddFeetRooms(chr, &prop->pos, prop->rooms, dstpos, dstrooms);
-
-	if (dstrooms[0] == -1) {
-		func0f065e98(&prop->pos, prop->rooms, dstpos, dstrooms);
-
-		if (morerooms) {
-			roomsAppend(dstrooms, morerooms, maxmore);
-		}
-	}
-}
-#endif
 
 /**
  * When a chr is being pushed by a player, this function is called with the new
@@ -326,11 +271,7 @@ void chrCalculatePushPos(struct chrdata *chr, struct coord *dstpos, RoomNum *dst
 		}
 	}
 
-#ifndef PLATFORM_N64
-	chrFindMoveRooms(chr, dstpos, dstrooms, sp84, 20); // MOD: room at the feet
-#else
 	func0f065dfc(&prop->pos, prop->rooms, dstpos, dstrooms, sp84, 20);
-#endif
 
 #if VERSION < VERSION_NTSC_1_0
 	for (i = 0; dstrooms[i] != -1; i++) {
@@ -406,11 +347,7 @@ void chrCalculatePushPos(struct chrdata *chr, struct coord *dstpos, RoomNum *dst
 				sp44.y = dstpos->y;
 				sp44.z = sp54.z * value + prop->pos.z;
 
-#ifndef PLATFORM_N64
-				chrFindMoveRooms(chr, &sp44, dstrooms, sp84, 20); // MOD: room at the feet
-#else
 				func0f065dfc(&prop->pos, prop->rooms, &sp44, dstrooms, sp84, 20);
-#endif
 
 #if VERSION < VERSION_NTSC_1_0
 				for (j = 0; dstrooms[j] != -1; j++) {
@@ -466,11 +403,7 @@ void chrCalculatePushPos(struct chrdata *chr, struct coord *dstpos, RoomNum *dst
 						sp44.y = dstpos->y;
 						sp44.z = sp54.z * value + prop->pos.z;
 
-#ifndef PLATFORM_N64
-						chrFindMoveRooms(chr, &sp44, dstrooms, sp84, 20); // MOD: room at the feet
-#else
 						func0f065dfc(&prop->pos, prop->rooms, &sp44, dstrooms, sp84, 20);
-#endif
 
 #if VERSION < VERSION_NTSC_1_0
 						for (k = 0; dstrooms[k] != -1; k++) {
@@ -524,11 +457,7 @@ void chrCalculatePushPos(struct chrdata *chr, struct coord *dstpos, RoomNum *dst
 							sp44.y = dstpos->y;
 							sp44.z = sp54.z * value + prop->pos.z;
 
-#ifndef PLATFORM_N64
-							chrFindMoveRooms(chr, &sp44, dstrooms, sp84, 20); // MOD: room at the feet
-#else
 							func0f065dfc(&prop->pos, prop->rooms, &sp44, dstrooms, sp84, 20);
-#endif
 
 #if VERSION < VERSION_NTSC_1_0
 							for (l = 0; dstrooms[l] != -1; l++) {
@@ -1030,6 +959,7 @@ bool chr0f01f378(struct model *model, struct coord *arg1, struct coord *arg2, f3
 						chr->lift = NULL;
 					}
 
+
 					if (ground < -100000) {
 						ground = -100000;
 					}
@@ -1148,9 +1078,6 @@ bool chr0f01f378(struct model *model, struct coord *arg1, struct coord *arg2, f3
 						arg2->y += chr->manground - manground;
 
 						func0f065e74(&spd0, spc0, arg2, spfc);
-#ifndef PLATFORM_N64
-						chrAddFeetRooms(chr, &spd0, spc0, arg2, spfc); // MOD: room at the feet
-#endif
 						chr0f021fa8(chr, arg2, spfc);
 					}
 #endif
@@ -1183,6 +1110,7 @@ bool chr0f01f378(struct model *model, struct coord *arg1, struct coord *arg2, f3
 			*mangroundptr = chr->act_skjump.ground;
 		}
 	}
+
 
 	propDeregisterRooms(prop);
 	roomsCopy(spfc, prop->rooms);
@@ -1906,7 +1834,11 @@ void chrHandleJointPositioned(s32 joint, Mtxf *mtx)
 
 				if (g_CurModelChr->aibot) {
 					yrot += g_CurModelChr->aibot->angleoffset;
-				} else if (g_CurModelChr->prop->type == PROPTYPE_PLAYER) {
+				} else if (g_CurModelChr->prop->type == PROPTYPE_PLAYER
+#ifndef PLATFORM_N64
+						&& g_Vars.tickmode != TICKMODE_CUTSCENE // MOD: cutscene body pose - no turn twist in a cutscene
+#endif
+						) {
 					yrot += g_Vars.players[playermgrGetPlayerNumByProp(g_CurModelChr->prop)]->angleoffset;
 				}
 			} else if (joint == neckjoint) {
@@ -2569,6 +2501,67 @@ bool chrTickBeams(struct prop *prop)
 	return false;
 }
 
+#ifndef PLATFORM_N64
+/**
+ * MOD: chrs at a view's edge - whether a chr is in view, so moved and drawn for it. The game
+ * tests a sphere round its position (a player's at eye height, a simulant's at its waist) as
+ * big as its model's scale: its feet are outside it, so one standing at the edge of a view
+ * looking down at the floor beside it (its legs in view, its body past the edge) wasn't drawn,
+ * and flickered in and out as either moved (all views, split screen most of all). A second
+ * sphere as big round its feet as well
+ */
+static bool chrIsInViewTest(struct prop *prop, struct chrdata *chr, struct model *model, s32 *byfeet)
+{
+	const f32 radius = modelGetEffectiveScale(model);
+	struct coord feet;
+	f32 floor;
+
+	*byfeet = false;
+
+	if (func0f08e8ac(prop, &prop->pos, radius, true)) {
+		return true;
+	}
+
+	// (where it stands: no further down than its model reaches, in the air)
+	floor = chr->ground > prop->pos.y - radius * 2.0f ? chr->ground : prop->pos.y - radius * 2.0f;
+
+	if (floor >= prop->pos.y - radius) {
+		// (its feet are in the first sphere: lying down, crouched, a simulant's waist)
+		return false;
+	}
+
+	feet.x = prop->pos.x;
+	feet.y = floor + radius * 0.5f;
+	feet.z = prop->pos.z;
+
+	if (func0f08e8ac(prop, &feet, radius, true)) {
+		*byfeet = true;
+		return true;
+	}
+
+	return false;
+}
+
+// MOD: chrs at a view's edge - in view, logged (the first few) when only its feet were
+static bool chrIsInView(struct prop *prop, struct chrdata *chr, struct model *model)
+{
+	static s32 numfeet = 0;
+	s32 byfeet;
+	const bool result = chrIsInViewTest(prop, chr, model, &byfeet);
+
+	if (byfeet && numfeet < 5) {
+		numfeet++;
+		sysLogPrintf(LOG_NOTE, "CHR: chr %d in view %d by its feet only (its body past the view's edge): drawn", chr->chrnum, g_Vars.currentplayernum);
+	}
+
+	return result;
+}
+
+#define CHRINVIEW() chrIsInView(prop, chr, model)
+#else
+#define CHRINVIEW() func0f08e8ac(prop, &prop->pos, modelGetEffectiveScale(model), true)
+#endif
+
 /**
  * Tick the given chr.
  *
@@ -2577,6 +2570,25 @@ bool chrTickBeams(struct prop *prop)
  * much of the logic is skipped, and only the logic specific to the current
  * player is executed.
  */
+#ifndef PLATFORM_N64
+// MOD: frame-time log - timed
+s32 chrTickPerfInner(struct prop *prop);
+
+s32 chrTick(struct prop *prop)
+{
+	s32 result;
+
+	PERF_BEGIN(PERF_CHRS);
+	result = chrTickPerfInner(prop);
+	PERF_END(PERF_CHRS);
+	perfCount(PERFCOUNT_CHRS, 1);
+
+	return result;
+}
+
+#define chrTick chrTickPerfInner
+#endif
+
 s32 chrTick(struct prop *prop)
 {
 	struct modelrenderdata sp210 = {0, 1, 3};
@@ -2707,7 +2719,7 @@ s32 chrTick(struct prop *prop)
 			if (eyespy == g_Vars.currentplayer->eyespy && eyespy->active) {
 				needsupdate = false;
 			} else {
-				needsupdate = func0f08e8ac(prop, &prop->pos, modelGetEffectiveScale(model), true);
+				needsupdate = CHRINVIEW();
 			}
 
 			if (fulltick) {
@@ -2752,7 +2764,7 @@ s32 chrTick(struct prop *prop)
 	} else if (chr->actiontype == ACT_PATROL || chr->actiontype == ACT_GOPOS) {
 		if ((chr->actiontype == ACT_PATROL && chr->act_patrol.waydata.mode == WAYMODE_MAGIC)
 				|| (chr->actiontype == ACT_GOPOS && chr->act_gopos.waydata.mode == WAYMODE_MAGIC)) {
-			needsupdate = func0f08e8ac(prop, &prop->pos, modelGetEffectiveScale(model), true);
+			needsupdate = CHRINVIEW();
 
 #ifndef PLATFORM_N64
 			// MOD: high framerates - off screen the animation isn't ticked, and
@@ -2773,7 +2785,7 @@ s32 chrTick(struct prop *prop)
 				chr0f0220ec(chr, lvupdate240, true);
 			}
 
-			needsupdate = func0f08e8ac(prop, &prop->pos, modelGetEffectiveScale(model), true);
+			needsupdate = CHRINVIEW();
 
 			if (needsupdate) {
 				if (chr->actiontype == ACT_PATROL) {
@@ -2787,7 +2799,7 @@ s32 chrTick(struct prop *prop)
 				&& !((prop->flags & (PROPFLAG_ONANYSCREENTHISTICK | PROPFLAG_ONANYSCREENPREVTICK)) != 0);
 		}
 	} else if (chr->actiontype == ACT_ANIM && !chr->act_anim.movewheninvis) {
-		needsupdate = func0f08e8ac(prop, &prop->pos, modelGetEffectiveScale(model), true);
+		needsupdate = CHRINVIEW();
 
 		if (fulltick) {
 			model->anim->average = false;
@@ -2803,9 +2815,9 @@ s32 chrTick(struct prop *prop)
 
 		if (chr->chrflags & CHRCFLAG_FORCETOGROUND) {
 			chr0f0220ec(chr, lvupdate240, true);
-			needsupdate = func0f08e8ac(prop, &prop->pos, modelGetEffectiveScale(model), true);
+			needsupdate = CHRINVIEW();
 		} else {
-			needsupdate = func0f08e8ac(prop, &prop->pos, modelGetEffectiveScale(model), true);
+			needsupdate = CHRINVIEW();
 
 			if (g_Vars.mplayerisrunning) {
 				if (fulltick) {
@@ -2830,14 +2842,14 @@ s32 chrTick(struct prop *prop)
 			}
 		}
 	} else if (chr->actiontype == ACT_DEAD) {
-		needsupdate = func0f08e8ac(prop, &prop->pos, modelGetEffectiveScale(model), true);
+		needsupdate = CHRINVIEW();
 	} else if (prop->type == PROPTYPE_PLAYER
 			&& (g_Vars.mplayerisrunning
 				|| (player = g_Vars.players[playermgrGetPlayerNumByProp(prop)], player->cameramode == CAMERAMODE_EYESPY)
 				|| (player->cameramode == CAMERAMODE_THIRDPERSON && player->visionmode == VISIONMODE_SLAYERROCKET))) {
 		model->anim->average = false;
 		chr0f0220ec(chr, lvupdate240, true);
-		needsupdate = func0f08e8ac(prop, &prop->pos, modelGetEffectiveScale(model), true);
+		needsupdate = CHRINVIEW();
 	} else {
 		isrepeatframe2 = false;
 
@@ -2857,7 +2869,7 @@ s32 chrTick(struct prop *prop)
 		if (isrepeatframe2) {
 			needsupdate = false;
 		} else {
-			needsupdate = func0f08e8ac(prop, &prop->pos, modelGetEffectiveScale(model), true);
+			needsupdate = CHRINVIEW();
 		}
 	}
 
@@ -3167,6 +3179,9 @@ s32 chrTick(struct prop *prop)
 
 	return TICKOP_NONE;
 }
+#ifndef PLATFORM_N64
+#undef chrTick
+#endif
 
 void chrDropConcealedItems(struct chrdata *chr)
 {
@@ -3538,7 +3553,20 @@ void chrRenderAttachedObject(struct prop *prop, struct modelrenderdata *renderda
 		struct model *model = obj->model;
 		struct prop *child;
 
+#ifndef PLATFORM_N64
+		// MOD: object decals - its pixels marked for its decals (wallhitRenderPropHits)
+		if (obj->hidden2 & (OBJH2FLAG_HASOPA << xlupass)) {
+			gSPPropMaskEXT(renderdata->gdl++, G_PROPMASK_MARK);
+		}
+#endif
+
 		modelRender(renderdata, model);
+
+#ifndef PLATFORM_N64
+		if (obj->hidden2 & (OBJH2FLAG_HASOPA << xlupass)) {
+			gSPPropMaskEXT(renderdata->gdl++, G_PROPMASK_OFF);
+		}
+#endif
 
 		// Note: OBJH2FLAG_HASOPA << 1 is OBJH2FLAG_HASXLU
 		// so this is just checking if the appropriate flag is enabled
@@ -3561,6 +3589,15 @@ void chrRenderAttachedObject(struct prop *prop, struct modelrenderdata *renderda
 
 void chrGetBloodColour(s16 bodynum, u8 *colour1, u32 *colour2)
 {
+#ifdef PD_MODS
+	// MOD: All in One - its Maian soldier and Elton bleed green, its Dr. Caroll as Dr. Caroll, its Skedar as Skedar
+	switch (modaioBloodType(bodynum)) {
+	case 1: bodynum = BODY_ELVIS1; break;
+	case 2: bodynum = BODY_DRCAROLL; break;
+	case 3: bodynum = BODY_SKEDAR; break;
+	}
+#endif
+
 	switch (bodynum) {
 	case BODY_ELVIS1:
 	case BODY_THEKING:
@@ -3623,6 +3660,25 @@ void chrGetBloodColour(s16 bodynum, u8 *colour1, u32 *colour2)
 	}
 }
 
+#ifndef PLATFORM_N64
+// MOD: frame-time log - timed
+Gfx * chrRenderPerfInner(struct prop *prop, Gfx *gdl, bool xlupass);
+
+Gfx * chrRender(struct prop *prop, Gfx *gdl, bool xlupass)
+{
+	Gfx * result;
+
+	PERF_BEGIN(PERF_RENDERCHRS);
+	result = chrRenderPerfInner(prop, gdl, xlupass);
+	PERF_END(PERF_RENDERCHRS);
+	perfCount(PERFCOUNT_CHRSDRAWN, xlupass ? 0 : 1);
+
+	return result;
+}
+
+#define chrRender chrRenderPerfInner
+#endif
+
 Gfx *chrRender(struct prop *prop, Gfx *gdl, bool xlupass)
 {
 	struct chrdata *chr = prop->chr;
@@ -3664,6 +3720,9 @@ Gfx *chrRender(struct prop *prop, Gfx *gdl, bool xlupass)
 
 	chrGetBloodColour(chr->bodynum, spec, NULL);
 	chr0f0246e4(spec);
+#ifdef PD_MODS
+	if (!modaioNoPropFade()) // MOD: All in One - its arenas' characters don't fade with distance
+#endif
 	alpha *= objCalculateFadeDistOpacityFrac(prop, modelGetEffectiveScale(model));
 
 	if (g_Vars.currentplayer->visionmode == VISIONMODE_XRAY) {
@@ -3715,7 +3774,9 @@ Gfx *chrRender(struct prop *prop, Gfx *gdl, bool xlupass)
 
 	if (shademode != SHADEMODE_XLU && alpha > 0) {
 		struct modelrenderdata renderdata = {0, 1, 3};
+#ifdef PLATFORM_N64
 		struct screenbox screenbox;
+#endif
 		s32 colour[4]; // rgba levels, but allowing > 256 temporarily
 		u32 stack;
 
@@ -3729,18 +3790,48 @@ Gfx *chrRender(struct prop *prop, Gfx *gdl, bool xlupass)
 			gdl = chrRenderCloak(gdl, chr->prop, chr->prop);
 		}
 
-#ifdef PD_PHYSICS
-		// MOD: ragdoll physics - a body lying through a doorway is in rooms
-		// its room list doesn't cover (and the far room's screen box shrinks
-		// as the door closes): don't clip it to its rooms, the z-buffer does
-		if (!ragdollIsChrRagdolled(chr) && func0f08e5a8(prop->rooms, &screenbox) > 0 && (chr->chrflags & CHRCFLAG_UNPLAYABLE) == 0) {
+#ifndef PLATFORM_N64
+		// MOD: character scissor - clipped to the screen boxes of its rooms and of
+		// every room its space reaches through portals (as the game, but wider):
+		// a character standing on a small room's floor (a pool's basin) has only
+		// that room in its list, and a ragdoll lying through a doorway is in
+		// rooms its list doesn't cover, so they were cut off at a room's edge.
+		// Not the whole view: a body in a room under a see-through floor
+		// (Carrington Institute's) showed through it
+		{
+			struct screenbox chrbox;
+			RoomNum near[24];
+			struct coord lo, hi;
+			s32 n = 0;
+
+			while (n < 8 && prop->rooms[n] != -1) {
+				near[n] = prop->rooms[n];
+				n++;
+			}
+
+			near[n] = -1;
+			lo.x = prop->pos.x - 150.0f;
+			lo.y = prop->pos.y - 150.0f;
+			lo.z = prop->pos.z - 150.0f;
+			hi.x = prop->pos.x + 150.0f;
+			hi.y = prop->pos.y + 250.0f;
+			hi.z = prop->pos.z + 150.0f;
+			bgFindEnteredRooms(&lo, &hi, near, ARRAYCOUNT(near) - 1, false);
+
+			if ((chr->chrflags & CHRCFLAG_UNPLAYABLE) == 0 && !bodyViewIsOwnBody(chr)
+					&& func0f08e5a8(near, &chrbox) > 0) {
+				gdl = bgScissorWithinViewport(gdl, chrbox.xmin, chrbox.ymin, chrbox.xmax, chrbox.ymax);
+			} else {
+				gdl = bgScissorToViewport(gdl);
+			}
+		}
 #else
 		if (func0f08e5a8(prop->rooms, &screenbox) > 0 && (chr->chrflags & CHRCFLAG_UNPLAYABLE) == 0) {
-#endif
 			gdl = bgScissorWithinViewport(gdl, screenbox.xmin, screenbox.ymin, screenbox.xmax, screenbox.ymax);
 		} else {
 			gdl = bgScissorToViewport(gdl);
 		}
+#endif
 
 		renderdata.flags = sp100;
 		renderdata.zbufferenabled = true;
@@ -3774,6 +3865,12 @@ Gfx *chrRender(struct prop *prop, Gfx *gdl, bool xlupass)
 				colour[3] = 0;
 			}
 		}
+
+#ifdef PD_PHYSICS
+		// MOD: cut piece lighting - (before the body's merge: it scales the fractions)
+		ragdollPreparePieceShades(chr, !speb && !USINGDEVICE(DEVICE_IRSCANNER) && !USINGDEVICE(DEVICE_NIGHTVISION)
+				&& g_Vars.currentplayer->visionmode != VISIONMODE_XRAY, shademode, shadecolourfracs);
+#endif
 
 		objMergeColourFracs(colour, shademode, shadecolourfracs);
 
@@ -3864,14 +3961,23 @@ Gfx *chrRender(struct prop *prop, Gfx *gdl, bool xlupass)
 		// head, arms or held objects
 		if (bodyViewIsOwnBody(chr)) {
 			if (bodyViewBeginDraw(model)) {
+				// (in front of the level, as the first person gun is: gfx_pc.cpp)
+				gSPSetExtraGeometryModeEXT(renderdata.gdl++, G_NEARLAYER_EXT);
 				modelRender(&renderdata, model);
+				gSPClearExtraGeometryModeEXT(renderdata.gdl++, G_NEARLAYER_EXT);
 				bodyViewEndDraw(model);
 			}
 		} else
 #endif
 		{
 		// Render the chr's model
+#ifdef PD_PHYSICS
+		ragdollBeginPieceShades(chr, model); // MOD: cut piece lighting
 		modelRender(&renderdata, model);
+		ragdollEndPieceShades();
+#else
+		modelRender(&renderdata, model);
+#endif
 
 		// Render attached props (eg. held guns and attached mines/knives/bolts)
 		child = prop->child;
@@ -3917,8 +4023,24 @@ Gfx *chrRender(struct prop *prop, Gfx *gdl, bool xlupass)
 				// out of the geometry they likely wouldn't be rendered due to
 				// not being in an active room and also being out of the draw
 				// distance.
-				if (shadowalpha > -65536.0f && chr->ground < 65536.0f) {
-					f32 gaptoground = prop->pos.y - chr->ground;
+				f32 shadowground = chr->ground;
+#ifdef PD_PHYSICS
+				// MOD: ragdoll shadows - a body's shadow on what's under it now (a moving lift), none
+				// when there's nothing under it
+				{
+					f32 y;
+					const s32 got = ragdollShadowGround(chr, &y);
+
+					if (got == 0) {
+						shadowground = 65536.0f;
+					} else if (got > 0) {
+						shadowground = y;
+					}
+				}
+#endif
+
+				if (shadowalpha > -65536.0f && shadowground < 65536.0f) {
+					f32 gaptoground = prop->pos.y - shadowground;
 					f32 radius;
 
 					if (gaptoground <= 400 && g_Vars.currentplayer->visionmode != VISIONMODE_XRAY) {
@@ -3946,7 +4068,18 @@ Gfx *chrRender(struct prop *prop, Gfx *gdl, bool xlupass)
 							radius *= 0.4f;
 						}
 
+#ifdef PD_PHYSICS
+						{
+							// MOD: ragdoll physics - a player's body: its shadow under the body
+							f32 sx = prop->pos.x;
+							f32 sz = prop->pos.z;
+
+							ragdollGetPlayerBodyPos(chr, &sx, &sz);
+							gdl = gfxRenderRadialShadow(gdl, sx, shadowground, sz, chrGetInverseTheta(chr), radius, 0xffffff00 | shadowalpha);
+						}
+#else
 						gdl = gfxRenderRadialShadow(gdl, prop->pos.x, chr->ground, prop->pos.z, chrGetInverseTheta(chr), radius, 0xffffff00 | shadowalpha);
+#endif
 					}
 				}
 			}
@@ -3968,6 +4101,9 @@ Gfx *chrRender(struct prop *prop, Gfx *gdl, bool xlupass)
 
 	return gdl;
 }
+#ifndef PLATFORM_N64
+#undef chrRender
+#endif
 
 struct shieldhit *g_ShieldHits = NULL;
 
@@ -3981,7 +4117,7 @@ void chrEmitSparks(struct chrdata *chr, struct prop *prop, s32 hitpart, struct c
 		return;
 	}
 
-	if (chrGetShield(chr) > 0.0f) {
+	if (chrGetShield(chr) > 0.0f && !CHRARMOUR(chr)) { // MOD: mods - (another game's armour: as no shield)
 		sparksCreate(chrprop->rooms[0], chrprop, coord, coord2, 0, SPARKTYPE_DEFAULT);
 		return;
 	}
@@ -4303,7 +4439,163 @@ void chr0f0260c4(struct model *model, s32 hitpart, struct modelnode *node, struc
  * This happens when the chr is shot, which creates the illusion of blood
  * soaking through their clothing.
  */
+#ifndef PLATFORM_N64
+static void chrBruiseLod(struct model *model, s32 hitpart, struct modelnode *node, struct coord *arg3, s32 alpha);
+
+/**
+ * MOD: bruise every lod - a body can have parts drawn in more than
+ * one level of detail (distance nodes: a near and a far mesh), one of them shown at
+ * a time. The bruise only darkened the mesh shown to the shooter, so the others had
+ * none: in split screen, where the smaller views switch to the far mesh much closer,
+ * most bloodied bodies looked clean. Each level of detail gets the bruise now.
+ */
+#define BRUISE_MAXLODS 64
+
+// the next node of a walk over the tree under top (NULL: the whole model), hidden levels of detail too
+static struct modelnode *chrBruiseNextNode(struct modelnode *curnode, struct modelnode *top)
+{
+	struct modelnode *child = curnode->child;
+
+	if ((curnode->type & 0xff) == MODELNODETYPE_DISTANCE) {
+		child = curnode->rodata->distance.target;
+	}
+
+	if (child) {
+		return child;
+	}
+
+	while (curnode && curnode != top) {
+		if (curnode->next) {
+			return curnode->next;
+		}
+
+		curnode = curnode->parent;
+	}
+
+	return NULL;
+}
+
+static bool chrBruiseIsUnder(struct modelnode *node, struct modelnode *ancestor)
+{
+	for (; node; node = node->parent) {
+		if (node == ancestor) {
+			return true;
+		}
+	}
+
+	return false;
+}
+
+/**
+ * MOD: bruise part hit - the parts a bruise may go on are the last model hit test's
+ * (g_Vars.hitnodes), and that's often another model's by now: other shots and
+ * line-of-sight checks (simulants', the other players') test models too, and then no
+ * part of this body was allowed and nothing was darkened. The part bruised is allowed.
+ */
+static void chrBruisePart(struct model *model, s32 hitpart, struct modelnode *part, struct coord *arg3, s32 alpha)
+{
+	struct modelnode *saved[ARRAYCOUNT(g_Vars.hitnodes)];
+	s32 savedcount = g_Vars.hitboundscount;
+	bool listed = savedcount <= 0;
+	s32 i;
+
+	for (i = 0; i < savedcount && !listed; i++) {
+		listed = g_Vars.hitnodes[i] == part;
+	}
+
+	if (!listed) {
+		for (i = 0; i < ARRAYCOUNT(saved); i++) {
+			saved[i] = g_Vars.hitnodes[i];
+		}
+
+		g_Vars.hitnodes[0] = part;
+		g_Vars.hitboundscount = 1;
+	}
+
+	chrBruiseLod(model, hitpart, part, arg3, alpha);
+
+	if (!listed) {
+		for (i = 0; i < ARRAYCOUNT(saved); i++) {
+			g_Vars.hitnodes[i] = saved[i];
+		}
+
+		g_Vars.hitboundscount = savedcount;
+	}
+}
+
 void chrBruise(struct model *model, s32 hitpart, struct modelnode *node, struct coord *arg3)
+{
+	s32 alpha = 20 + (rngRandom() % 50);
+	struct modelnode *lods[BRUISE_MAXLODS];
+	bool wasvisible[BRUISE_MAXLODS];
+	s32 numlods = 0;
+	struct modelnode *curnode;
+	s32 i;
+	s32 j;
+
+	// the level shown to the shooter, as before
+	chrBruisePart(model, hitpart, node, arg3, alpha);
+
+	for (curnode = model->definition->rootnode; curnode && numlods < BRUISE_MAXLODS; curnode = chrBruiseNextNode(curnode, NULL)) {
+		if ((curnode->type & 0xff) == MODELNODETYPE_DISTANCE) {
+			struct modelrwdata_distance *rwdata = modelGetNodeRwData(model, curnode);
+			lods[numlods] = curnode;
+			wasvisible[numlods] = rwdata->visible;
+			numlods++;
+		}
+	}
+
+	for (i = 0; i < numlods; i++) {
+		struct modelnode *part = node;
+
+		if (wasvisible[i]) {
+			continue;
+		}
+
+		// this level shown, the others of its group (the same parent) hidden
+		for (j = 0; j < numlods; j++) {
+			struct modelrwdata_distance *rwdata = modelGetNodeRwData(model, lods[j]);
+
+			if (j == i) {
+				rwdata->visible = true;
+			} else if (lods[j]->parent == lods[i]->parent) {
+				// the part hit was in the level hidden now: this level's part with its number
+				if (wasvisible[j] && chrBruiseIsUnder(node, lods[j])) {
+					part = NULL;
+				}
+
+				rwdata->visible = false;
+			}
+
+			modelApplyDistanceRelations(model, lods[j]);
+		}
+
+		if (part == NULL) {
+			for (curnode = lods[i]->rodata->distance.target; curnode; curnode = chrBruiseNextNode(curnode, lods[i])) {
+				if ((curnode->type & 0xff) == MODELNODETYPE_BBOX && curnode->rodata->bbox.hitpart == hitpart) {
+					part = curnode;
+					break;
+				}
+			}
+		}
+
+		if (part) {
+			chrBruisePart(model, hitpart, part, arg3, alpha);
+		}
+
+		// back as they were
+		for (j = 0; j < numlods; j++) {
+			struct modelrwdata_distance *rwdata = modelGetNodeRwData(model, lods[j]);
+			rwdata->visible = wasvisible[j];
+			modelApplyDistanceRelations(model, lods[j]);
+		}
+	}
+}
+
+static void chrBruiseLod(struct model *model, s32 hitpart, struct modelnode *node, struct coord *arg3, s32 alpha)
+#else
+void chrBruise(struct model *model, s32 hitpart, struct modelnode *node, struct coord *arg3)
+#endif
 {
 	struct modelnode *bestnode = NULL;
 	bool ok;
@@ -4320,7 +4612,9 @@ void chrBruise(struct model *model, s32 hitpart, struct modelnode *node, struct 
 	struct coord spd4;
 	struct coord spc8;
 	s32 spbc[3];
+#ifdef PLATFORM_N64
 	s32 alpha = 20 + (rngRandom() % 50);
+#endif
 	struct modelrodata_dl *rodata;
 	struct modelrwdata_dl *rwdata;
 	s32 spac = 0;
@@ -4828,7 +5122,7 @@ f32 chrGetHitRadius(struct chrdata *chr)
 
 		result += highest;
 
-		if (chrGetShield(chr) > 0) {
+		if (chrGetShield(chr) > 0 && !CHRARMOUR(chr)) { // MOD: mods - (another game's armour: no shield around the wearer)
 			result += 10;
 		}
 	} else {
@@ -4878,7 +5172,7 @@ void chrTestHit(struct prop *prop, struct shotdata *shotdata, bool isshooting, b
 			}
 
 			if (hitpart) {
-				if (chrGetShield(chr) > 0.0f) {
+				if (chrGetShield(chr) > 0.0f && !CHRARMOUR(chr)) { // MOD: mods - (armour: no shield)
 #ifndef PLATFORM_N64
 					/**
 					 * var8005efc0 > 0.0f adds a padding to bbox hit detection
@@ -4939,7 +5233,7 @@ void chrTestHit(struct prop *prop, struct shotdata *shotdata, bool isshooting, b
 				sp68 = -sp68;
 
 				if (sp68 < shotdata->distance) {
-					hitCreate(shotdata, prop, sp68, hitpart, node, &sp88, sp84, sp80, model, true, chrGetShield(chr) > 0.0f, &spdc, &spd0);
+					hitCreate(shotdata, prop, sp68, hitpart, node, &sp88, sp84, sp80, model, true, chrGetShield(chr) > 0.0f && !CHRARMOUR(chr), &spdc, &spd0); // MOD: mods - (armour: no shield)
 				}
 			}
 
@@ -4984,6 +5278,9 @@ void chrHit(struct shotdata *shotdata, struct hit *hit)
 	chr = prop->chr;
 
 #ifdef PD_PHYSICS
+	// MOD: ragdoll blood - where the shot landed, for the wound (blood.c)
+	ragdollNoteHit(chr, shotdata, hit);
+
 	// MOD: ragdoll physics - shotgun pellets on a body (a whole shot on one
 	// limb can take it off)
 	if (hit->prop == prop || hit->prop->type != PROPTYPE_WEAPON) {
@@ -4991,8 +5288,10 @@ void chrHit(struct shotdata *shotdata, struct hit *hit)
 	}
 
 	// MOD: ragdoll physics - shots move dead and dying bodies (and ragdolled knockouts)
+	// (and a player's body while they wait to respawn: theirs isn't a chr action)
 	if (chr->actiontype == ACT_DEAD || chr->actiontype == ACT_DIE
-			|| ((chr->actiontype == ACT_DRUGGEDDROP || chr->actiontype == ACT_DRUGGEDKO) && ragdollIsChrRagdolled(chr))) {
+			|| ((chr->actiontype == ACT_DRUGGEDDROP || chr->actiontype == ACT_DRUGGEDKO) && ragdollIsChrRagdolled(chr))
+			|| (prop->type == PROPTYPE_PLAYER && ragdollIsChrRagdolled(chr))) {
 		ragdollOnChrShot(chr, hit->hitpart, &shotdata->gundir3d, &shotdata->gset);
 	}
 
@@ -5058,13 +5357,14 @@ void chrHit(struct shotdata *shotdata, struct hit *hit)
 				s32 index;
 
 				// Shooting an explosive in a chr's hand causes it to explode
-				if (weapon->weaponnum == WEAPON_GRENADE
+				// MOD: mods - another game's grenade and mines too (WEAPONKIND)
+				if (WEAPONKIND(weapon->weaponnum) == WEAPON_GRENADE
 						|| weapon->weaponnum == WEAPON_GRENADEROUND
 						|| weapon->weaponnum == WEAPON_ROCKET
 						|| weapon->weaponnum == WEAPON_HOMINGROCKET
-						|| weapon->weaponnum == WEAPON_TIMEDMINE
-						|| weapon->weaponnum == WEAPON_REMOTEMINE
-						|| weapon->weaponnum == WEAPON_PROXIMITYMINE) {
+						|| WEAPONKIND(weapon->weaponnum) == WEAPON_TIMEDMINE
+						|| WEAPONKIND(weapon->weaponnum) == WEAPON_REMOTEMINE
+						|| WEAPONKIND(weapon->weaponnum) == WEAPON_PROXIMITYMINE) {
 					objSetDropped(hit->prop, DROPTYPE_DEFAULT);
 					chr->hidden |= CHRHFLAG_DROPPINGITEM;
 					objDamage(&weapon->base, gsetGetDamage(&shotdata->gset), &sp98, shotdata->gset.weaponnum, g_Vars.currentplayernum);
@@ -5149,6 +5449,9 @@ void chrHit(struct shotdata *shotdata, struct hit *hit)
 						&& race != RACE_ROBOT
 						&& race != RACE_EYESPY
 						&& !ismelee
+#ifdef PD_MODS
+						&& !modweaponIsBloodless(shotdata->gset.weaponnum) // MOD: mods - the Taser (as the tranquilizer)
+#endif
 						&& shotdata->gset.weaponnum != WEAPON_TRANQUILIZER) {
 					u8 darker;
 
@@ -5173,6 +5476,9 @@ void chrHit(struct shotdata *shotdata, struct hit *hit)
 						&& race != RACE_ROBOT
 						&& race != RACE_EYESPY
 						&& !ismelee
+#ifdef PD_MODS
+						&& !modweaponIsBloodless(shotdata->gset.weaponnum) // MOD: mods - the Taser (as the tranquilizer)
+#endif
 						&& shotdata->gset.weaponnum != WEAPON_TRANQUILIZER) {
 					u8 darker;
 
@@ -5530,6 +5836,10 @@ void shieldhitCreate(struct prop *prop, f32 shield, struct prop *arg2, struct mo
 	struct shieldhit *shieldhit = NULL;
 	s32 i;
 	s32 j;
+
+	if (prop && (prop->type == PROPTYPE_CHR || prop->type == PROPTYPE_PLAYER) && prop->chr && CHRARMOUR(prop->chr)) {
+		return; // MOD: mods - another game's armour: no shield to see
+	}
 
 	// Find any slot that isn't in use (ie. prop is NULL)
 	for (i = 0; i < 20; i++) {
@@ -6857,6 +7167,10 @@ Gfx *chrRenderCloak(Gfx *gdl, struct prop *chrprop, struct prop *thisprop)
 
 Gfx *chrRenderShield(Gfx *gdl, struct chrdata *chr, u32 alpha)
 {
+	if (CHRARMOUR(chr)) {
+		return gdl; // MOD: mods - another game's armour: no shield to see
+	}
+
 #ifndef PLATFORM_N64
 	// MOD: shield shimmer - steps once per 60th, not per frame
 	s32 cmsteps = LV_STEPS240(4);

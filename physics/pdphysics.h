@@ -59,12 +59,9 @@ typedef struct pdphysLevelStats {
 // Removes all level geometry from the world.
 void pdphysLevelClear(void);
 
-// Adds one room's static geometry. verts: numverts * 3 floats (x, y, z).
-// indices: numtris * 3 vertex indices. Returns 1 on success.
-int pdphysLevelAddRoom(int roomnum, const float *verts, int numverts, const int *indices, int numtris);
-
-// Same, with a group tag (0-15; see PDPHYS_QUERY_GROUP_FIRST) so that part of a room can be replaced later
-// with pdphysLevelRemoveRoomGroup. pdphysLevelAddRoom uses group 0.
+// Adds one room's static geometry with a group tag (0-15; see PDPHYS_QUERY_GROUP_FIRST), so that
+// part of a room can be replaced later with pdphysLevelRemoveRoomGroup. verts: numverts * 3 floats
+// (x, y, z); indices: numtris * 3 vertex indices. Returns 1 on success.
 int pdphysLevelAddRoomGroup(int roomnum, int group, const float *verts, int numverts, const int *indices, int numtris);
 
 // Removes the room's level bodies that were added with that group.
@@ -215,10 +212,9 @@ void pdphysRagdollDetach(int handle, int part);
 
 // For each part (PDPHYS_MAX_RAGDOLL_PARTS entries): fastest impact (PD units/s,
 // along the contact normal) when it started touching the level, a prop or
-// another body since the last call; 0 = none. Clears them. Used for thuds.
-void pdphysRagdollTakeNewContacts(int handle, float *outspeeds);
-// The same, and also each part's contact normal |y| for that impact (1 = a
-// floor or ceiling, 0 = a wall). Either array may be NULL.
+// another body since the last call (0 = none), and that contact normal's |y|
+// (1 = a floor or ceiling, 0 = a wall). Clears them. Either array may be NULL.
+// Used for thuds.
 void pdphysRagdollTakeNewContactsEx(int handle, float *outspeeds, float *outny);
 // Friction of every part of the ragdoll (the surface it's lying on)
 void pdphysRagdollSetFriction(int handle, float friction);
@@ -242,6 +238,10 @@ int pdphysTakePropImpacts(pdphysPropImpact *out, int max);
 void pdphysRagdollTakeNewBlocks(int handle, int *outflags);
 // MOD: combat simulator ragdolls - static (collides, never moves or wakes) or dynamic again
 void pdphysRagdollSetSolid(int handle, int solid);
+// MOD: combat simulator ragdolls - an unseen body: fewer solver steps, no continuous collision (0 = full again)
+void pdphysRagdollSetCheap(int handle, int cheap);
+// MOD: ragdoll support - what each part touches (diagnostic text, for the log)
+void pdphysRagdollDescribeTouching(int handle, char *buf, int buflen);
 // Keeps every part awake (they may not fall asleep) for this many seconds
 void pdphysRagdollKeepAwake(int handle, float seconds);
 // Water around the ragdoll: it floats on a surface at surfacey (PD units); inwater 0 = none
@@ -262,6 +262,17 @@ void pdphysRagdollPull(int handle, int part, const float target[3], float maxfor
 
 // Current position (PD units) of a part's centre of mass.
 void pdphysRagdollGetPartPos(int handle, int part, float outpos[3]);
+
+// MOD: ragdoll shape view - each part's collision capsules now: out[i] = start xyz, end xyz
+// (a sphere: the same), radius, PD units; outpart[i] the part (array index). Returns the count.
+int pdphysRagdollGetShapes(int handle, float (*out)[7], int *outpart, int max);
+
+// MOD: ragdoll props - a body that starts inside a piece of furniture (hips in a chair's seat)
+// lifted out onto its surface, by at most maxlift PD units. Returns the lift (0 = none).
+float pdphysRagdollLiftOutOfProps(int handle, float maxlift);
+// MOD: ragdoll props - parts of a body inside a piece of furniture (a leg through a sofa) pass
+// out through it: no collision between the two until the part is out. Returns the parts.
+int pdphysRagdollUnstickFromProps(int handle);
 
 // Advances the simulation by dt seconds.
 void pdphysStep(float dt);

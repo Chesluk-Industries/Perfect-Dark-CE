@@ -24,8 +24,25 @@ u8 g_ScreenSplit = SCREENSPLIT_HORIZONTAL;
 u16 var8008231cnb = 0x7fff;
 #endif
 
+#ifndef PLATFORM_N64
+// MOD: auto ext controls - the player using the keyboard and mouse (player 1, its last input):
+// the Ext control style while they do, their own style again once their controller is used
+extern s32 inputKeyboardInUse(void);
+
+bool optionsKeyboardInUse(s32 mpchrnum)
+{
+	return mpchrnum >= 0 && mpchrnum < MAX_MPPLAYERCONFIGS && g_PlayerConfigsArray[mpchrnum].contpad1 == 0 && inputKeyboardInUse();
+}
+#endif
+
 s32 optionsGetControlMode(s32 mpchrnum)
 {
+#ifndef PLATFORM_N64
+	if (optionsKeyboardInUse(mpchrnum)) {
+		return CONTROLMODE_PC;
+	}
+#endif
+
 	return g_PlayerConfigsArray[mpchrnum].controlmode;
 }
 
@@ -265,6 +282,21 @@ s32 optionsGetEffectiveScreenSize(void)
 				|| g_Menus[g_MpPlayerNum].curdialog->definition == &g_PreAndPostMissionBriefingMenuDialog
 				|| g_Menus[g_MpPlayerNum].curdialog->definition == &g_RetryMissionMenuDialog
 				|| g_Menus[g_MpPlayerNum].curdialog->definition == &g_NextMissionMenuDialog) {
+			return SCREENSIZE_FULL;
+		}
+#elif defined(JPNLAYOUT)
+		// MOD: languages - Japanese: the JPN version's (these dialogs full size, for their text)
+		if (g_Jpn && (g_Menus[g_MpPlayerNum].curdialog->definition == &g_CheatsFunMenuDialog
+				|| g_Menus[g_MpPlayerNum].curdialog->definition == &g_CheatsGameplayMenuDialog
+				|| g_Menus[g_MpPlayerNum].curdialog->definition == &g_CheatsSoloWeaponsMenuDialog
+				|| g_Menus[g_MpPlayerNum].curdialog->definition == &g_CheatsClassicWeaponsMenuDialog
+				|| g_Menus[g_MpPlayerNum].curdialog->definition == &g_CheatsWeaponsMenuDialog
+				|| g_Menus[g_MpPlayerNum].curdialog->definition == &g_CheatsBuddiesMenuDialog
+				|| g_Menus[g_MpPlayerNum].curdialog->definition == &g_CheatsMenuDialog
+				|| g_Menus[g_MpPlayerNum].curdialog->definition == &g_AcceptMissionMenuDialog
+				|| g_Menus[g_MpPlayerNum].curdialog->definition == &g_PreAndPostMissionBriefingMenuDialog
+				|| g_Menus[g_MpPlayerNum].curdialog->definition == &g_RetryMissionMenuDialog
+				|| g_Menus[g_MpPlayerNum].curdialog->definition == &g_NextMissionMenuDialog)) {
 			return SCREENSIZE_FULL;
 		}
 #endif

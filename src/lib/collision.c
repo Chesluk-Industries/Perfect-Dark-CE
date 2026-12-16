@@ -1166,14 +1166,9 @@ s32 cdTestRampWall(struct geotilei *tile, struct coord *pos, f32 width, f32 y1, 
 // other than its ladders are left out (the player near a ladder with the
 // generated collision: the ladder works as in the original, the rest of the
 // game's collision can't trap him)
-#ifdef PD_CLIPCHECK
 static s32 g_CdLadderOnly = false;
 #define CD_TILEOK(geo) (!g_CdLadderOnly || ((geo)->flags & (GEOFLAG_LADDER | GEOFLAG_LADDER_PLAYERONLY)))
 #define CD_SETLADDERONLY(v) (g_CdLadderOnly = (v))
-#else
-#define CD_TILEOK(geo) 1
-#define CD_SETLADDERONLY(v)
-#endif
 #endif
 
 void cdCollectGeoForCylFromList(struct coord *pos, f32 radius, u8 *start, u8 *end, u16 geoflags,

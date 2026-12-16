@@ -13,12 +13,11 @@
 #include "types.h"
 #include "platform.h"
 #ifndef PLATFORM_N64
-#include "video.h" // MOD: Video.UnlimitedDecals
+#include "video.h" // MOD: decal limit
+#include "system.h" // MOD: display list memory - its log
 #endif
 #ifdef PD_PHYSICS
 #include "ragdoll.h" // MOD: ragdoll physics
-#endif
-#ifdef PD_CLIPCHECK
 #include "clipcheck.h" // MOD: clipping checks
 #endif
 
@@ -76,6 +75,17 @@ u32 g_VtxSizesByPlayerCount[] = {
 };
 
 s32 g_GfxNumSwapsPerBuffer[NUM_GFXTASKS] = {0, 1};
+
+#ifndef PLATFORM_N64
+// MOD: display list memory - each frame's vertex memory has a reserve past its end that
+// nothing checking for room counts as free: what the game allocates without checking (the
+// characters' matrices) goes there when a frame runs out, rather than into the other
+// frame's memory, which the render thread may still be drawing (a crash, "Unknown GBI
+// opcode", after flashing geometry)
+#define VTX_RESERVE (512 * 1024)
+
+static u8 *g_VtxBufferEnds[NUM_GFXTASKS]; // where each frame's vertex memory ends, before its reserve
+#endif
 u32 g_GfxNumSwaps = 2;
 
 /**
@@ -126,6 +136,22 @@ void gfxReset(void)
 		u32 gfxsize = g_GfxSizesByPlayerCount[PLAYERCOUNT() - 1];
 		u32 vtxsize = g_VtxSizesByPlayerCount[PLAYERCOUNT() - 1];
 
+#ifndef PLATFORM_N64
+		// MOD: display list memory - at least 2 MB of commands and 2 MB of vertices a
+		// frame, before what ragdolls and decals add. The stages' own sizes (-mgfx, a few
+		// hundred KB) ran out in split screen with many rooms, characters and decals in
+		// view: decals were left out (they flickered) and past the end the frame ran into
+		// memory still in use, a crash ("Unknown GBI opcode"). 1 MB of vertices in all
+		// ran out too (split screen, 14 simulants, ragdolls, unlimited decals)
+		if (gfxsize < 2048 * 1024) {
+			gfxsize = 2048 * 1024;
+		}
+
+		if (vtxsize < 2048 * 1024) {
+			vtxsize = 2048 * 1024;
+		}
+#endif
+
 #ifdef PD_PHYSICS
 		if (g_RagdollsEnabled) {
 			gfxsize += RD_EXTRA_GFX_RAGDOLLS;
@@ -134,15 +160,22 @@ void gfxReset(void)
 #endif
 
 #ifndef PLATFORM_N64
-		if (g_UnlimitedDecals) {
-			gfxsize += DECALS_EXTRA_GFX;
-			vtxsize += DECALS_EXTRA_VTX;
+		// MOD: decal limit - room for the decals past the original's, as many as kept
+		if (videoDecalLimitCount() > 360) {
+			const u32 count = videoDecalLimitCount();
+			gfxsize += (u32) ((u64) DECALS_EXTRA_GFX * count / 8192);
+			vtxsize += (u32) ((u64) DECALS_EXTRA_VTX * count / 8192);
 		}
 #endif
 
-#ifdef PD_CLIPCHECK
-		// MOD: clipping checks - the collision debug view draws a lot
-		if (g_ClipDebug) {
+#ifndef PLATFORM_N64
+		sysLogPrintf(LOG_NOTE, "GFX: %u KB of display list and %u KB of vertex memory a frame, and %u KB of reserve (%d players)",
+				gfxsize / 1024, vtxsize / 1024, VTX_RESERVE / 1024, PLAYERCOUNT());
+#endif
+
+#ifdef PD_PHYSICS
+		// MOD: clipping checks - the collision debug view draws a lot (and the ragdoll shape view)
+		if (g_ClipDebug || g_RagdollShapeView) {
 			gfxsize += 1024 * 1024;
 			vtxsize += 512 * 1024;
 		}
@@ -154,9 +187,18 @@ void gfxReset(void)
 		g_GfxBuffers[2] = g_GfxBuffers[1] + gfxsize;
 
 		// Allocating %d bytes for mtxvtx space\n
+#ifndef PLATFORM_N64
+		// MOD: display list memory - each frame's vertex memory with its reserve after it
+		g_VtxBuffers[0] = mempAlloc((vtxsize + VTX_RESERVE) * NUM_GFXTASKS, MEMPOOL_STAGE);
+		g_VtxBuffers[1] = g_VtxBuffers[0] + vtxsize + VTX_RESERVE;
+		g_VtxBuffers[2] = g_VtxBuffers[1] + vtxsize + VTX_RESERVE;
+		g_VtxBufferEnds[0] = g_VtxBuffers[0] + vtxsize;
+		g_VtxBufferEnds[1] = g_VtxBuffers[1] + vtxsize;
+#else
 		g_VtxBuffers[0] = mempAlloc(vtxsize * NUM_GFXTASKS, MEMPOOL_STAGE);
 		g_VtxBuffers[1] = g_VtxBuffers[0] + vtxsize;
 		g_VtxBuffers[2] = g_VtxBuffers[1] + vtxsize;
+#endif
 	}
 
 	g_GfxActiveBufferIndex = 0;
@@ -236,6 +278,66 @@ void gfxSwapBuffers(void)
 	}
 }
 
+#ifndef PLATFORM_N64
+// MOD: display list memory - a frame that went past its memory, for the log
+void gfxCheckOverflow(Gfx *start, Gfx *end)
+{
+	static u32 logged = 0;
+	static u32 numover = 0;
+	const intptr_t gfxused = (u8 *)end - (u8 *)start;
+	const intptr_t gfxsize = g_GfxBuffers[g_GfxActiveBufferIndex + 1] - g_GfxBuffers[g_GfxActiveBufferIndex];
+	const intptr_t vtxused = g_GfxMemPos - g_VtxBuffers[g_GfxActiveBufferIndex];
+	const intptr_t vtxsize = g_VtxBufferEnds[g_GfxActiveBufferIndex] - g_VtxBuffers[g_GfxActiveBufferIndex];
+	const intptr_t vtxall = g_VtxBuffers[g_GfxActiveBufferIndex + 1] - g_VtxBuffers[g_GfxActiveBufferIndex];
+
+	if (gfxused > gfxsize || vtxused > vtxsize) {
+		numover++;
+
+		// (the first few, then one in 600 with how many there were)
+		if (logged < 5 || (numover % 600) == 0 || vtxused > vtxall) {
+			logged++;
+			sysLogPrintf(LOG_ERROR, "GFX: a frame went past its memory: display list %ld of %ld KB, vertices %ld of %ld KB (%s), %u frames so far",
+					(long) (gfxused / 1024), (long) (gfxsize / 1024), (long) (vtxused / 1024), (long) (vtxsize / 1024),
+					vtxused > vtxall ? "past its reserve too: into the other frame's" : vtxused > vtxsize ? "into its reserve" : "within it",
+					numover);
+		}
+	}
+}
+#endif
+
+#ifndef PLATFORM_N64
+// MOD: render thread - what memory an address is in (frame memory, a room's), for a bad
+// display list's log
+const char *gfxDescribeAddress(const void *addr)
+{
+	static char buf[128];
+	const u8 *a = (const u8 *)addr;
+	s32 i;
+
+	for (i = 0; i < NUM_GFXTASKS; i++) {
+		if (g_GfxBuffers[i] && a >= g_GfxBuffers[i] && a < g_GfxBuffers[i + 1]) {
+			snprintf(buf, sizeof(buf), "display list buffer %d +%ld (the game builds in %d)", i, (long)(a - g_GfxBuffers[i]), g_GfxActiveBufferIndex);
+			return buf;
+		}
+
+		if (g_VtxBuffers[i] && a >= g_VtxBuffers[i] && a < g_VtxBuffers[i + 1]) {
+			snprintf(buf, sizeof(buf), "vertex buffer %d +%ld (the game builds in %d, at +%ld)", i, (long)(a - g_VtxBuffers[i]),
+					g_GfxActiveBufferIndex, (long)(g_GfxMemPos - g_VtxBuffers[g_GfxActiveBufferIndex]));
+			return buf;
+		}
+	}
+
+	for (i = 1; g_Rooms && i < g_Vars.roomcount; i++) {
+		if (g_Rooms[i].gfxdata && a >= (u8 *)g_Rooms[i].gfxdata && a < (u8 *)g_Rooms[i].gfxdata + g_Rooms[i].gfxdatalen * 4) {
+			snprintf(buf, sizeof(buf), "room %d's data +%ld", i, (long)(a - (u8 *)g_Rooms[i].gfxdata));
+			return buf;
+		}
+	}
+
+	return "not frame or room memory";
+}
+#endif
+
 s32 gfxGetFreeGfx(Gfx *gdl)
 {
 	return (Gfx *)g_GfxBuffers[g_GfxActiveBufferIndex + 1] - gdl;
@@ -243,5 +345,15 @@ s32 gfxGetFreeGfx(Gfx *gdl)
 
 u32 gfxGetFreeVtx(void)
 {
+#ifndef PLATFORM_N64
+	// MOD: display list memory - none once the frame's into its reserve (it was a huge
+	// number once past the end: everything checking for room went on allocating)
+	if (g_GfxMemPos >= g_VtxBufferEnds[g_GfxActiveBufferIndex]) {
+		return 0;
+	}
+
+	return g_VtxBufferEnds[g_GfxActiveBufferIndex] - g_GfxMemPos;
+#else
 	return g_VtxBuffers[g_GfxActiveBufferIndex + 1] - g_GfxMemPos;
+#endif
 }

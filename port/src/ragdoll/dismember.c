@@ -5,6 +5,7 @@
  */
 
 #include "rd_internal.h"
+#include "video.h" // MOD: render thread - videoRenderSync
 
 #ifdef PD_PHYSICS
 
@@ -139,6 +140,136 @@ static s32 ragdollPartOfNode(struct ragdoll *rd, struct modelnode *node)
 	return -1;
 }
 
+/**
+ * MOD: cut piece lighting - a cut piece is lit by where it lies, not by where the body is: its
+ * shade colour is worked out as a chr's is (propCalculateShadeColour: the floor's colour under it,
+ * the light of its rooms), with the prop standing in the piece's rooms for the moment.
+ * From ragdollUpdatePieceRooms, after the piece's rooms are tracked.
+ */
+void ragdollUpdatePieceShade(struct ragdoll *rd, s32 part, struct coord *pos)
+{
+	struct prop *prop = rd->prop;
+	RoomNum saved[8];
+	RoomNum floorroom = -1;
+	u16 floorcol = 0x0fff;
+	u8 floortype = 0;
+	s32 k;
+
+	if (prop == NULL || rd->piecerooms[part][0] <= 0) {
+		return;
+	}
+
+	cdFindGroundInfoAtCyl(pos, 20.0f, rd->piecerooms[part], &floorcol, &floortype, NULL, &floorroom, NULL, NULL);
+
+	memcpy(saved, prop->rooms, sizeof(saved));
+
+	for (k = 0; k < 8; k++) {
+		prop->rooms[k] = rd->piecerooms[part][k];
+	}
+
+	propCalculateShadeColour(prop, rd->piecenextshade[part], floorcol);
+
+	memcpy(prop->rooms, saved, sizeof(saved));
+}
+
+// MOD: cut piece lighting - the colour each cut piece is drawn with this frame (chrRender, as it
+// works out the body's: the flash of its rooms off the shade, then the shade mode's fractions)
+void ragdollPreparePieceShades(struct chrdata *chr, s32 lit, s32 shademode, const f32 *fracs)
+{
+	struct ragdoll *rd = ragdollFindByChr(chr);
+	struct prop *prop;
+	RoomNum saved[8];
+	s32 i, k;
+
+	if (rd == NULL || rd->severed == 0 || (prop = rd->prop) == NULL) {
+		return;
+	}
+
+	if (rd->pieceshade60 != g_Vars.lvframe60) {
+		rd->pieceshade60 = g_Vars.lvframe60;
+
+		for (i = 1; i < rd->numparts; i++) {
+			if (rd->severed & (1u << i)) {
+				colourTween(rd->pieceshade[i], rd->piecenextshade[i]);
+			}
+		}
+	}
+
+	memcpy(saved, prop->rooms, sizeof(saved));
+
+	for (i = 1; i < rd->numparts; i++) {
+		s32 colour[4];
+		f32 fr[4];
+
+		rd->piecefog[i] = 0;
+
+		if (!lit || (rd->severed & (1u << i)) == 0 || rd->piecerooms[i][0] <= 0) {
+			continue;
+		}
+
+		for (k = 0; k < 4; k++) {
+			colour[k] = rd->pieceshade[i][k];
+			fr[k] = fracs[k];
+		}
+
+		for (k = 0; k < 8; k++) {
+			prop->rooms[k] = rd->piecerooms[i][k];
+		}
+
+		colour[3] -= func0f068fc8(prop, true);
+		colour[3] = colour[3] > 0xff ? 0xff : colour[3] < 0 ? 0 : colour[3];
+
+		objMergeColourFracs(colour, shademode, fr);
+
+		rd->piecefog[i] = (u32) colour[0] << 24 | (u32) colour[1] << 16 | (u32) colour[2] << 8 | (u32) colour[3];
+
+		if (rd->piecefog[i] == 0) {
+			rd->piecefog[i] = 1; // (0 means "the body's": a black piece is drawn near enough)
+		}
+	}
+
+	memcpy(prop->rooms, saved, sizeof(saved));
+}
+
+static struct ragdoll *g_RdShadeRd = NULL;
+static struct model *g_RdShadeModel = NULL;
+
+s32 ragdollPieceOf(struct ragdoll *rd, s32 part);
+
+static u32 ragdollPieceFogForNode(struct model *model, struct modelnode *node, u32 fog)
+{
+	struct ragdoll *rd = g_RdShadeRd;
+
+	if (rd && model == g_RdShadeModel) {
+		const s32 part = ragdollPartOfNode(rd, node);
+		const s32 piece = part > 0 ? ragdollPieceOf(rd, part) : 0;
+
+		if (piece > 0 && piece < RD_NUMPARTS && rd->piecefog[piece]) {
+			return rd->piecefog[piece];
+		}
+	}
+
+	return fog;
+}
+
+void ragdollBeginPieceShades(struct chrdata *chr, struct model *model)
+{
+	struct ragdoll *rd = ragdollFindByChr(chr);
+
+	if (rd && rd->severed && model == rd->model) {
+		g_RdShadeRd = rd;
+		g_RdShadeModel = model;
+		g_ModelNodeFogFunc = ragdollPieceFogForNode;
+	}
+}
+
+void ragdollEndPieceShades(void)
+{
+	g_ModelNodeFogFunc = NULL;
+	g_RdShadeRd = NULL;
+	g_RdShadeModel = NULL;
+}
+
 // The piece a part ended up on: its nearest cut ancestor (or itself), 0 = main body
 s32 ragdollPieceOf(struct ragdoll *rd, s32 part)
 {
@@ -159,8 +290,55 @@ static struct modelnode *ragdollPartNode(struct model *model, s32 mtxindex)
 }
 
 /**
+ * A patch's display list and vertices, freed a frame late: a cut can happen
+ * while the frame is being built (a shot fired from the HUD's gun tick), after
+ * the body was already drawn into it, and the frame is only run once it's
+ * done: freeing them at once left it pointing at freed memory ("Unknown GBI
+ * opcode"). Freed by ragdollFreeLaterFlush at the next tick and stage unload.
+ */
+static void **g_RdFreeLater;
+static s32 g_RdNumFreeLater;
+static s32 g_RdMaxFreeLater;
+
+static void rdFreeLater(void *ptr)
+{
+	if (ptr == NULL) {
+		return;
+	}
+
+	if (g_RdNumFreeLater >= g_RdMaxFreeLater) {
+		const s32 max = g_RdMaxFreeLater ? g_RdMaxFreeLater * 2 : 64;
+		void **list = realloc(g_RdFreeLater, max * sizeof(*list));
+
+		if (list == NULL) {
+			return; // (leaked rather than freed under the frame)
+		}
+
+		g_RdFreeLater = list;
+		g_RdMaxFreeLater = max;
+	}
+
+	g_RdFreeLater[g_RdNumFreeLater++] = ptr;
+}
+
+void ragdollFreeLaterFlush(void)
+{
+	// MOD: render thread - the frame the cut happened in may still be being drawn (it's the
+	// one handed over last): done first
+	if (g_RdNumFreeLater > 0) {
+		videoRenderSync();
+	}
+
+	for (s32 i = 0; i < g_RdNumFreeLater; i++) {
+		free(g_RdFreeLater[i]);
+	}
+
+	g_RdNumFreeLater = 0;
+}
+
+/**
  * Puts the model's display lists back the way they were (shared modeldef
- * data / the vtxstore copies the game made) and frees our copies.
+ * data / the vtxstore copies the game made) and frees our copies (a frame late).
  */
 void ragdollRestoreSeams(struct ragdoll *rd)
 {
@@ -178,8 +356,8 @@ void ragdollRestoreSeams(struct ragdoll *rd)
 			p->rwdata->vertices = p->origvtx;
 		}
 
-		free(p->gdl);
-		free(p->vtx);
+		rdFreeLater(p->gdl);
+		rdFreeLater(p->vtx);
 	}
 
 	free(rd->patches);
@@ -602,16 +780,6 @@ static void ragdollAddDiscCap(struct ragdoll *rd, s32 cut, bool childside)
 	}
 }
 
-/*
- * Cut caps built from the mesh itself. Every triangle of the model is
- * gathered with its rest-pose positions (welded) and the matrix/coordinates
- * each vertex is drawn with. For each piece, the border of a hole is made of
- * edges used once on that piece that either were shared with a triangle now
- * on another piece, or are open edges right at the cut (where the original
- * mesh overlapped instead of being stitched). Each border loop is closed with
- * a fan from its centre whose rim vertices use exactly the same matrices and
- * coordinates as the mesh, so the cap follows the edge of the hole.
- */
 /**
  * A hole two cuts share (both legs off on some models: the pelvis is open
  * from hip to hip, the crotch went with the legs) is split between the two
@@ -691,6 +859,16 @@ static void ragdollMergeSharedHoles(struct ragdoll *rd, struct rdmeshbuild *mb, 
 	}
 }
 
+/*
+ * Cut caps built from the mesh itself. Every triangle of the model is
+ * gathered with its rest-pose positions (welded) and the matrix/coordinates
+ * each vertex is drawn with. For each piece, the border of a hole is made of
+ * edges used once on that piece that either were shared with a triangle now
+ * on another piece, or are open edges right at the cut (where the original
+ * mesh overlapped instead of being stitched). Each border loop is closed with
+ * a fan from its centre whose rim vertices use exactly the same matrices and
+ * coordinates as the mesh, so the cap follows the edge of the hole.
+ */
 static void ragdollBuildCaps(struct ragdoll *rd)
 {
 	RD_CRASHCTX("buildcaps", RD_RDCHRNUM(rd), -1);
@@ -1372,6 +1550,11 @@ static bool ragdollSever(struct ragdoll *rd, s32 part, const f32 *vel)
 		rd->piecerooms[part][k] = -1;
 	}
 
+	// MOD: cut piece lighting - it starts lit as the body was, then takes its own place's light
+	for (k = 0; k < 4; k++) {
+		rd->pieceshade[part][k] = rd->piecenextshade[part][k] = rd->chr->shadecol[k];
+	}
+
 	// Separate the mesh at the cut, then cap both open ends
 	ragdollRebuildSeams(rd);
 	ragdollBuildCaps(rd);
@@ -1513,7 +1696,7 @@ void ragdollTryDismemberShot(struct ragdoll *rd, s32 hitpart, struct coord *dir,
 	// cuts only with Weapon Damage Needed at its minimum (0.5), each hit with
 	// a tenth of the chance (about one ordinary shot's chance every 1/6 s of
 	// contact)
-	laserstream = gset->weaponnum == WEAPON_LASER && gset->weaponfunc == FUNC_SECONDARY;
+	laserstream = (gset->weaponnum == WEAPON_LASER && gset->weaponfunc == FUNC_SECONDARY) || MODWEAPONSTREAM(gset->weaponnum); // (the watch laser's too)
 
 	if (laserstream && g_RagdollDismemberDamage > RD_DISMEMBER_MINDAMAGE + 0.05f) {
 		return;
@@ -1994,6 +2177,7 @@ void ragdollBleed(struct ragdoll *rd)
 
 			rdVecSet(d, dir.x * 0.6f, dir.y * 0.6f - 0.8f, dir.z * 0.6f);
 			rdVecNorm(d);
+			rdSplatStartNearSide(rd, &pos); // (a cut against a wall: not from behind it)
 
 			memset(&sd, 0, sizeof(sd));
 			sd.gunpos3d = pos;
