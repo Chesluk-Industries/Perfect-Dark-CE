@@ -1114,7 +1114,7 @@ void videoShutdown(void)
 	free(vidModes);
 }
 
-s32 g_DecalLimit = DECALS_MAX; // MOD: decal limit - a count (wallhitreset.c)
+s32 g_DecalLimit = DECALS_VANILLA * 2; // MOD: decal limit - a count (wallhitreset.c), 720 by default
 
 s32 videoDecalLimitCount(void)
 {
