@@ -5,8 +5,8 @@
 
 // MOD: sound limiter - how many copies of one sound may play at once (Extended > Audio)
 
-// Audio.SoundLimiterMode: the menu's checkbox is Light (off, the default) or Strong (on, the
-// N64's limits); -1 (no limit) and Custom only in pd.ini
+// Audio.SoundLimiterMode: the menu's checkbox is Light (off, the default) or Strong (on, the same
+// rules, stricter); -1 (no limit) and Custom only in pd.ini
 #define SNDLIMITER_OFF    -1
 #define SNDLIMITER_LIGHT  0
 #define SNDLIMITER_STRONG 1

@@ -79,30 +79,21 @@ s32 _allocatePVoice(N_PVoice **pvoice, s16 priority)
 	N_PVoice *pv;
 	s32 stolen = 0;
 #ifndef PLATFORM_N64
-	// MOD: sound limiter - Strong: the sounds get the voices the N64's 30 leave beside the music's
-	// (at least SNDVOICES_MIN). Past that a sound takes another sound's voice (by priority, below)
-	// or isn't played; the music is never limited and its voices never taken, as the port gives
-	// it more room than the N64 did (its notes would drop out)
-#define SNDVOICES_MIN 8
-	extern s32 g_SndVoiceLimit;
+	// MOD: sound limiter - the sounds and the music each have their own half of the voices
+	// (snd.c): past its half one takes another of its own kind's (by priority, below), so a
+	// sound never takes a music note's voice, nor the music a sound's
 	extern s32 sndLimiterIsSoundVoice(void *vvoice);
-	bool full = false;
-	const bool sound = g_SndVoiceLimit > 0 && sndLimiterIsSoundVoice(g_AllocatingVoice);
+	const bool sound = sndLimiterIsSoundVoice(g_AllocatingVoice);
+	s32 mine = 0;
+	bool full;
 
-	if (sound) {
-		s32 sounds = 0;
-		s32 music = 0;
-
-		for (dl = n_syn->pAllocList.next; dl != 0; dl = dl->next) {
-			if (sndLimiterIsSoundVoice(((N_PVoice *)dl)->vvoice)) {
-				sounds++;
-			} else {
-				music++;
-			}
+	for (dl = n_syn->pAllocList.next; dl != 0; dl = dl->next) {
+		if (sndLimiterIsSoundVoice(((N_PVoice *)dl)->vvoice) == sound) {
+			mine++;
 		}
-
-		full = sounds >= (g_SndVoiceLimit - music > SNDVOICES_MIN ? g_SndVoiceLimit - music : SNDVOICES_MIN);
 	}
+
+	full = mine >= n_syn->numPVoices / 2;
 #else
 	const bool full = false;
 #endif
@@ -125,7 +116,7 @@ s32 _allocatePVoice(N_PVoice **pvoice, s16 priority)
 			 */
 			if ((pv->vvoice->priority <= priority) && (pv->offset == 0)
 #ifndef PLATFORM_N64
-					&& (!full || sndLimiterIsSoundVoice(pv->vvoice)) // MOD: sound limiter - Strong: a sound's
+					&& sndLimiterIsSoundVoice(pv->vvoice) == sound // MOD: sound limiter - of its own kind
 #endif
 					) {
 				*pvoice = pv;

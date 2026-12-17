@@ -114,7 +114,7 @@ RAGDOLLS
 
 AUDIO
   - Sound Test (Extended > Audio).
-  - Sound Limiter: on, the N64's sound limits; off (the default), the farthest copies give way and your own hits always play.
+  - Sound Limiter: the farthest copies give way and your own hits always play; on is stricter (2 copies of a sound, 20 at once).
   - The N-Bomb's hum no longer breaks up.
 
 FIXES

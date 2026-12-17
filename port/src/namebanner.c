@@ -34,10 +34,10 @@
 #include "game/menu.h"
 
 struct namebannercfg g_NameBannerCfg[4] = {
-	{ 0, NAMEBANNER_COLOUR_DEFAULT, "00FF00", "80FF80", "" },
-	{ 0, NAMEBANNER_COLOUR_DEFAULT, "00FF00", "80FF80", "" },
-	{ 0, NAMEBANNER_COLOUR_DEFAULT, "00FF00", "80FF80", "" },
-	{ 0, NAMEBANNER_COLOUR_DEFAULT, "00FF00", "80FF80", "" },
+	{ 0, NAMEBANNER_COLOUR_DEFAULT, "00FF00", "" },
+	{ 0, NAMEBANNER_COLOUR_DEFAULT, "00FF00", "" },
+	{ 0, NAMEBANNER_COLOUR_DEFAULT, "00FF00", "" },
+	{ 0, NAMEBANNER_COLOUR_DEFAULT, "00FF00", "" },
 };
 
 static const struct {
@@ -627,19 +627,16 @@ static MenuItemHandlerResult menuhandlerNameBannerCustomDefault(s32 operation, s
 	return 0;
 }
 
-static u32 nameBannerEditRgb(bool highlight)
+static u32 nameBannerEditRgb(void)
 {
-	struct namebannercfg *cfg = &g_NameBannerCfg[g_NameBannerEditCfg];
-
-	return highlight ? nameBannerParseRgb(cfg->highlightrgb, 0x80ff80) : nameBannerParseRgb(cfg->rgb, 0x00ff00);
+	return nameBannerParseRgb(g_NameBannerCfg[g_NameBannerEditCfg].rgb, 0x00ff00);
 }
 
-// item->param: 0-2 the colour's red, green, blue; 3-5 the highlight's
+// item->param: 0-2 the colour's red, green, blue
 static MenuItemHandlerResult menuhandlerNameBannerCustomSlider(s32 operation, struct menuitem *item, union handlerdata *data)
 {
-	const bool highlight = item->param >= 3;
-	const s32 shift = 16 - (item->param % 3) * 8;
-	u32 rgb = nameBannerEditRgb(highlight);
+	const s32 shift = 16 - item->param * 8;
+	u32 rgb = nameBannerEditRgb();
 	struct namebannercfg *cfg = &g_NameBannerCfg[g_NameBannerEditCfg];
 
 	switch (operation) {
@@ -648,7 +645,7 @@ static MenuItemHandlerResult menuhandlerNameBannerCustomSlider(s32 operation, st
 		break;
 	case MENUOP_SET:
 		rgb = (rgb & ~(0xffu << shift)) | ((u32)(data->slider.value & 0xff) << shift);
-		snprintf(highlight ? cfg->highlightrgb : cfg->rgb, sizeof(cfg->rgb), "%06X", rgb & 0xffffff);
+		snprintf(cfg->rgb, sizeof(cfg->rgb), "%06X", rgb & 0xffffff);
 		break;
 	}
 
@@ -658,7 +655,7 @@ static MenuItemHandlerResult menuhandlerNameBannerCustomSlider(s32 operation, st
 static MenuItemHandlerResult menuhandlerNameBannerCustomPreview(s32 operation, struct menuitem *item, union handlerdata *data)
 {
 	if (operation == MENUOP_GETCOLOUR) {
-		data->label.colour1 = (nameBannerEditRgb(item->param != 0) << 8) | 0xff;
+		data->label.colour1 = (nameBannerEditRgb() << 8) | 0xff;
 	}
 
 	return 0;
@@ -774,7 +771,6 @@ PD_CONSTRUCTOR static void nameBannerConfigInit(void)
 		configRegisterInt(strFmt("Game.Player%d.NameBanner", i + 1), &g_NameBannerCfg[i].enabled, 0, 1);
 		configRegisterInt(strFmt("Game.Player%d.NameBannerColour", i + 1), &g_NameBannerCfg[i].colour, 0, NAMEBANNER_NUMCOLOURS - 1);
 		configRegisterString(strFmt("Game.Player%d.NameBannerRGB", i + 1), g_NameBannerCfg[i].rgb, sizeof(g_NameBannerCfg[i].rgb) - 1);
-		configRegisterString(strFmt("Game.Player%d.NameBannerHighlightRGB", i + 1), g_NameBannerCfg[i].highlightrgb, sizeof(g_NameBannerCfg[i].highlightrgb) - 1);
 		configRegisterString(strFmt("Game.Player%d.NameBannerText", i + 1), g_NameBannerCfg[i].text, NAMEBANNER_MAXTEXT - 1);
 	}
 }

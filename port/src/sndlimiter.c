@@ -40,29 +40,22 @@ struct sndlimiterpreset {
 
 static const struct sndlimiterpreset g_SndLimiterLight = { 4, 2, 50, 0 };
 
-// Strong: the N64's sound player as it was. The port gives it 4 times the N64's sounds, voices
-// and sound states (snd.c SND_SCALE); Strong holds it to the N64's: 20 sounds at once (a new
-// one past that takes the place of the oldest, the N64's own way, n_sndplayer.c), the voices
-// the N64's 30 leave beside the music's (n_synallocvoice.c: past that a sound takes another
-// sound's voice, by priority, never the music's) and 64 sound states (past that a new sound
-// isn't played). None of the limits below, and nothing exempt
-#define SNDLIMITER_N64SOUNDS 20
-#define SNDLIMITER_N64VOICES 30
-#define SNDLIMITER_N64STATES 64
+// Strong (the menu's checkbox): the same rules, stricter: 2 copies of a sound at once, 1 start
+// in 60 ms, 20 sounds at once (the N64's number)
+static const struct sndlimiterpreset g_SndLimiterStrong = { 2, 1, 60, 20 };
+
 #define SNDLIMITER_PORTSTATES (64 * 4) // the sound player's states (snd.c: 64 * SND_SCALE)
 
-s32 g_SndVoiceLimit = 0; // voices in use at most, music's and sounds' (n_synallocvoice.c), 0 none
-
 // MOD: sound limiter - whether a synth voice is one of the sound player's (each sound state has
-// its own), not a music channel's: Strong never takes the music's voices
+// its own), not a music channel's: sounds and music each have their own voices
+// (n_synallocvoice.c), so a sound never takes the music's
 s32 sndLimiterIsSoundVoice(void *vvoice)
 {
-	const u8 *first = (const u8 *)g_SndPlayer->sndState;
+	const u8 *first = g_SndPlayer ? (const u8 *)g_SndPlayer->sndState : NULL;
 	const u8 *p = (const u8 *)vvoice;
 
 	return first && p >= first && p < first + SNDLIMITER_PORTSTATES * sizeof(struct sndstate);
 }
-static s32 g_SndPortMaxSounds = 0; // the port's (the sound player's as it was made)
 
 #define SNDLIMITER_SLOTS 64
 #define SNDLIMITER_STARTS 8
@@ -156,24 +149,6 @@ s32 sndLimiterAllows(s32 soundid, s32 volume)
 	s32 same = 0;
 	s32 total = 0;
 
-	// the N64's limits with Strong, the port's otherwise (set here: the mode can change in a game)
-	if (g_SndPortMaxSounds == 0) {
-		g_SndPortMaxSounds = g_SndPlayer->maxSounds;
-	}
-
-	g_SndPlayer->maxSounds = g_SndLimiterMode == SNDLIMITER_STRONG ? SNDLIMITER_N64SOUNDS : g_SndPortMaxSounds;
-	g_SndVoiceLimit = g_SndLimiterMode == SNDLIMITER_STRONG ? SNDLIMITER_N64VOICES : 0;
-
-	if (g_SndLimiterMode == SNDLIMITER_STRONG) {
-		s32 states = 0;
-
-		for (struct sndstate *state = g_SndpAllocStatesHead; state; state = (struct sndstate *)state->node.next) {
-			states++;
-		}
-
-		return states < SNDLIMITER_N64STATES;
-	}
-
 	if (g_SndLimiterMode == SNDLIMITER_OFF || soundid <= 0 || g_SndLimiterExempt || g_SndLimiterPlayerAction) {
 		return true;
 	}
@@ -184,7 +159,7 @@ s32 sndLimiterAllows(s32 soundid, s32 volume)
 		p.burstms = g_SndLimiterBurstMs;
 		p.total = g_SndLimiterTotal;
 	} else {
-		p = g_SndLimiterLight;
+		p = g_SndLimiterMode == SNDLIMITER_STRONG ? g_SndLimiterStrong : g_SndLimiterLight;
 	}
 
 	// the sounds playing (a sound made of several parts counts each part: only its first

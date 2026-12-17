@@ -1815,6 +1815,9 @@ void sndInit(void)
 #endif
 
 	heaplen *= SND_SCALE; // MOD: sound capacity
+#ifndef PLATFORM_N64
+	heaplen += 1024 * 256; // MOD: sound limiter - the music's own 120 voices (synconfig.maxPVoices)
+#endif
 
 	g_Vars.langfilteron = false;
 
@@ -1924,8 +1927,15 @@ void sndInit(void)
 		}
 
 		synconfig.maxVVoices = 44 * SND_SCALE;
+#ifndef PLATFORM_N64
+		// MOD: sound limiter - twice: the sounds and the music each get the port's 120
+		// (n_synallocvoice.c), so neither takes the other's
+		synconfig.maxPVoices = 30 * SND_SCALE * 2;
+		synconfig.maxUpdates = 64 * SND_SCALE * 2; // (as many updates for each voice)
+#else
 		synconfig.maxPVoices = 30 * SND_SCALE;
 		synconfig.maxUpdates = 64 * SND_SCALE;
+#endif
 		synconfig.dmaproc = NULL;
 		synconfig.outputRate = 0;
 		synconfig.heap = &g_SndHeap;

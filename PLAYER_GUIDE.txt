@@ -164,8 +164,8 @@ Defaults are shown in [brackets].
     Maximum Explosions [24] ...... 6 to 96 (next level)
 
   Options > Extended > Audio
-    Sound Limiter [Off] .......... On: the N64's own sound limits. Off: the port's
-                                   (the farthest copies give way, your own hits play)
+    Sound Limiter [Off] .......... the farthest copies give way, your own hits play;
+                                   on: stricter (2 copies, 20 sounds at once)
     Disable MP Death Music
     XBLA Voices [On] ............. shown with a voice pack in the mods folder
     5.1 Surround Output [On] ..... with Sound set to Surround
@@ -198,7 +198,6 @@ Defaults are shown in [brackets].
     TickRateDivisor=0 ............ 1: logic at 60 per second, as the original
     CutsceneSubtitleBar=0 ........ 1: subtitles in the black bar, as the original
     Player1.NameBannerText= ...... empty: the default name (Player2-4 too)
-    Player1.NameBannerRGB / NameBannerHighlightRGB ... custom banner colors
     BodyAwarenessBack=32, BodyAwarenessPitch=30, BodyAwarenessDrop=0
     FixBotPlayer2Bias=1, FixRemoteMineDetonation=1 ... 0: original behavior
 
@@ -220,7 +219,7 @@ Defaults are shown in [brackets].
     TextureBatch=1
 
   [Audio]
-    SoundLimiterMode=0 ........... -1 no limits at all, 0 the port's, 1 the N64's,
+    SoundLimiterMode=0 ........... -1 no limits at all, 0 off, 1 on (stricter),
                                    2 custom (SoundLimiterSame, Burst, BurstMs, Total)
 
 

@@ -12,8 +12,8 @@
  * Per player (Extended > Player N Game Options > Name Banner):
  *   Game.PlayerN.NameBanner        0 off (default), 1 on
  *   Game.PlayerN.NameBannerColour  NAMEBANNER_COLOUR_* preset
- *   Game.PlayerN.NameBannerRGB     custom colour, RRGGBB in hex (pd.ini)
- *   Game.PlayerN.NameBannerHighlightRGB  custom highlight, RRGGBB (pd.ini)
+ *   Game.PlayerN.NameBannerRGB     custom colour, RRGGBB in hex (Custom's sliders; its
+ *                                  light running round the border is halfway to white)
  *   Game.PlayerN.NameBannerText    name for solo/co-op (menu: Banner Name;
  *                                  empty = the agent file's name for player 1,
  *                                  "Player N" for the others)
@@ -38,7 +38,6 @@ struct namebannercfg {
 	s32 enabled;
 	s32 colour;
 	char rgb[8];          // RRGGBB
-	char highlightrgb[8]; // RRGGBB
 	char text[NAMEBANNER_MAXTEXT];
 };
 
