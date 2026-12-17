@@ -22,3 +22,8 @@ while [ ${#todo[@]} -gt 0 ]; do
     fi
   done
 done
+# MSYS2's SDL2.dll can be sdl2-compat, which loads SDL3.dll at run time (not an import)
+if [ -n "${seen[sdl2.dll]}" ] && [ -f "$BIN/SDL3.dll" ]; then
+  cp "$BIN/SDL3.dll" "$OUT/"
+  echo "  SDL3.dll (for sdl2-compat)"
+fi

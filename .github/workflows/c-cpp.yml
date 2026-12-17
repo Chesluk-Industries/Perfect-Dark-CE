@@ -128,9 +128,15 @@ jobs:
             make
             mingw-w64-x86_64-toolchain
             mingw-w64-x86_64-python
-            mingw-w64-x86_64-SDL2
             mingw-w64-x86_64-zlib
             mingw-w64-x86_64-cmake
+      # MOD: ci runners - MSYS2's SDL2 is now sdl2-compat (SDL2 on top of SDL3): the
+      # real SDL2, SDL's own MinGW build, goes into /mingw64 as for the 32-bit build
+      - name: Install SDL2 (x86_64)
+        run: |
+          curl -sSfL --retry 3 -o /tmp/sdl2.tar.gz https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-devel-2.32.10-mingw.tar.gz
+          tar xzf /tmp/sdl2.tar.gz -C /tmp
+          cp -r /tmp/SDL2-2.32.10/x86_64-w64-mingw32/. /mingw64/
       - name: Checkout repository
         uses: actions/checkout@v4
       - name: Build glslang (the Vulkan renderer's shader compiler)
