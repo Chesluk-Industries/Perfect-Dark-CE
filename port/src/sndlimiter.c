@@ -44,9 +44,13 @@ static const struct sndlimiterpreset g_SndLimiterLight = { 4, 2, 50, 0 };
 // in 60 ms, 20 sounds at once (the N64's number)
 static const struct sndlimiterpreset g_SndLimiterStrong = { 2, 1, 60, 20 };
 
-// Audio.SoundLimiterStrongDistance (pd.ini only): 0, Strong doesn't go by distance: a new
-// sound past a limit isn't played (nothing playing is stopped), and a burst counts every start
-static s32 g_SndLimiterStrongDistance = 1;
+// pd.ini only, for every mode but -1:
+// Audio.SoundLimiterDistance: 1, by distance: a burst counts only starts as loud or louder, and
+// the quietest (the farthest) gives way; 0, every start counts and the oldest gives way
+// Audio.SoundLimiterReplace: 1, past a limit one playing stops for the new sound (by the above);
+// 0, the new sound isn't played and nothing playing is stopped
+static s32 g_SndLimiterDistance = 1;
+static s32 g_SndLimiterReplace = 1;
 
 #define SNDLIMITER_PORTSTATES (64 * 4) // the sound player's states (snd.c: 64 * SND_SCALE)
 
@@ -79,7 +83,8 @@ PD_CONSTRUCTOR static void sndLimiterConfigInit(void)
 	configRegisterInt("Audio.SoundLimiterBurst", &g_SndLimiterBurst, 0, SNDLIMITER_STARTS);
 	configRegisterInt("Audio.SoundLimiterBurstMs", &g_SndLimiterBurstMs, 0, 1000);
 	configRegisterInt("Audio.SoundLimiterTotal", &g_SndLimiterTotal, 0, 256);
-	configRegisterInt("Audio.SoundLimiterStrongDistance", &g_SndLimiterStrongDistance, 0, 1);
+	configRegisterInt("Audio.SoundLimiterDistance", &g_SndLimiterDistance, 0, 1);
+	configRegisterInt("Audio.SoundLimiterReplace", &g_SndLimiterReplace, 0, 1);
 }
 
 s32 sndLimiterGetMode(void)
@@ -151,6 +156,8 @@ s32 sndLimiterAllows(s32 soundid, s32 volume)
 	struct sndlimiterpreset p;
 	struct sndstate *quietsame = NULL; // the quietest copy of this sound playing
 	struct sndstate *quietall = NULL;  // the quietest sound playing
+	struct sndstate *oldsame = NULL;   // the oldest copy (the list is newest first)
+	struct sndstate *oldall = NULL;    // the oldest sound
 	s32 same = 0;
 	s32 total = 0;
 
@@ -167,7 +174,7 @@ s32 sndLimiterAllows(s32 soundid, s32 volume)
 		p = g_SndLimiterMode == SNDLIMITER_STRONG ? g_SndLimiterStrong : g_SndLimiterLight;
 	}
 
-	const bool bydistance = g_SndLimiterMode != SNDLIMITER_STRONG || g_SndLimiterStrongDistance;
+	const bool bydistance = g_SndLimiterDistance != 0;
 
 	// the sounds playing (a sound made of several parts counts each part: only its first
 	// part has the sound's number)
@@ -177,6 +184,7 @@ s32 sndLimiterAllows(s32 soundid, s32 volume)
 		}
 
 		total++;
+		oldall = state;
 
 		if (!quietall || state->vol < quietall->vol) {
 			quietall = state;
@@ -184,6 +192,7 @@ s32 sndLimiterAllows(s32 soundid, s32 volume)
 
 		if (state->soundnum == soundid) {
 			same++;
+			oldsame = state;
 
 			if (!quietsame || state->vol < quietsame->vol) {
 				quietsame = state;
@@ -226,28 +235,46 @@ s32 sndLimiterAllows(s32 soundid, s32 volume)
 		}
 	}
 
-	// too many copies, or too many sounds: the quietest (the farthest from the players) makes
-	// way when this one is louder, else this one isn't played
+	// too many copies, or too many sounds: by distance the quietest (the farthest from the
+	// players) makes way when this one is louder, else this one isn't played; not by distance
+	// the oldest makes way. With Replace 0 this one isn't played
 	if (p.same > 0 && same >= p.same) {
-		if (!bydistance || quietsame->vol >= volume) {
+		struct sndstate *victim = bydistance ? quietsame : oldsame;
+
+		if (!g_SndLimiterReplace || !victim || (bydistance && victim->vol >= volume)) {
 			return false;
 		}
 
-		sndLimiterStop(quietsame, now);
+		sndLimiterStop(victim, now);
 
-		if (quietall == quietsame) {
-			quietall = NULL;
+		if (quietall == victim || oldall == victim) {
+			// (found again below, without it)
+			quietall = oldall = NULL;
+
+			for (struct sndstate *state = g_SndpAllocStatesHead; state; state = (struct sndstate *)state->node.next) {
+				if (sndLimiterWasStopped(state, now)) {
+					continue;
+				}
+
+				oldall = state;
+
+				if (!quietall || state->vol < quietall->vol) {
+					quietall = state;
+				}
+			}
 		}
 
 		total--;
 	}
 
 	if (p.total > 0 && total >= p.total) {
-		if (!bydistance || !quietall || quietall->vol >= volume) {
+		struct sndstate *victim = bydistance ? quietall : oldall;
+
+		if (!g_SndLimiterReplace || !victim || (bydistance && victim->vol >= volume)) {
 			return false;
 		}
 
-		sndLimiterStop(quietall, now);
+		sndLimiterStop(victim, now);
 	}
 
 	if (p.burst > 0 && p.burstms > 0) {

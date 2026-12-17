@@ -220,8 +220,8 @@ Defaults are shown in [brackets].
   [Audio]
     SoundLimiterMode=0 ........... -1 no limits at all, 0 off, 1 on (stricter),
                                    2 custom (SoundLimiterSame, Burst, BurstMs, Total)
-    SoundLimiterStrongDistance=1 . 0: on ignores distance (a new sound past a limit
-                                   is dropped, whatever is playing keeps playing)
+    SoundLimiterDistance=1 ....... 0: distance ignored, the oldest gives way
+    SoundLimiterReplace=1 ........ 0: a new sound past a limit is dropped instead
 
 
 10. HIGH FRAME RATES
