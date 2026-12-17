@@ -57,6 +57,11 @@
 
 #ifdef PD_MODS
 
+#ifndef _WIN32
+// MOD: mods - realpath() (POSIX): the build is strict C11, so glibc only declares it with this
+// (some distributions' compilers got it through their default _FORTIFY_SOURCE, Debian's don't)
+#define _DEFAULT_SOURCE
+#endif
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
