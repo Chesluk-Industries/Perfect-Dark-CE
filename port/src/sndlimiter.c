@@ -42,14 +42,26 @@ static const struct sndlimiterpreset g_SndLimiterLight = { 4, 2, 50, 0 };
 
 // Strong: the N64's sound player as it was. The port gives it 4 times the N64's sounds, voices
 // and sound states (snd.c SND_SCALE); Strong holds it to the N64's: 20 sounds at once (a new
-// one past that takes the place of the oldest, the N64's own way, n_sndplayer.c), 30 voices
-// shared with the music (n_synallocvoice.c: past that one is stolen, by priority) and 64 sound
-// states (past that a new sound isn't played). None of the limits below, and nothing exempt
+// one past that takes the place of the oldest, the N64's own way, n_sndplayer.c), the voices
+// the N64's 30 leave beside the music's (n_synallocvoice.c: past that a sound takes another
+// sound's voice, by priority, never the music's) and 64 sound states (past that a new sound
+// isn't played). None of the limits below, and nothing exempt
 #define SNDLIMITER_N64SOUNDS 20
 #define SNDLIMITER_N64VOICES 30
 #define SNDLIMITER_N64STATES 64
+#define SNDLIMITER_PORTSTATES (64 * 4) // the sound player's states (snd.c: 64 * SND_SCALE)
 
-s32 g_SndVoiceLimit = 0; // voices in use at most (n_synallocvoice.c), 0 none
+s32 g_SndVoiceLimit = 0; // voices in use at most, music's and sounds' (n_synallocvoice.c), 0 none
+
+// MOD: sound limiter - whether a synth voice is one of the sound player's (each sound state has
+// its own), not a music channel's: Strong never takes the music's voices
+s32 sndLimiterIsSoundVoice(void *vvoice)
+{
+	const u8 *first = (const u8 *)g_SndPlayer->sndState;
+	const u8 *p = (const u8 *)vvoice;
+
+	return first && p >= first && p < first + SNDLIMITER_PORTSTATES * sizeof(struct sndstate);
+}
 static s32 g_SndPortMaxSounds = 0; // the port's (the sound player's as it was made)
 
 #define SNDLIMITER_SLOTS 64
