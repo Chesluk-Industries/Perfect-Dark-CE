@@ -12,6 +12,8 @@ name: C/C++ CI
 # MOD: ci package - each build is packaged as make_release.sh's game folder is
 # (tools/ci_package.sh): one exe (the NTSC build shows the PAL and JPN versions'
 # languages itself), its DLLs, the data and mods folders and the guides.
+# MOD: ci package - the downloads are named pdCE-<32bit|64bit|arm64|intel>_<os>, plainer than
+# the CPU names (i686, x86_64); the executables inside keep theirs.
 # MOD: manual builds - the builds only run when started by hand (Actions tab,
 # "Run workflow"), not on every push. Running it on the default branch also
 # updates the ci-dev-build release, unless "publish" is unticked.
@@ -71,13 +73,13 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: pd-i686-windows
+          name: pdCE-32bit_windows
           path: bin/
           retention-days: 0
       - name: Upload symbols
         uses: actions/upload-artifact@v4
         with:
-          name: pd-i686-windows-symbols
+          name: pdCE-32bit_windows-symbols
           path: symbols/
           retention-days: 0
 
@@ -102,13 +104,13 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: pd-i686-linux
+          name: pdCE-32bit_linux
           path: bin/
           retention-days: 0
       - name: Upload symbols
         uses: actions/upload-artifact@v4
         with:
-          name: pd-i686-linux-symbols
+          name: pdCE-32bit_linux-symbols
           path: symbols/
           retention-days: 0
 
@@ -153,13 +155,13 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: pd-x86_64-windows
+          name: pdCE-64bit_windows
           path: bin/
           retention-days: 0
       - name: Upload symbols
         uses: actions/upload-artifact@v4
         with:
-          name: pd-x86_64-windows-symbols
+          name: pdCE-64bit_windows-symbols
           path: symbols/
           retention-days: 0
 
@@ -189,13 +191,13 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: pd-x86_64-linux
+          name: pdCE-64bit_linux
           path: bin/
           retention-days: 0
       - name: Upload symbols
         uses: actions/upload-artifact@v4
         with:
-          name: pd-x86_64-linux-symbols
+          name: pdCE-64bit_linux-symbols
           path: symbols/
           retention-days: 0
 
@@ -227,7 +229,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: pd-x86_64-osx
+          name: pdCE-intel_macos
           path: bin/
           retention-days: 0
 
@@ -259,7 +261,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: pd-arm64-osx
+          name: pdCE-arm64_macos
           path: bin/
           retention-days: 0
 
@@ -280,18 +282,20 @@ jobs:
         run: |
           mkdir ci-release
           pushd ci-artifacts
-          tar czf ../ci-release/pd-i686-linux.tar.gz pd-i686-linux
-          tar czf ../ci-release/pd-x86_64-linux.tar.gz pd-x86_64-linux
-          tar cJf ../ci-release/pd-x86_64-osx.tar.xz pd-x86_64-osx
-          tar cJf ../ci-release/pd-arm64-osx.tar.xz pd-arm64-osx
-          zip -r ../ci-release/pd-i686-windows.zip pd-i686-windows
-          zip -r ../ci-release/pd-x86_64-windows.zip pd-x86_64-windows
-          tar czf ../ci-release/pd-i686-linux-symbols.tar.gz pd-i686-linux-symbols
-          tar czf ../ci-release/pd-x86_64-linux-symbols.tar.gz pd-x86_64-linux-symbols
-          zip -r ../ci-release/pd-i686-windows-symbols.zip pd-i686-windows-symbols
-          zip -r ../ci-release/pd-x86_64-windows-symbols.zip pd-x86_64-windows-symbols
+          tar czf ../ci-release/pdCE-32bit_linux.tar.gz pdCE-32bit_linux
+          tar czf ../ci-release/pdCE-64bit_linux.tar.gz pdCE-64bit_linux
+          tar cJf ../ci-release/pdCE-intel_macos.tar.xz pdCE-intel_macos
+          tar cJf ../ci-release/pdCE-arm64_macos.tar.xz pdCE-arm64_macos
+          zip -r ../ci-release/pdCE-32bit_windows.zip pdCE-32bit_windows
+          zip -r ../ci-release/pdCE-64bit_windows.zip pdCE-64bit_windows
+          tar czf ../ci-release/pdCE-32bit_linux-symbols.tar.gz pdCE-32bit_linux-symbols
+          tar czf ../ci-release/pdCE-64bit_linux-symbols.tar.gz pdCE-64bit_linux-symbols
+          zip -r ../ci-release/pdCE-32bit_windows-symbols.zip pdCE-32bit_windows-symbols
+          zip -r ../ci-release/pdCE-64bit_windows-symbols.zip pdCE-64bit_windows-symbols
           popd
           git tag --force ci-dev-build ${{ github.sha }}
           git push --force origin ci-dev-build
           gh release view ci-dev-build > /dev/null 2>&1 || gh release create ci-dev-build --prerelease --title "Latest dev build" --notes "Built automatically from the latest commit."
           gh release upload --clobber ci-dev-build ci-release/*
+          # the old names (pd-i686-windows.zip...): removed, the release keeps only these
+          gh release view ci-dev-build --json assets -q '.assets[].name' | grep -v '^pdCE-' | while read -r old; do gh release delete-asset ci-dev-build "$old" -y; done
