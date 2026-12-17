@@ -2,13 +2,15 @@
   <img src="images/Carrington_Evolved_Logo.png" width="64%"
        alt="logo by redvox57"></p>
 
-Mod for Perfect Dark's PC port by fgsfds. Focus on physics interactions such as ragdolls and general improvements to the port.
+Mod for Perfect Dark's PC port by fgsfds. Focus on physics interactions such as ragdolls and general improvements to the port. Now with mod support!
+For a full experience, pair this branch with All-in-One and GoldenEye X mods.
 
 ## Status
 
 This fork provides updates to the main PC port for general stability and new features such as:
 
 * Dynamic ragdoll physics with reactions (Toggle);
+* Mod support;
 * Dismemberment (Toggle);
 * New collision system for the player (experimental) and ragdolls;
 * Guards are alerted by and investigate dead bodies (Toggle);
@@ -16,6 +18,7 @@ This fork provides updates to the main PC port for general stability and new fea
 * Gravity settings;
 * Restored Dolby Surround and added 5.1 support;
 * Proper audio panning support;
+* Audio channel limiter;
 * Major improvements related to high framerates (up to 240FPS tested):
   * Interpolation improvements (doors, weapon animations, camera);
   * Turret accuracy and fire rate (laptop gun, helicopter, interceptor, stationary turrets, drone);
@@ -30,6 +33,7 @@ This fork provides updates to the main PC port for general stability and new fea
   * Explosion lasting damage;
   * Menu text;
   * Simulants now act the same at any framerates;
+  * Head Roll effect works as intended;
 * Fixed guards detecting bodies behind them (Air Base);
 * Fixed somersault animation jitter;
 * Fixed guards waking up when shot during a knockout animation;
@@ -39,6 +43,10 @@ This fork provides updates to the main PC port for general stability and new fea
 * Viewmodels properly block lights (thanks joshuarwood);
 * Decal clamping on corners;
 * Nametag support during gameplay (thanks murkantor);
+* 32 Simulant support (thanks murkantor);
+* Custom weaponset saves & alt fire choices (thanks murkantor);
+* Lives mode, Kill Feed, time remaining (thanks murkantor);
+* Fixed HUD positions in splitscreen;
 * Probably more stuff I've forgotten;
 
 **The following platforms are officially supported and tested:**
@@ -63,7 +71,11 @@ Generative images, textures or other assets will ***never*** be present in this 
 
 * The original [PC port](https://github.com/perfect-dark-pc-port/perfect_dark) authors;
 * Jorrit Rouwe for creating the [Jolt Physics library](https://github.com/jrouwe/joltphysics) used in this project;
-* murkantor for the [shiny surface alpha fix](https://github.com/murkantor/perfect_dark_netplay/blob/be4671764bbd97fb698c41852edeec2b4710ead8/docs/PORT_SHINY_ALPHA.md#L4);
+* murkantor for the [shiny surface alpha fix](https://github.com/murkantor/perfect_dark_netplay/blob/be4671764bbd97fb698c41852edeec2b4710ead8/docs/PORT_SHINY_ALPHA.md#L4) and Combat Simulator additions;
+* joshuarwood for various light fixes;
 * Graslu00 for extensive testing, bug reporting and ideas;
 * Redvox57 for feedback and logo artwork;
-* froexiaSim for Combat Simulator testing and bug reporting.
+* froexiaSim for Combat Simulator testing and bug reporting;
+* Atari-Dude for extensive Combat Simulator testing and bug reporting;
+* Jonaeru for the All in One mod;
+* Raf for PNG texture support and Clocktown.
