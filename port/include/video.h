@@ -90,20 +90,17 @@ void videoFreeCachedTextures(const void *start, const void *end);
 
 void videoShutdown(void);
 
-// MOD: decal limit - Video.DecalLimit (video.c, used by wallhitreset.c): how many bullet holes,
-// blood and scorch marks a level keeps
-#define DECALLIMIT_OFF       0
-#define DECALLIMIT_VANILLA   1 // 360 (the original's one player amounts)
-#define DECALLIMIT_INCREASED 2 // 720
-#define DECALLIMIT_EXPANDED  3 // 2880
-#define DECALLIMIT_UNLIMITED 4 // 8192
+// MOD: decal limit - Video.Decals (video.c, used by wallhitreset.c): how many bullet holes,
+// blood and scorch marks a level keeps, 0 (none) to DECALS_MAX
+#define DECALS_VANILLA 360 // the original's (one player)
+#define DECALS_MAX     8192
 extern s32 g_DecalLimit;
 
 // The extra per-frame display list / vertex buffer bytes for Unlimited (gfxmemory.c), x2 buffers;
 // the smaller limits get their share
 #define DECALS_EXTRA_GFX (2048 * 1024)
 #define DECALS_EXTRA_VTX (512 * 1024)
-s32 videoDecalLimitCount(void); // the decals the setting keeps (0: off)
+s32 videoDecalLimitCount(void); // the decals the setting keeps (0: none)
 
 // MOD: extra memp heap (MB) added to Game.MemorySize (main.c): the decals'
 // budgets, and the ragdoll module's corpse budgets when it's built in, and the

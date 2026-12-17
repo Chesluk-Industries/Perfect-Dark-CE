@@ -63,7 +63,7 @@ GRAPHICS
   - Muzzle Flash Flicker: Off, GE or All (GE by default).
   - Extended > Video reordered; Full Screen Mode is Windowed, Borderless or Exclusive.
   - New video defaults: Uncap Tickrate on, 16x anisotropic, 24 explosions, Decal Limit 8192.
-  - Decal Limit options show their counts (Off, 360, 720, 2880, 8192).
+  - Decal Limit is a slider: Disable Decals, 360 (the original), 720, 2880, 8192.
   - Detail Textures and Clamp Decals to Edges are pd.ini only.
   - The FPS counter sits in the window's corner, clear of the HUD.
   - Split screen keeps the classic sight on classic guns.

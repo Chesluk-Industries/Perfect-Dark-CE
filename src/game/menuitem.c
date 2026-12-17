@@ -2660,7 +2660,11 @@ Gfx *menuitemSliderRender(Gfx *gdl, struct menurendercontext *context)
 {
 	u32 colour;
 	char *label;
+#ifndef PLATFORM_N64
+	char buffer[64]; // MOD: decal limit - room for a word as the label (translated)
+#else
 	char buffer[16];
+#endif
 	s32 x;
 	s32 y;
 	s32 extray;

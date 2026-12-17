@@ -33,6 +33,7 @@
 #endif
 #include "system.h" // (the log)
 #include "sndlimiter.h" // MOD: sound limiter
+#include "modjpn.h" // MOD: decal limit - the slider's "Disable Decals"
 
 static s32 g_ExtMenuPlayer = 0;
 static struct menudialogdef *g_ExtNextDialog = NULL;
@@ -1354,23 +1355,40 @@ static MenuItemHandlerResult menuhandlerOverexposureScale(s32 operation, struct 
 	return 0;
 }
 
-// MOD: decal limit (Video.DecalLimit; applies from the next level load)
+// MOD: decal limit (Video.Decals; applies from the next level load)
+// A slider over the counts: none ("Disable Decals"), the original's, x2, x8, the most
+static const s32 g_DecalLimitCounts[] = { 0, DECALS_VANILLA, DECALS_VANILLA * 2, DECALS_VANILLA * 8, DECALS_MAX };
+
 static MenuItemHandlerResult menuhandlerDecalLimit(s32 operation, struct menuitem *item, union handlerdata *data)
 {
-	static const char *opts[] = { "Off", "360", "720", "2880", "8192" }; // (MOD: video menu - the counts: Off, the original's, x2, x8, the most)
-
 	switch (operation) {
-	case MENUOP_GETOPTIONCOUNT:
-		data->dropdown.value = ARRAYCOUNT(opts);
+	case MENUOP_GETSLIDER: {
+		// the step nearest the count (pd.ini can hold any)
+		const s32 count = videoDecalLimitCount();
+		s32 best = 0;
+
+		for (s32 i = 1; i < ARRAYCOUNT(g_DecalLimitCounts); i++) {
+			if (abs(g_DecalLimitCounts[i] - count) < abs(g_DecalLimitCounts[best] - count)) {
+				best = i;
+			}
+		}
+
+		data->slider.value = best;
 		break;
-	case MENUOP_GETOPTIONTEXT:
-		return (intptr_t)opts[data->dropdown.value];
+	}
 	case MENUOP_SET:
-		g_DecalLimit = data->dropdown.value;
-		sysLogPrintf(LOG_NOTE, "VIDEO: decal limit %s (%d), from the next level", opts[g_DecalLimit], videoDecalLimitCount());
+		if (data->slider.value >= 0 && data->slider.value < ARRAYCOUNT(g_DecalLimitCounts)
+				&& g_DecalLimit != g_DecalLimitCounts[data->slider.value]) {
+			g_DecalLimit = g_DecalLimitCounts[data->slider.value];
+			sysLogPrintf(LOG_NOTE, "VIDEO: decal limit %d, from the next level", g_DecalLimit);
+		}
 		break;
-	case MENUOP_GETSELECTEDINDEX:
-		data->dropdown.value = g_DecalLimit;
+	case MENUOP_GETSLIDERLABEL:
+		if (data->slider.value <= 0) {
+			snprintf(data->slider.label, 64, "%s", modjpnText("Disable Decals"));
+		} else if (data->slider.value < ARRAYCOUNT(g_DecalLimitCounts)) {
+			sprintf(data->slider.label, "%d", g_DecalLimitCounts[data->slider.value]);
+		}
 		break;
 	}
 
@@ -1546,11 +1564,11 @@ struct menuitem g_ExtendedVideoMenuItems[] = {
 	},
 #endif
 	{
-		MENUITEMTYPE_DROPDOWN,
+		MENUITEMTYPE_SLIDER,
 		0,
-		MENUITEMFLAG_LITERAL_TEXT,
+		MENUITEMFLAG_LITERAL_TEXT | MENUITEMFLAG_SLIDER_WIDE,
 		(uintptr_t)"Decal Limit",
-		0,
+		4, // the last of g_DecalLimitCounts
 		menuhandlerDecalLimit, // MOD: decal limit
 	},
 	{

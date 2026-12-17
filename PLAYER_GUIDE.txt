@@ -155,7 +155,7 @@ Defaults are shown in [brackets].
     HD Text [Off] ................ text drawn from a font file
     HD Text Font [Handel Gothic] . bring your own Handel Gothic in data/fonts;
                                    Inter, Poppins and TeX Gyre Adventor included
-    Decal Limit [8192] ........... Off, 360, 720, 2880 or 8192 (next level)
+    Decal Limit [8192] ........... Disable Decals, 360, 720, 2880 or 8192 (next level)
     HUD Centering
     Muzzle Flash Flicker [GE] .... Off, GE or All
     Splitscreen Light Glares [On]

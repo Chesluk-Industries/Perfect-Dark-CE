@@ -385,6 +385,7 @@ static struct modjpntext g_ModJpnTexts[] = {
 	{ "Bilinear", { "バイリニア", "Bilinéaire", "Bilinear", "Bilineare", "Bilineal" } },
 	{ "Three Point", { "３点", "Trois points", "Drei Punkte", "Tre punti", "Tres Puntos" } },
 	{ "Decal Limit", { "デカールの上限", "Limite d'impacts", "Spuren-Limit", "Limite segni", "Límite de Marcas" } },
+	{ "Disable Decals", { "デカールなし", "Aucun impact", "Keine Spuren", "Nessun segno", "Sin marcas" } },
 	{ "Vanilla", { "オリジナル", "Origine", "Original", "Originale", "Original" } },
 	{ "Unlimited", { "無制限", "Illimité", "Unbegrenzt", "Illimitato", "Ilimitado" } },
 	{ "HUD Centering", { "ＨＵＤを中央に", "Centrer l'affichage", "HUD zentrieren", "Centra HUD", "Centrar HUD" } },

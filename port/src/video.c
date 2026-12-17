@@ -1114,13 +1114,11 @@ void videoShutdown(void)
 	free(vidModes);
 }
 
-s32 g_DecalLimit = DECALLIMIT_UNLIMITED; // MOD: decal limit (wallhitreset.c)
+s32 g_DecalLimit = DECALS_MAX; // MOD: decal limit - a count (wallhitreset.c)
 
 s32 videoDecalLimitCount(void)
 {
-	static const s32 counts[] = { 0, 360, 720, 2880, 8192 };
-
-	return counts[g_DecalLimit >= 0 && g_DecalLimit <= DECALLIMIT_UNLIMITED ? g_DecalLimit : DECALLIMIT_UNLIMITED];
+	return g_DecalLimit < 0 ? 0 : g_DecalLimit > DECALS_MAX ? DECALS_MAX : g_DecalLimit;
 }
 // MOD: shiny alpha fix (murkantor, perfect_dark_netplay) - how much of their
 // alpha opaque shiny room surfaces keep in the dark: 255 = solid, 0 = vanilla fade
@@ -1130,7 +1128,7 @@ s32 g_VideoTextureBatch = 1; // MOD: texture batching - a draw goes on across te
 
 PD_CONSTRUCTOR static void videoConfigInit(void)
 {
-	configRegisterInt("Video.DecalLimit", &g_DecalLimit, DECALLIMIT_OFF, DECALLIMIT_UNLIMITED); // MOD: decal limit
+	configRegisterInt("Video.Decals", &g_DecalLimit, 0, DECALS_MAX); // MOD: decal limit (a new key: the old DecalLimit was 0-4)
 	configRegisterInt("Video.RenderThread", &g_VideoRenderThread, 0, 1); // MOD: render thread
 	configRegisterInt("Video.NoTearing", &g_VkNoTearing, 0, 1); // MOD: no tearing
 	configRegisterInt("Video.VkWaitBeforePresent", &g_VkWaitBeforePresent, -1, 1); // MOD: vsync present wait

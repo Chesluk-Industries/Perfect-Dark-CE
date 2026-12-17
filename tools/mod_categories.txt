@@ -136,7 +136,7 @@ sound capacity|N|more sounds at once (4 x the original's channels)
 co-op effects|N|full effects in co-op and counter-op (the N64 reduced them for speed)
 split-screen glares|N|light glares, suns and lens flares in split screen, per view (option; by joshuarwood, PR #760)
 decal edge clamp|N|decals no longer hang off the edges of surfaces (option)
-decal limit|N|Video.DecalLimit: how many bullet holes, blood and scorch marks a level keeps (Off, Vanilla 360, Increased 720, Expanded 2880, Unlimited 8192)
+decal limit|N|Video.Decals: how many bullet holes, blood and scorch marks a level keeps (a slider: Disable Decals, 360 the original, 720, 2880, 8192)
 maximum explosions|N|Game.MaxExplosions in the Video menu: 6 (the original), 12, 24, 48 or 96 at once
 anisotropic filtering|N|Anisotropic Filtering is a drop-down of the common levels: Off, 2x, 4x, 8x, 16x
 bigger per-frame display list and vertex buffers for|N|memory for unlimited decals

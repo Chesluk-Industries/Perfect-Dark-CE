@@ -93,39 +93,40 @@ void wallhitReset(void)
 	}
 
 #ifndef PLATFORM_N64
-	// MOD: decal limit (Video.DecalLimit) - how many bullet holes, blood and scorch marks are
-	// kept, the oldest recycled when it's full, as before: Vanilla the original's (one player's,
-	// the port's in split screen and co-op too), Increased twice that, Expanded eight times,
-	// Unlimited (practically) no limit
-	switch (g_DecalLimit) {
-	case DECALLIMIT_OFF:
-		g_WallhitsMax = 0;
-		break;
-	case DECALLIMIT_INCREASED:
-	case DECALLIMIT_EXPANDED:
-		if (type != 0) {
-			const s32 mult = g_DecalLimit == DECALLIMIT_INCREASED ? 2 : 8;
+	// MOD: decal limit (Video.Decals) - how many bullet holes, blood and scorch marks are kept,
+	// the oldest recycled when it's full, as before: 0 none, 360 the original's (one player's,
+	// the port's in split screen and co-op too), the room and prop limits scaled with it (720 and
+	// 2880, the menu's other steps, x2 and x8); 8192, the most, keeps the old Unlimited's limits
+	{
+		const s32 count = videoDecalLimitCount();
 
-			g_WallhitsMax = 360 * mult;
-			g_MinPropWallhits = 50 * mult;
-			g_MaxPropWallhits = 120 * mult;
-			g_MinBgWallhitsPerRoom = 10 * mult;
-			g_MaxBgWallhitsPerRoom = 60 * mult;
-			var8009cc6c = 180 * mult;
-		}
-		break;
-	case DECALLIMIT_UNLIMITED:
-		if (type != 0) {
-			g_WallhitsMax = 8192;
+		if (count == 0) {
+			g_WallhitsMax = 0;
+		} else if (type != 0 && count == DECALS_MAX) {
+			g_WallhitsMax = DECALS_MAX;
 			g_MinPropWallhits = 1000;
 			g_MaxPropWallhits = 4096;
 			g_MinBgWallhitsPerRoom = 1000;
-			g_MaxBgWallhitsPerRoom = 8192;
+			g_MaxBgWallhitsPerRoom = DECALS_MAX;
 			var8009cc6c = 4096;
 			g_WallhitsCriticalSpareLimit = 25;
 			g_WallhitsGoalSpareLimit = 40;
+		} else if (type != 0 && count != DECALS_VANILLA) {
+#define DECALS_SCALE(v) ((v) * count / DECALS_VANILLA > 1 ? (v) * count / DECALS_VANILLA : 1)
+			g_WallhitsMax = count;
+			g_MinPropWallhits = DECALS_SCALE(50);
+			g_MaxPropWallhits = DECALS_SCALE(120);
+			g_MinBgWallhitsPerRoom = DECALS_SCALE(10);
+			g_MaxBgWallhitsPerRoom = DECALS_SCALE(60);
+			var8009cc6c = DECALS_SCALE(180);
+
+			if (count < DECALS_VANILLA) {
+				// fewer than the original's: the spare ones kept free scale down too
+				g_WallhitsCriticalSpareLimit = DECALS_SCALE(25);
+				g_WallhitsGoalSpareLimit = DECALS_SCALE(40) + 1;
+			}
+#undef DECALS_SCALE
 		}
-		break;
 	}
 #endif
 
@@ -142,6 +143,12 @@ void wallhitReset(void)
 
 	if (g_WallhitsMax == 0) {
 		g_Wallhits = NULL;
+#ifndef PLATFORM_N64
+		// MOD: decal limit - Disable Decals: the last level's lists (in its freed memory) are
+		// dropped too, or a new wallhit was taken from them
+		g_FreeWallhits = NULL;
+		g_ActiveWallhits = NULL;
+#endif
 	} else {
 		// Allocate an array of s16 room numbers followed by a bunch of structs
 		u32 numberssize;
