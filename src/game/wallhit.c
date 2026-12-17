@@ -435,6 +435,11 @@ void wallhitsTick(void)
 	static s32 var8007f834 = 0;
 
 #ifndef PLATFORM_N64
+	// MOD: decal limit - with Off there are no wallhits (and no counts per room) to tick
+	if (g_WallhitsMax == 0) {
+		return;
+	}
+
 	// MOD: wallhit timers - the grow/fade step was rounded per tick (too fast,
 	// or not at all, above 60 FPS): the 60 FPS step once per 60th
 	s32 wallsteps = LV_STEPS240(4);
