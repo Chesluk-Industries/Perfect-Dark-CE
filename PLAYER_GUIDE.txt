@@ -195,7 +195,6 @@ Defaults are shown in [brackets].
 
   [Game]
     WitnessFieldOfView=1 ......... 0: guards notice deaths anywhere in sight
-    TickRateDivisor=0 ............ 1: logic at 60 per second, as the original
     CutsceneSubtitleBar=0 ........ 1: subtitles in the black bar, as the original
     Player1.NameBannerText= ...... empty: the default name (Player2-4 too)
     BodyAwarenessBack=32, BodyAwarenessPitch=30, BodyAwarenessDrop=0
@@ -215,7 +214,7 @@ Defaults are shown in [brackets].
     DecalClamp=1 ................. 0: decals can hang off edges
     ShinyAlphaFloor=255
     OctreeCulling=1
-    RenderThread=0 ............... 1: experimental render thread
+    RenderThread=1 ............... 0: draw on the game's own thread
     TextureBatch=1
 
   [Audio]

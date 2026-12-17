@@ -104,7 +104,7 @@ bot player 2 bias|N|original bug fixed: a spawning simulant measures every chr b
 remote mine detonation|N|original bug fixed: remote mines tick in every player's turn, so every detonator press sets them off (by Gogglebrian, PR #762)
 texture batching|N|Video.TextureBatch: a draw goes on across texture changes, each tile's textures on up to four units (on by default; not with three-point filtering)
 packed vertex colours|N|the renderer's vertex colours, fog and grayscale as bytes instead of floats (the same values)
-render thread|N|Video.RenderThread: the renderer draws a frame on its own thread while the game works out the next (off by default); a room is unloaded only once the renderer is done with it; a bad display list is logged with its memory and callers
+render thread|N|Video.RenderThread: the renderer draws a frame on its own thread while the game works out the next (on by default); a room is unloaded only once the renderer is done with it; a bad display list is logged with its memory and callers
 mouse center|N|the cursor back in the middle of the window when you go from playing to a menu (a pause), not from one menu to another
 legal screen|N|the legal screen's Product ID (Carrington Evolved) and its Branch row: the branch, and the authors of the mods in use
 dual wielded functions|N|dual guns whose function has ammo of its own (SuperDragons' grenades) switch together when it's all gone

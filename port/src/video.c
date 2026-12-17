@@ -91,7 +91,7 @@ void optionsMenuInit();
  * framebuffer copies and settings) is queued for the renderer, in order, or run there
  * while the main thread waits. Off (0), the game runs as it always has.
  */
-s32 g_VideoRenderThread = 0;
+s32 g_VideoRenderThread = 1; // (on by default)
 
 #include <SDL.h>
 #include "perflog.h"
