@@ -53,7 +53,7 @@ mkdir -p "$OUT/game/data" "$SYM"
 cp "$EXE" "$SYM/$EXEFILE"
 cp "$EXE" "$OUT/game/$EXEFILE"
 strip --strip-debug "$OUT/game/$EXEFILE"
-cp "$MINGW"/bin/{SDL2.dll,zlib1.dll,libwinpthread-1.dll,$GCCDLL} "$OUT/game/"
+bash tools/copy_dlls.sh "$OUT/game/$EXEFILE" "$OUT/game" # the DLLs the exe needs (MSYS2 renames some)
 
 if [ -f "$PCBUILD/gamecontrollerdb.txt" ]; then
   cp "$PCBUILD/gamecontrollerdb.txt" "$OUT/game/"
@@ -189,7 +189,7 @@ for f in $GENERATED; do
 done
 
 # The scripts, the guides and the category table
-for f in make_release.sh build_windows.sh tools/crash_symbols.sh tools/mkjpntext.py tools/mklanglink.py tools/mkjpnchars.py PLAYER_GUIDE.txt SOURCE_GUIDE.txt BUILDING.md tools/mod_categories.txt; do
+for f in make_release.sh build_windows.sh tools/copy_dlls.sh tools/ci_package.sh tools/crash_symbols.sh tools/mkjpntext.py tools/mklanglink.py tools/mkjpnchars.py PLAYER_GUIDE.txt SOURCE_GUIDE.txt BUILDING.md tools/mod_categories.txt; do
   echo "new       $f" >> "$LIST.tmp"
 done
 
