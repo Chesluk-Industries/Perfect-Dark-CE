@@ -44,6 +44,10 @@ static const struct sndlimiterpreset g_SndLimiterLight = { 4, 2, 50, 0 };
 // in 60 ms, 20 sounds at once (the N64's number)
 static const struct sndlimiterpreset g_SndLimiterStrong = { 2, 1, 60, 20 };
 
+// Audio.SoundLimiterStrongDistance (pd.ini only): 0, Strong doesn't go by distance: a new
+// sound past a limit isn't played (nothing playing is stopped), and a burst counts every start
+static s32 g_SndLimiterStrongDistance = 1;
+
 #define SNDLIMITER_PORTSTATES (64 * 4) // the sound player's states (snd.c: 64 * SND_SCALE)
 
 // MOD: sound limiter - whether a synth voice is one of the sound player's (each sound state has
@@ -75,6 +79,7 @@ PD_CONSTRUCTOR static void sndLimiterConfigInit(void)
 	configRegisterInt("Audio.SoundLimiterBurst", &g_SndLimiterBurst, 0, SNDLIMITER_STARTS);
 	configRegisterInt("Audio.SoundLimiterBurstMs", &g_SndLimiterBurstMs, 0, 1000);
 	configRegisterInt("Audio.SoundLimiterTotal", &g_SndLimiterTotal, 0, 256);
+	configRegisterInt("Audio.SoundLimiterStrongDistance", &g_SndLimiterStrongDistance, 0, 1);
 }
 
 s32 sndLimiterGetMode(void)
@@ -162,6 +167,8 @@ s32 sndLimiterAllows(s32 soundid, s32 volume)
 		p = g_SndLimiterMode == SNDLIMITER_STRONG ? g_SndLimiterStrong : g_SndLimiterLight;
 	}
 
+	const bool bydistance = g_SndLimiterMode != SNDLIMITER_STRONG || g_SndLimiterStrongDistance;
+
 	// the sounds playing (a sound made of several parts counts each part: only its first
 	// part has the sound's number)
 	for (struct sndstate *state = g_SndpAllocStatesHead; state; state = (struct sndstate *)state->node.next) {
@@ -205,7 +212,7 @@ s32 sndLimiterAllows(s32 soundid, s32 volume)
 		for (s32 i = 0; i < SNDLIMITER_STARTS; i++) {
 			const u64 t = g_SndLimiterRecent[slot].times[i];
 
-			if (t && now - t < window && g_SndLimiterRecent[slot].vols[i] >= volume) {
+			if (t && now - t < window && (!bydistance || g_SndLimiterRecent[slot].vols[i] >= volume)) {
 				recent++;
 			}
 
@@ -222,7 +229,7 @@ s32 sndLimiterAllows(s32 soundid, s32 volume)
 	// too many copies, or too many sounds: the quietest (the farthest from the players) makes
 	// way when this one is louder, else this one isn't played
 	if (p.same > 0 && same >= p.same) {
-		if (quietsame->vol >= volume) {
+		if (!bydistance || quietsame->vol >= volume) {
 			return false;
 		}
 
@@ -236,7 +243,7 @@ s32 sndLimiterAllows(s32 soundid, s32 volume)
 	}
 
 	if (p.total > 0 && total >= p.total) {
-		if (!quietall || quietall->vol >= volume) {
+		if (!bydistance || !quietall || quietall->vol >= volume) {
 			return false;
 		}
 
