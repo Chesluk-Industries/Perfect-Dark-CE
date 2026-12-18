@@ -149,6 +149,8 @@ ladder unblock|N|original game bug: a character caught by the side of a ladder h
 crouch navigation|N|original game bug: characters looping in crawl spaces (Warehouse vents)
 room mismatch fallback|N|original game bug: a step into a spot with mismatched room data refused for good (60 FPS)
 mods|N|the mods folder: drag and drop mods, custom levels in Solo Missions' Custom group, ROM patches (xdelta) and Setup Editor projects as mods
+base dir|N|started from a folder with a data folder of its own but no ROM in it: the data folder next to the game is used
+level carry-over|F|a new level's characters and caches start clean instead of with what the last level left in that memory
 #
 combat simulator extras|N|Kai's Lives / Lives Mode and Configure Simulants, item respawn settings (mpextras.c)
 configure simulants|N|Configure Simulants: random bodies by set, character names, additive Fill

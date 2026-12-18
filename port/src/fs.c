@@ -94,6 +94,23 @@ const char *fsFullPath(const char *relPath)
 	return pathBuf;
 }
 
+#ifdef PD_MODS
+// MOD: base dir - a folder with one of the game's ROMs in it
+static s32 fsBaseDirHasRom(const char *dir)
+{
+	static const char *names[] = { "pd.ntsc-final.z64", "pd.pal-final.z64", "pd.jpn-final.z64" };
+
+	for (s32 i = 0; i < 3; ++i) {
+		if (fsFileSize(strFmt("%s/%s", dir, names[i])) > 0) {
+			return 1;
+		}
+	}
+
+	return 0;
+}
+#endif
+
+
 s32 fsInit(void)
 {
 	sysGetExecutablePath(exeDir, FS_MAXPATH);
@@ -118,6 +135,15 @@ s32 fsInit(void)
 				path = "$H/" DEFAULT_BASEDIR_NAME;
 			}
 		}
+#ifdef PD_MODS
+		// MOD: base dir - started from another folder that happens to have a `data` folder of
+		// its own (a custom level's or mod's folder, or a launcher's): the one next to the game
+		// is used when that one has a ROM and this one doesn't
+		if (path[0] != '$' && !sysArgGetString("--rom-file") && !fsBaseDirHasRom(path) && fsBaseDirHasRom("$E/" DEFAULT_BASEDIR_NAME)) {
+			sysLogPrintf(LOG_WARNING, "%s has no ROM: using the data folder next to the game instead", fsFullPath(path));
+			path = "$E/" DEFAULT_BASEDIR_NAME;
+		}
+#endif
 	}
 	strncpy(baseDir, fsFullPath(path), FS_MAXPATH);
 

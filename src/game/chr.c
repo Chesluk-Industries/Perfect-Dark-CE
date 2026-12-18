@@ -1214,6 +1214,13 @@ void chrInit(struct prop *prop, u8 *ailist)
 	chr->lastwalk60 = 0;
 	chr->invalidmove = 0;
 	chr->lastmoveok60 = g_Vars.lvframe60;
+#ifndef PLATFORM_N64
+	// MOD: level carry-over - the chr slots are the stage's memory, not cleared between levels:
+	// these held whatever the last level left there
+	chr->lastawake60 = -1;
+	chr->lastfootstep240 = g_Vars.lvframe240 - 100000;
+	chr->lastfootcheck240 = g_Vars.lvframe240 - 100000;
+#endif
 	chr->visionrange = 250;
 
 	if (cheatIsActive(CHEAT_PERFECTDARKNESS)) {
@@ -1502,6 +1509,13 @@ void chrRemove(struct prop *prop, bool free)
 	}
 
 	wallhitFadeSplatsForRemovedChr(prop);
+#ifndef PLATFORM_N64
+	// MOD: ragdoll screams - a body removed mid-scream (it faded out after falling out of sight
+	// or out of the level) doesn't cut its scream or death cry off: they carry on from where it was
+	if (chr->actiontype == ACT_DEAD || chr->actiontype == ACT_DIE) {
+		psDetachSounds(prop, PSTYPE_CHRCHOKE);
+	}
+#endif
 	psStopSound(prop, PSTYPE_GENERAL, 0xffff);
 	shieldhitsRemoveByProp(prop);
 	modelFreeVertices(VTXSTORETYPE_CHRVTX, model);

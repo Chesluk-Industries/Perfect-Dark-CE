@@ -88,6 +88,35 @@ void psMoveSounds(struct prop *from, struct prop *to, s32 type)
 		}
 	}
 }
+
+/**
+ * MOD: ragdoll screams - a prop's sounds of a type carry on where the prop is now, without it
+ * (a body removed mid-scream, faded out after falling out of sight or out of the level: the
+ * scream was cut off with it)
+ */
+void psDetachSounds(struct prop *prop, s32 type)
+{
+	s32 i, j;
+
+	for (i = 0; i < CHANNELCOUNT(); i++) {
+		struct pschannel *channel = &g_PsChannels[i];
+
+		if ((channel->flags & PSFLAG_FREE) == 0 && channel->prop == prop && channel->type == type) {
+			channel->pos = prop->pos;
+			channel->posptr = &channel->pos;
+			for (j = 0; j < ARRAYCOUNT(channel->rooms); j++) {
+				channel->rooms[j] = prop->rooms[j];
+			}
+
+			if (channel->flags & PSFLAG_FORPROP) {
+				propDecrementSoundCount(prop);
+				channel->flags &= ~PSFLAG_FORPROP;
+			}
+
+			channel->prop = NULL;
+		}
+	}
+}
 #endif
 
 void psStopSound(struct prop *prop, s32 type, u16 flags)

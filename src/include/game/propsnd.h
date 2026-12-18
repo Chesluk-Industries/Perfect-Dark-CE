@@ -12,6 +12,7 @@ bool psPropHasSoundWithContext(struct prop *prop, s32 type);
 void psStopSound(struct prop *prop, s32 type, u16 flags);
 #ifndef PLATFORM_N64
 void psMoveSounds(struct prop *from, struct prop *to, s32 type); // MOD: ragdoll screams - a prop's sounds of a type go on another
+void psDetachSounds(struct prop *prop, s32 type); // MOD: ragdoll screams - a prop's sounds of a type carry on without it
 #endif
 s32 psCalculateVolumeFromDistance(f32 playerdist, f32 dist1, f32 dist2, f32 dist3, s32 fullvolume);
 s32 psGetVolume(s32 channelnum);

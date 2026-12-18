@@ -798,6 +798,7 @@ static struct propmesh g_RdPropMesh;
 
 static struct prop *g_RdLevelSolidProps = NULL; // the stage's props array the cache is for
 static s32 g_RdLevelSolidNum = 0;
+static s32 g_RdLevelSolidStage = -1; // MOD: level carry-over - the next level's props can be at the same address
 static u8 *g_RdLevelSolid = NULL; // per prop: 0 not worked out, 1 no, 2 yes
 
 static bool rdObjLevelSolidCheck(struct prop *prop)
@@ -881,7 +882,7 @@ static bool rdObjLevelSolid(struct prop *prop)
 		return false;
 	}
 
-	if (g_RdLevelSolidProps != g_Vars.props || g_RdLevelSolidNum != g_Vars.maxprops) {
+	if (g_RdLevelSolidProps != g_Vars.props || g_RdLevelSolidNum != g_Vars.maxprops || g_RdLevelSolidStage != g_Vars.stagenum) {
 		g_RdLevelSolid = realloc(g_RdLevelSolid, g_Vars.maxprops);
 
 		if (g_RdLevelSolid == NULL) {
@@ -892,6 +893,7 @@ static bool rdObjLevelSolid(struct prop *prop)
 		memset(g_RdLevelSolid, 0, g_Vars.maxprops);
 		g_RdLevelSolidProps = g_Vars.props;
 		g_RdLevelSolidNum = g_Vars.maxprops;
+		g_RdLevelSolidStage = g_Vars.stagenum;
 	}
 
 	if (g_RdLevelSolid[index] == 0) {
