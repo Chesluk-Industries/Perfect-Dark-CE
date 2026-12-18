@@ -22717,6 +22717,22 @@ Gfx *countdownTimerRender(Gfx *gdl)
 			}
 		}
 
+#ifndef PLATFORM_N64
+		{
+			// MOD: cutscene subtitles - they're over the bottom of the picture (not in the black
+			// bar below, Game.CutsceneSubtitleBar): in a cutscene the countdown goes to its top,
+			// as far from the top bar as the subtitles are from the bottom one (4: hudmsg.c)
+			extern s32 g_CutsceneSubtitleBar;
+
+			if (g_InCutscene && !g_CutsceneSubtitleBar && optionsGetCutsceneSubtitles()) {
+				s32 th = 0, tw = 0;
+
+				textMeasure(&th, &tw, "0:", g_CharsNumeric, g_FontNumeric, 0);
+				y = viGetViewTop() + 4 + th / 2;
+			}
+		}
+#endif
+
 #if !PAL
 		if (g_ViRes == VIRES_HI) {
 			viewright = viewright / 2;
