@@ -528,7 +528,12 @@ static u8 *modromVcdiffDecode(const u8 *delta, u32 deltalen, const u8 *src, u32 
 		}
 
 		if (hascksum && adler32(adler32(0L, Z_NULL, 0), tgt, tlen) != cksum) {
-			snprintf(err, errlen, "checksum mismatch in window %d: the patch is for another ROM (it needs the NTSC 1.1 ROM)", w);
+			extern s32 g_RomIsUnchanged;
+
+			// MOD: mods - (the usual cause: a changed ROM, romdata.c)
+			snprintf(err, errlen, g_RomIsUnchanged
+					? "checksum mismatch in window %d: the patch is for another ROM (it needs the NTSC 1.1 ROM)"
+					: "checksum mismatch in window %d: your ROM isn't the unchanged NTSC 1.1 ROM (see the ROM line at the start of the log), which patches need", w);
 			goto fail;
 		}
 

@@ -186,6 +186,13 @@ static inline void romdataWrongRomError(const char *fmt, ...)
 	sysFatalError("Wrong ROM file.\n%s\nEnsure that you have the correct " ROMDATA_ROM_DESC " ROM in z64 format.", reason);
 }
 
+#ifdef PD_MODS
+#include <zlib.h>
+#define ROMDATA_ROM_CRC32 0x4c1677f7 // MOD: mods - the unchanged NTSC 1.1 ROM's
+#define ROMDATA_ROM_CRC32_10 0x68446ad4 // and the unchanged NTSC 1.0 ROM's (md5 7f4171b0c8d17815be37913f535e4e93)
+s32 g_RomIsUnchanged = true;
+#endif
+
 static inline void romdataLoadRom(void)
 {
 	sysLogPrintf(LOG_NOTE, "ROM file: %s", romName);
@@ -208,6 +215,31 @@ static inline void romdataLoadRom(void)
 	if (memcmp(g_RomFile + 0x3b, ROMDATA_ROM_ID, 4) || memcmp(g_RomFile + 0x20, ROMDATA_ROM_TITLE, sizeof(ROMDATA_ROM_TITLE) - 1)) {
 		romdataWrongRomError("ROM header does not match.");
 	}
+
+#if defined(PD_MODS) && VERSION == VERSION_NTSC_FINAL
+	{
+		// MOD: mods - ROM patches (.xdelta mods, the XBLA voices) only apply to the unchanged
+		// NTSC 1.1 ROM: say so at the start when this one has been changed (patched, trained...)
+		const u32 crc = crc32(crc32(0L, Z_NULL, 0), g_RomFile, g_RomFileSize);
+
+		// MOD: mods - the first US release (NTSC 1.0, revision 0) has the same header ID: the
+		// game's data and every ROM patch are made from 1.1
+		if (g_RomFile[0x3f] == 0) {
+			sysLogPrintf(LOG_ERROR, "ROM: this is the NTSC 1.0 ROM (revision 0, crc32 %08X%s): the NTSC 1.1 ROM is needed (crc32 %08X, md5 e03b088b6ac9e0080440efed07c1e40f)",
+					crc, crc == ROMDATA_ROM_CRC32_10 ? ", unchanged" : ", changed", ROMDATA_ROM_CRC32);
+			romdataWrongRomError("This is the NTSC 1.0 ROM (revision 0).\nThis game needs the NTSC 1.1 ROM (revision 1).");
+		}
+
+		if (crc == ROMDATA_ROM_CRC32) {
+			sysLogPrintf(LOG_NOTE, "ROM: the unchanged NTSC 1.1 ROM (crc32 %08X)", crc);
+		} else {
+			sysLogPrintf(LOG_WARNING, "ROM: this NTSC ROM has been changed (crc32 %08X, revision %d; the unchanged 1.1 ROM's is %08X, md5 e03b088b6ac9e0080440efed07c1e40f): ROM patches (.xdelta mods, the XBLA voices) can't be applied to it",
+					crc, g_RomFile[0x3f], ROMDATA_ROM_CRC32);
+		}
+
+		g_RomIsUnchanged = crc == ROMDATA_ROM_CRC32;
+	}
+#endif
 
 	// inflate the compressed data segment since that's where some useful stuff is
 

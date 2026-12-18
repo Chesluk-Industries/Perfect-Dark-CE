@@ -10,6 +10,8 @@ MODS
   - Custom levels get their own "Custom Missions" page (solo, co-op, counter-op), with their own records.
   - ROM hacks (xdelta or patched ROM) load as mods: their levels, arenas, text, models, sounds, music and weapons.
   - Voice packs: the XBLA voice lines are included (Extended > Audio > XBLA Voices).
+  - pd.log says at the start when the ROM isn't the unchanged NTSC 1.1 ROM, which ROM patches need.
+  - The game now asks for the NTSC 1.1 ROM when given the 1.0 ROM (same ID, but the game and its patches need 1.1).
   - Support for Clocktown by Raf
   - GoldenEye X content (Extended > Mods): its weapons, armor, music, presets and Classic Melee.
   - Rare Weapon Names: Rare's names for GoldenEye X's guns (PP9i, CC13, Moonlaser...).
