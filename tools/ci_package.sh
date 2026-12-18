@@ -2,7 +2,7 @@
 # MOD: ci package - puts a build together the way make_release.sh's game folder
 # is (the game, its data and mods folders, the guides), for the CI builds.
 # Usage: tools/ci_package.sh <exe> <outdir> [symbols dir]
-# Windows exes get their MinGW DLLs (tools/copy_dlls.sh) and run_with_log.bat.
+# Windows exes get their MinGW DLLs (tools/copy_dlls.sh) and run_with_log.bat; the others run_with_log.sh.
 set -e
 EXE="$1"
 OUT="$2"
@@ -24,6 +24,15 @@ case "$NAME" in
     ;;
   *)
     if [ "$(uname)" = Darwin ]; then strip -S "$OUT/$NAME"; else strip --strip-all "$OUT/$NAME"; fi
+    cat > "$OUT/run_with_log.sh" <<SH
+#!/bin/sh
+# Starts the game with logging: pd.log is written next to the game.
+# Run it with:  sh run_with_log.sh
+cd "\$(dirname "\$0")" || exit 1
+chmod +x ./$NAME 2>/dev/null
+exec ./$NAME --log "\$@"
+SH
+    chmod +x "$OUT/run_with_log.sh"
     ;;
 esac
 
