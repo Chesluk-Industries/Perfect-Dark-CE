@@ -535,9 +535,6 @@ void ragdollLedgeCatch(struct ragdoll *rd)
 #define RD_SCREAM_TELEPORT 4000.0f   // faster than this it was moved, not flying
 #define RD_SCREAM_RESTGRACE60 120    // still screams if sent flying within 2 s of first coming to rest (the flight can last longer)
 #define RD_SCREAM_WAVCHANCE 100      // men: 1 scream in this many is data/sounds/scream.wav (wavsound.c)
-#define RD_SCREAM_LONGDROP 700.0f    // falling with nothing this far under it: a long fall, it screams at once...
-#define RD_SCREAM_LONGDROPAIR 0.3f   // ... once this long in the air (not halfway down)
-#define RD_SCREAM_FALLING 100.0f     // (falling: going down at least this fast, units/s)
 
 /**
  * Cassandra's scream is an MP3, and the game plays one MP3 at a time: a
@@ -746,22 +743,6 @@ void ragdollCheckScream(struct ragdoll *rd, f32 dt)
 
 	if (speed >= RD_SCREAM_MOVING) {
 		rd->screamair += dt;
-	}
-
-	// MOD: ragdoll screams - a long fall (off a ledge into a pit, or out of the level): at once,
-	// not RagdollScreamAirTime into it, by when it was halfway down and often out of earshot
-	if (rd->screamair >= RD_SCREAM_LONGDROPAIR && rd->screamair < g_RagdollScreamAirTime
-			&& d[1] < -RD_SCREAM_FALLING * dt) {
-		rdVecCopy(rd->world[lowest].m[3], from);
-		rdVecCopy(from, to);
-		to[1] -= RD_SCREAM_LONGDROP;
-
-		if (!pdphysRagdollRaycast(rd->handle, from, to, hit, normal, &room)) {
-			sysLogPrintf(LOG_NOTE, "RAGDOLL: chr %d is falling with nothing %.0f under it: a long fall", RD_RDCHRNUM(rd), RD_SCREAM_LONGDROP);
-			ragdollScream(rd);
-			rd->screamair = 0.0f;
-			return;
-		}
 	}
 
 	if (rd->screamair >= g_RagdollScreamAirTime) {

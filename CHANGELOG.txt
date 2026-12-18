@@ -123,7 +123,6 @@ FIXES
   - Your hits on glass, walls and objects no longer go silent when guards' or simulants' hits are playing.
   - Ragdoll screams stay with the body when its owner respawns.
   - Falling screams no longer cut off when the body is removed, and no longer start partway into the fall at full volume.
-  - Bodies falling into a pit scream from the start of the fall.
   - The game finds its ROM when started from another folder that has a "data" folder of its own.
   - Mines stuck in bodies no longer float in mid-air.
   - The intro music is no longer close to clipping.
