@@ -189,7 +189,7 @@ bruise every lod|F|a shot body's blood soaking through (chrBruise) on each of it
 split-screen night vision|F|the night vision lights up only its wearer's view: their body isn't lit up in the other players' views
 co-op cheat goggles|F|Perfect Darkness's night vision given again to a co-op player who starts a new life
 split-screen decals|N|split screen keeps as many decals as solo (and unlimited), drawn within the frame's memory
-streamed vertices|N|the renderer streams every draw's vertices into one big buffer
+streamed vertices|N|each draw's vertices get a buffer of their own, as in the original port (one shared buffer stalled some drivers)
 texture cache size|N|the renderer keeps up to 4096 textures (was 1024)
 frame-time log|N|pd.log's PERF lines: where each frame's time goes (with run_with_log.bat)
 octree culling|N|big rooms send only the batches in view to the renderer (by murkantor, Perfect Dark Kai)

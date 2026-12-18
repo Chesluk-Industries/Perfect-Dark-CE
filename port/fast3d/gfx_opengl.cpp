@@ -1171,39 +1171,16 @@ static bool gfx_opengl_has_stencil(void) {
 }
 
 /**
- * MOD: streamed vertices - every draw's vertices go one after the other into one
- * big buffer (its storage is only renewed when it fills up), drawn from where they
- * start. Giving each draw a new buffer of its own (glBufferData every time) cost the
- * driver more than the draw: thousands a frame with many characters on screen.
+ * MOD: streamed vertices - each draw's vertices get a buffer of their own (glBufferData every
+ * time), as in the original port. Appending them one after another into one big buffer
+ * (glBufferSubData) gained next to nothing on PC, and some drivers (the Raspberry Pi's V3D)
+ * waited for the GPU or copied the whole buffer on every append: about 1 ms a draw.
+ * Returns the first vertex to draw from (always 0 now).
  */
-#define GL_STREAM_VBO_BYTES (16 << 20)
-
-static size_t gl_stream_pos = GL_STREAM_VBO_BYTES + 1; // past the end: (re)made at the next draw
-
-// copies the draw's vertices in; returns the first vertex to draw from
 static GLint gfx_opengl_stream_vertices(const float *buf, size_t buf_len, size_t num_tris) {
-    const size_t bytes = sizeof(float) * buf_len;
-    const size_t stride = num_tris ? bytes / (3 * num_tris) : bytes;
-    size_t start;
-
-    if (stride == 0 || bytes > GL_STREAM_VBO_BYTES) {
-        glBufferData(GL_ARRAY_BUFFER, bytes, buf, GL_STREAM_DRAW); // (too big: a buffer of its own)
-        gl_stream_pos = GL_STREAM_VBO_BYTES + 1;
-        return 0;
-    }
-
-    // the vertex attributes start at 0: begin on a whole vertex
-    start = (gl_stream_pos + stride - 1) / stride * stride;
-
-    if (start + bytes > GL_STREAM_VBO_BYTES) {
-        glBufferData(GL_ARRAY_BUFFER, GL_STREAM_VBO_BYTES, NULL, GL_STREAM_DRAW); // new storage
-        start = 0;
-    }
-
-    glBufferSubData(GL_ARRAY_BUFFER, start, bytes, buf);
-    gl_stream_pos = start + bytes;
-
-    return (GLint)(start / stride);
+    (void)num_tris;
+    glBufferData(GL_ARRAY_BUFFER, sizeof(float) * buf_len, buf, GL_STREAM_DRAW);
+    return 0;
 }
 
 // MOD: decal edge clamp - the decal's vertices with their depths before the pull (gfx_pc.cpp)
@@ -1578,7 +1555,6 @@ static void gfx_opengl_init(void) {
 
     glGenBuffers(1, &opengl_vbo);
     glBindBuffer(GL_ARRAY_BUFFER, opengl_vbo);
-    gl_stream_pos = GL_STREAM_VBO_BYTES + 1; // MOD: streamed vertices - a new buffer
 
     if (gl_core_profile || gl_es) {
         // warn user that funny things can happen

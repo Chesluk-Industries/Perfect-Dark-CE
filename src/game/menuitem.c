@@ -1977,10 +1977,19 @@ Gfx *menuitemObjectivesRenderOne(Gfx *gdl, struct menudialog *dialog, s32 index,
 #ifndef PLATFORM_N64
 	if (sp120 == NULL) {
 		// MOD: missing text - the text's bank isn't loaded (a level's objectives after its text was cleared)
-		static s32 logged = -1;
-		if (logged != g_Briefing.objectivenames[index]) {
-			logged = g_Briefing.objectivenames[index];
-			sysLogPrintf(LOG_WARNING, "MENU: objective %d has no text (0x%x): drawn empty", index, logged);
+		// (each text once: the objectives are drawn in turn every frame)
+		static s32 logged[8] = { -1, -1, -1, -1, -1, -1, -1, -1 };
+		static s32 nextlog = 0;
+		bool seen = false;
+
+		for (s32 k = 0; k < 8; k++) {
+			seen = seen || logged[k] == g_Briefing.objectivenames[index];
+		}
+
+		if (!seen) {
+			logged[nextlog] = g_Briefing.objectivenames[index];
+			nextlog = (nextlog + 1) % 8;
+			sysLogPrintf(LOG_WARNING, "MENU: objective %d has no text (0x%x): drawn empty", index, g_Briefing.objectivenames[index]);
 		}
 		sp120 = "";
 	}

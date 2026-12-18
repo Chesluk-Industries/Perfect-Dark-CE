@@ -124,6 +124,7 @@ FIXES
   - Ragdoll screams stay with the body when its owner respawns.
   - Falling screams no longer cut off when the body is removed, and no longer start partway into the fall at full volume.
   - The game finds its ROM when started from another folder that has a "data" folder of its own.
+  - OpenGL no longer stalls on every draw with some drivers (Raspberry Pi 5: around 10 FPS).
   - Mines stuck in bodies no longer float in mid-air.
   - The intro music is no longer close to clipping.
   - Split-screen Game Over screens blur every view.
