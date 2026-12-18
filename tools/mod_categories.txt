@@ -265,8 +265,8 @@ Deadly Punch|R|the Deadly Punch cheat
 death camera control|R|twitching and looking around while dead
 death camera hold|R|Manual Skip: the death screen waits for Start or Fire
 witness field of view|R|guards only notice deaths they could see (an AI change made for the body reactions)
-sound limiter|N|Extended > Audio checkbox: copies of one sound limited, the farthest gives way, the player's own attacks always play (off: 4 copies; on: 2 copies, 20 sounds at once); sounds and music have their own voices; Audio.SoundLimiterMode -1 none, 2 custom
-hit sounds|N|16 handles for the shots' and punches' hit sounds (the game's 4: a new hit could make no sound)
+sound limiter|N|Extended > Audio checkbox: copies of one sound limited, the farthest gives way, the player's own attacks always play, the menus, the gun's reloads and the player's pickups never limited (off: 4 copies; on: 2 copies, 20 sounds at once); sounds and music have their own voices; Audio.SoundLimiterMode -1 the original game's own (20 sounds, 64 states, 30 voices shared with the music, 4 shared hit handles), 2 custom
+hit sounds|N|the shots' and punches' hit sounds: the players' attacks have 4 handles of their own, everyone else's the other 4 (the game's 4 were shared: others' hits silenced the player's)
 data folder mods|N|a map made as the port's data folder (files/, ext_tex/) in the mods folder: compared with the game's files like a ROM patch, its arena or level listed (after its All in One Mod arena), mod.ini [arena] settings (BG scale, fog, explosions)
 external textures|N|a data folder map's PNG textures (ext_tex/<number>.png): a stand-in texture for the game, the PNG drawn by the renderer
 ragdoll props|R|furniture and bodies: lifted out of the seat it sat in, parts inside a piece let out through it

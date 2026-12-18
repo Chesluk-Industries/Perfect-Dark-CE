@@ -57,6 +57,7 @@
 #include "system.h" // MOD: menu capacity - sysLogPrintf
 #ifndef PLATFORM_N64
 #include "modjpn.h" // MOD: japanese text
+#include "sndlimiter.h" // MOD: sound limiter
 #endif
 #endif
 #define BLUR_OFS 10
@@ -261,7 +262,13 @@ void menuPlaySound(s32 menusound)
 		osSetThreadPri(0, osGetThreadPri(&g_AudioManager.thread) + 1);
 #endif
 
+#ifndef PLATFORM_N64
+		sndLimiterSetExempt(true); // MOD: sound limiter - the menus' sounds always play
+#endif
 		handle = sndStart(var80095200, sound, NULL, -1, -1, -1, -1, -1);
+#ifndef PLATFORM_N64
+		sndLimiterSetExempt(false);
+#endif
 
 		if (handle && setpitch) {
 			audioPostEvent(handle, AL_SNDP_PITCH_EVT, *(s32 *)&pitch);

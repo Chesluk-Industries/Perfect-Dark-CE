@@ -218,7 +218,7 @@ Defaults are shown in [brackets].
     TextureBatch=1
 
   [Audio]
-    SoundLimiterMode=0 ........... -1 no limits at all, 0 off, 1 on (stricter),
+    SoundLimiterMode=0 ........... -1 the original game's sound limits, 0 off, 1 on,
                                    2 custom (SoundLimiterSame, Burst, BurstMs, Total)
     SoundLimiterDistance=1 ....... 0: distance ignored, the oldest gives way
     SoundLimiterReplace=1 ........ 0: a new sound past a limit is dropped instead

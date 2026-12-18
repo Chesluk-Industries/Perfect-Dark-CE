@@ -82,18 +82,28 @@ s32 _allocatePVoice(N_PVoice **pvoice, s16 priority)
 	// MOD: sound limiter - the sounds and the music each have their own half of the voices
 	// (snd.c): past its half one takes another of its own kind's (by priority, below), so a
 	// sound never takes a music note's voice, nor the music a sound's
+	// With the limiter Off (-1): the game's own 30 voices shared by both, taken by priority
 	extern s32 sndLimiterIsSoundVoice(void *vvoice);
+	extern s32 sndLimiterIsVanilla(void);
+	extern s32 sndLimiterVanillaVoices(void);
+	const bool vanilla = sndLimiterIsVanilla();
 	const bool sound = sndLimiterIsSoundVoice(g_AllocatingVoice);
 	s32 mine = 0;
 	bool full;
 
 	for (dl = n_syn->pAllocList.next; dl != 0; dl = dl->next) {
-		if (sndLimiterIsSoundVoice(((N_PVoice *)dl)->vvoice) == sound) {
+		if (vanilla || sndLimiterIsSoundVoice(((N_PVoice *)dl)->vvoice) == sound) {
 			mine++;
 		}
 	}
 
-	full = mine >= n_syn->numPVoices / 2;
+	if (vanilla) {
+		for (dl = n_syn->pLameList.next; dl != 0; dl = dl->next) {
+			mine++;
+		}
+	}
+
+	full = mine >= (vanilla ? sndLimiterVanillaVoices() : n_syn->numPVoices / 2);
 #else
 	const bool full = false;
 #endif
@@ -116,7 +126,7 @@ s32 _allocatePVoice(N_PVoice **pvoice, s16 priority)
 			 */
 			if ((pv->vvoice->priority <= priority) && (pv->offset == 0)
 #ifndef PLATFORM_N64
-					&& sndLimiterIsSoundVoice(pv->vvoice) == sound // MOD: sound limiter - of its own kind
+					&& (vanilla || sndLimiterIsSoundVoice(pv->vvoice) == sound) // MOD: sound limiter - of its own kind
 #endif
 					) {
 				*pvoice = pv;

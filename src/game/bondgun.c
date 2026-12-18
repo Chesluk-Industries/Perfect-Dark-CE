@@ -963,12 +963,18 @@ void bgun0f0981e8(struct hand *hand, struct modeldef *modeldef)
 							switch (cmd->type) {
 							case GUNCMD_PLAYSOUND:
 #if VERSION >= VERSION_NTSC_1_0
+#ifndef PLATFORM_N64
+								sndLimiterSetExempt(true); // MOD: sound limiter - the gun's own (reloads)
+#endif
 								if (hasspeed) {
 									snd00010718(0, 0, AL_VOL_FULL, AL_PAN_CENTER, cmd->unk04, speed, 1, -1, 1);
 									hasspeed = false;
 								} else {
 									snd00010718(0, 0, AL_VOL_FULL, AL_PAN_CENTER, cmd->unk04, 1.0f, 1, -1, 1);
 								}
+#ifndef PLATFORM_N64
+								sndLimiterSetExempt(false);
+#endif
 #else
 								audiohandle = SNDSTART_PLAYER(var80095200, cmd->unk04, NULL, -1, -1, -1, -1, -1);
 
@@ -12169,6 +12175,22 @@ void bgunRender(Gfx **gdlptr)
 struct sndstate **bgunAllocateAudioHandle(void)
 {
 	s32 i;
+
+#ifndef PLATFORM_N64
+	// MOD: hit sounds - the first 4 for the players' own attacks, the last 4 for everyone else's
+	// (the Sound Limiter Off, -1: the game's 4 shared by everyone)
+	extern s32 sndLimiterInPlayerAction(void);
+	extern s32 sndLimiterIsVanilla(void);
+	const s32 first = sndLimiterInPlayerAction() || sndLimiterIsVanilla() ? 0 : BGUN_NUMHITHANDLES / 2;
+
+	for (i = first; i < first + BGUN_NUMHITHANDLES / 2; i++) {
+		if (g_BgunAudioHandles[i] == NULL) {
+			return &g_BgunAudioHandles[i];
+		}
+	}
+
+	return NULL;
+#endif
 
 	for (i = 0; i < ARRAYCOUNT(g_BgunAudioHandles); i++) {
 		if (g_BgunAudioHandles[i] == NULL) {

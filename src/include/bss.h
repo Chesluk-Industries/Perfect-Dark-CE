@@ -137,9 +137,10 @@ extern struct sndstate *g_CasingAudioHandles[2];
 extern s32 var8009d0d8;
 #ifndef PLATFORM_N64
 // MOD: hit sounds - the shots' and punches' hit sounds (glass, walls, props) had 4 handles
-// between them: with 4 still playing, a new hit made no sound (a punch on glass right after
-// another). 16 here
-#define BGUN_NUMHITHANDLES 16
+// shared by everyone's hits: with 4 still playing (the guards' or simulants'), a player's
+// hit made no sound. Here the players' attacks have 4 of their own, the others the other 4
+// (bondgun.c bgunAllocateAudioHandle)
+#define BGUN_NUMHITHANDLES 8
 #else
 #define BGUN_NUMHITHANDLES MAX_PLAYERS
 #endif

@@ -118,7 +118,7 @@ AUDIO
   - The N-Bomb's hum no longer breaks up.
 
 FIXES
-  - A hit on glass, a wall or an object no longer goes silent when a few hit sounds are already playing.
+  - Your hits on glass, walls and objects no longer go silent when guards' or simulants' hits are playing.
   - Ragdoll screams stay with the body when its owner respawns.
   - Mines stuck in bodies no longer float in mid-air.
   - The intro music is no longer close to clipping.

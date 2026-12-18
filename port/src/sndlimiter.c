@@ -54,6 +54,26 @@ static s32 g_SndLimiterReplace = 1;
 
 #define SNDLIMITER_PORTSTATES (64 * 4) // the sound player's states (snd.c: 64 * SND_SCALE)
 
+// Off (-1, pd.ini only): the game's own sound player, as on the N64 and in the port before
+// these changes: 20 sounds at once (past that the oldest one-shot gives way, n_sndplayer.c),
+// 64 sound states, 30 voices shared by the sounds and the music (n_synallocvoice.c: past that
+// one is taken by priority), 4 hit sound handles shared by everyone (bondgun.c); nothing exempt
+#define SNDLIMITER_VANILLASOUNDS 20
+#define SNDLIMITER_VANILLASTATES 64
+#define SNDLIMITER_VANILLAVOICES 30
+
+static s32 g_SndPortMaxSounds = 0; // the sound player's own (snd.c), kept on first use
+
+s32 sndLimiterIsVanilla(void)
+{
+	return g_SndLimiterMode == SNDLIMITER_OFF;
+}
+
+s32 sndLimiterVanillaVoices(void)
+{
+	return SNDLIMITER_VANILLAVOICES;
+}
+
 // MOD: sound limiter - whether a synth voice is one of the sound player's (each sound state has
 // its own), not a music channel's: sounds and music each have their own voices
 // (n_synallocvoice.c), so a sound never takes the music's
@@ -105,6 +125,19 @@ static bool g_SndLimiterPlayerAction = false; // the player's attack is being wo
 void sndLimiterSetPlayerAction(s32 on)
 {
 	g_SndLimiterPlayerAction = on != 0;
+}
+
+// MOD: sound limiter - the menus' sounds and the gun's scripted ones (reloads): never limited
+void sndLimiterSetExempt(s32 on)
+{
+	g_SndLimiterExempt = on != 0;
+}
+
+// MOD: hit sounds - whether the player's attack is being worked out (bondgun.c: its hit
+// sounds get the players' own handles)
+s32 sndLimiterInPlayerAction(void)
+{
+	return g_SndLimiterPlayerAction;
 }
 
 struct sndstate *sndStart(s32 arg0, s16 sound, struct sndstate **handle, s32 volume, s32 pan, f32 pitch, s32 fxbus, s32 fxmix);
@@ -161,7 +194,26 @@ s32 sndLimiterAllows(s32 soundid, s32 volume)
 	s32 same = 0;
 	s32 total = 0;
 
-	if (g_SndLimiterMode == SNDLIMITER_OFF || soundid <= 0 || g_SndLimiterExempt || g_SndLimiterPlayerAction) {
+	// the game's 20 sounds at once with Off, the port's otherwise (set here: the mode can change
+	// in a game)
+	if (g_SndPortMaxSounds == 0) {
+		g_SndPortMaxSounds = g_SndPlayer->maxSounds;
+	}
+
+	g_SndPlayer->maxSounds = g_SndLimiterMode == SNDLIMITER_OFF ? SNDLIMITER_VANILLASOUNDS : g_SndPortMaxSounds;
+
+	if (g_SndLimiterMode == SNDLIMITER_OFF) {
+		s32 states = 0;
+
+		for (struct sndstate *state = g_SndpAllocStatesHead; state; state = (struct sndstate *)state->node.next) {
+			states++;
+		}
+
+		return states < SNDLIMITER_VANILLASTATES;
+	}
+
+	// (the player's attack: its hits are kept to 4 at once by their handles, bondgun.c)
+	if (soundid <= 0 || g_SndLimiterExempt || g_SndLimiterPlayerAction) {
 		return true;
 	}
 

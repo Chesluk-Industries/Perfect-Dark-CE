@@ -94,6 +94,7 @@
 #endif
 #ifndef PLATFORM_N64
 #include "mpextras.h" // MOD: persistent spawns
+#include "sndlimiter.h" // MOD: sound limiter
 #include "modlang.h" // MOD: languages
 #endif
 #ifdef MODLANG
@@ -18706,6 +18707,25 @@ void currentPlayerQueuePickupWeaponHudmsg(u32 weaponnum, bool dual)
 
 const char var7f1aa140[] = "autodoorcanclose:      blocking door\n\n";
 
+#ifndef PLATFORM_N64
+// MOD: sound limiter - what the player picks up is always heard: its sounds start while
+// the limiter lets everything through (propPickupByPlayerSounds is the game's function)
+static s32 propPickupByPlayerSounds(struct prop *prop, bool showhudmsg);
+
+s32 propPickupByPlayer(struct prop *prop, bool showhudmsg)
+{
+	s32 result;
+
+	sndLimiterSetExempt(true);
+	result = propPickupByPlayerSounds(prop, showhudmsg);
+	sndLimiterSetExempt(false);
+
+	return result;
+}
+
+#define propPickupByPlayer propPickupByPlayerSounds
+#endif
+
 s32 propPickupByPlayer(struct prop *prop, bool showhudmsg)
 {
 	struct defaultobj *obj = prop->obj;
@@ -19044,6 +19064,9 @@ s32 propPickupByPlayer(struct prop *prop, bool showhudmsg)
 
 	return TICKOP_NONE;
 }
+#ifndef PLATFORM_N64
+#undef propPickupByPlayer
+#endif
 
 s32 objTestForPickup(struct prop *prop)
 {
