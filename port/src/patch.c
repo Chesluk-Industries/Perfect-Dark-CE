@@ -501,7 +501,8 @@ void patchInit(void)
 	 *     2. Adjusting lights in Air Base level along the diagonal lift
 	 *     3. Adjusting lights in Investigation level to restore missing lights
 	 *     4. Adjusting lights in Villa level to restore missing lights
-	 *     5. Removing repeated dialog in Infiltration outro
+	 *     5. Adjusting lights in Deep Sea Level opposite the first teleporter
+	 *     6. Removing repeated dialog in Infiltration outro
 	 */
 	if (fsGetModDir()) {
 		sysLogPrintf(LOG_NOTE, "skipping auto patches because --moddir is set");
@@ -526,6 +527,7 @@ void patchInit(void)
 		fprintf(f, "stage 0x2F { setupfile UsetuplueZ }\n");
 		fprintf(f, "stage 0x30 { bgfile bgdata/bg_ame.seg }\n");
 		fprintf(f, "stage 0x33 { bgfile bgdata/bg_ear.seg }\n");
+		fprintf(f, "stage 0x38 { bgfile bgdata/bg_pam.seg }\n");
 		fsFileFree(f);
 	}
 
@@ -593,6 +595,15 @@ void patchInit(void)
 	                                             // to avoid blocking lights on PC when camera
 	                                             // goes out-of-bounds during Dr. Caroll cutscene
 	patchBgFile("bgdata/bg_ear.seg", 14, ear, &drcaroll);
+	struct patchlights pam[] = {
+		{ 0, 51,  1,  0,  0, 4 }, // wall opposite first portal, top left
+		{ 0, 52,  1,  0,  0, 4 }, // wall opposite first portal, top middle
+		{ 0, 53,  1,  0,  0, 4 }, // wall opposite first portal, top right
+		{ 0, 54,  1,  0,  0, 4 }, // wall opposite first portal, bottom right
+		{ 0, 55,  1,  0,  0, 4 }, // wall opposite first portal, bottom left
+		{ 0, 56,  1,  0,  0, 4 }, // wall opposite first portal, bottom middle
+	};
+	patchBgFile("bgdata/bg_pam.seg", 6, pam, NULL);
 
 	// create patched setup files
 	struct patchbytes lue[] = {
