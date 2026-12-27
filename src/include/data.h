@@ -579,6 +579,7 @@ extern s32 g_MusicDisableMpDeath;
 extern s32 g_BgunGeMuzzleFlashes;
 extern s32 g_FileAutoSelect;
 extern s32 g_SplitscreenGlares; // MOD: split-screen glares - by joshuarwood (perfect_dark PR #760)
+extern s32 g_EnhancedLightDistance; // MOD: longer glare draw distance - by joshuarwood (perfect_dark PR #773)
 extern s32 g_FixBotPlayer2Bias; // MOD: bot player 2 bias - by Gogglebrian (perfect_dark PR #768)
 extern s32 g_FixRemoteMineDetonation; // MOD: remote mine detonation - by Gogglebrian (perfect_dark PR #762)
 
