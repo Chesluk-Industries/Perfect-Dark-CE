@@ -209,6 +209,7 @@ PD_CONSTRUCTOR static void gameConfigInit(void)
 		configRegisterInt("Game.CutsceneSubtitleBar", &g_CutsceneSubtitleBar, 0, 1);
 	} // MOD: cutscene subtitles - the game's bar below the picture
 	configRegisterInt("Game.SplitscreenGlares", &g_SplitscreenGlares, 0, 1); // MOD: split-screen glares - by joshuarwood (perfect_dark PR #760)
+	configRegisterInt("Game.LongLightDrawDistance", &g_EnhancedLightDistance, 0, 1); // MOD: longer glare draw distance - by joshuarwood (perfect_dark PR #773)
 	configRegisterInt("Game.MaxExplosions", &g_MaxExplosionsWanted, 6, 96);
 	configRegisterInt("Game.FixBotPlayer2Bias", &g_FixBotPlayer2Bias, 0, 1); // MOD: bot player 2 bias - by Gogglebrian (perfect_dark PR #768)
 	configRegisterInt("Game.FixRemoteMineDetonation", &g_FixRemoteMineDetonation, 0, 1); // MOD: remote mine detonation - by Gogglebrian (perfect_dark PR #762)
